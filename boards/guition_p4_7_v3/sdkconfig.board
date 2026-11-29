@@ -45,3 +45,11 @@ CONFIG_BT_GATT_MAX_SR_PROFILES=12
 CONFIG_BT_GATT_MAX_SR_ATTRIBUTES=300
 # Bluetooth gamepads: a failed encryption (a timeout at start-up) must not unpair a pad; lx_bt_pads.c decides
 # CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL is not set
+
+# Camera: OV02C10 on MIPI-CSI (drivers/lx_camdrv), 1288x728 RAW10 30 fps on 1 lane
+# (1920x1080 on 1 lane overflows the ISP on v1.x chips); the ISP gives YUV420 / RGB565
+CONFIG_CAMERA_OV02C10=y
+CONFIG_CAMERA_OV02C10_MIPI_RAW10_1288x728_30FPS=y
+# CONFIG_CAMERA_OV02C10_ISP_AF_ENABLE is not set
+CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
+# CONFIG_ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE is not set

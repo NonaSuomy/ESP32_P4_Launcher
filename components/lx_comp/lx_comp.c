@@ -454,6 +454,114 @@ out:
     return err;
 }
 
+esp_err_t lx_comp_frame_rgb565(const void *frame, int fw, int fh, bool rgb565, int bx, int by, int bw, int bh,
+                               uint16_t *out, size_t out_size)
+{
+    if (!s_lock || !frame || !out || bw < 2 || bh < 2 || bx < 0 || by < 0 || bx + bw > fw || by + bh > fh ||
+        out_size < (size_t)bw * bh * 2)
+        return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    ppa_srm_oper_config_t op = {
+        .in = { .buffer = frame, .pic_w = fw, .pic_h = fh, .block_w = bw, .block_h = bh,
+                .block_offset_x = bx & ~1, .block_offset_y = by & ~1,
+                .srm_cm = rgb565 ? PPA_SRM_COLOR_MODE_RGB565 : PPA_SRM_COLOR_MODE_YUV420,
+                .yuv_range = PPA_COLOR_RANGE_FULL, .yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT601 },
+        .out = { .buffer = out, .buffer_size = out_size, .pic_w = bw, .pic_h = bh,
+                 .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = 1.0f,
+        .scale_y = 1.0f,
+        .alpha_update_mode = PPA_ALPHA_NO_CHANGE,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    esp_err_t err = ppa_do_scale_rotate_mirror(s_srm, &op);
+    if (err != ESP_OK) ESP_LOGE(TAG, "frame_rgb565: PPA SRM failed: %s", esp_err_to_name(err));
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t lx_comp_frame_scale_yuv(const void *frame, int fw, int fh, void *out, int w, int h, size_t out_size)
+{
+    if (!s_lock || !frame || !out || (w & 1) || (h & 1) || w < 16 || h < 16 || w > fw || h > fh ||
+        out_size < (size_t)w * h * 3 / 2)
+        return ESP_ERR_INVALID_ARG;
+    int q = 8;                                  /* the smallest even q / 16 that covers w x h */
+    while (q < 16 && (fw * q / 16 < w || fh * q / 16 < h)) q += 2;
+    if (fw * q / 16 < w || fh * q / 16 < h) return ESP_ERR_INVALID_ARG;   /* would need more than 2x down */
+    int bw = (w * 16 / q) & ~1, bh = (h * 16 / q) & ~1;   /* the source block: the frame cropped to w x h */
+    if (bw > fw) bw = fw & ~1;
+    if (bh > fh) bh = fh & ~1;
+    int ox = ((fw - bw) / 2) & ~1, oy = ((fh - bh) / 2) & ~1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    ppa_srm_oper_config_t op = {
+        .in = { .buffer = frame, .pic_w = fw, .pic_h = fh, .block_w = bw, .block_h = bh,
+                .block_offset_x = ox, .block_offset_y = oy, .srm_cm = PPA_SRM_COLOR_MODE_YUV420,
+                .yuv_range = PPA_COLOR_RANGE_FULL, .yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT601 },
+        .out = { .buffer = out, .buffer_size = out_size, .pic_w = w, .pic_h = h,
+                 .srm_cm = PPA_SRM_COLOR_MODE_YUV420,
+                 .yuv_range = PPA_COLOR_RANGE_FULL, .yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT601 },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = q / 16.0f,
+        .scale_y = q / 16.0f,
+        .alpha_update_mode = PPA_ALPHA_NO_CHANGE,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    esp_err_t err = ppa_do_scale_rotate_mirror(s_srm, &op);
+    if (err != ESP_OK) ESP_LOGE(TAG, "frame_scale_yuv: PPA SRM failed: %s", esp_err_to_name(err));
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t lx_comp_blit_frame(lx_surface_t *s, const void *frame, int fw, int fh, bool rgb565,
+                             int x, int y, int w, int h, bool fill, bool mirror)
+{
+    if (!s || !s_lock || !frame || fw < 16 || fh < 16 || w < 2 || h < 2 || x < 0 || y < 0) return ESP_ERR_INVALID_ARG;
+    /* The SRM scales in sixteenths: q / 16. Fit: the largest q at which the frame is no bigger than the box
+     * on one side, with what sticks out on the other cropped (under 1/16 of the frame); fill: the smallest q
+     * that covers the box, cropped to it. */
+    int qw = (16 * w + fw / 2) / fw, qh = (16 * h + fh / 2) / fh;
+    int q = fill ? (qw > qh ? qw : qh) : (qw < qh ? qw : qh);
+    if (fill) {
+        while (fw * q / 16 < w || fh * q / 16 < h) q++;
+    }
+    if (q < 1) q = 1;
+    if (q > 255) q = 255;
+    int bw = fw, bh = fh;                       /* the source block: the frame, cropped to the box */
+    if (bw * q / 16 > w) bw = w * 16 / q;
+    if (bh * q / 16 > h) bh = h * 16 / q;
+    bw &= ~1;
+    bh &= ~1;
+    int ox = ((fw - bw) / 2) & ~1, oy = ((fh - bh) / 2) & ~1;
+    int ow = bw * q / 16, oh = bh * q / 16;
+    int dx = (x + (w - ow) / 2) & ~1, dy = (y + (h - oh) / 2) & ~1;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (s != s_surface || ow < 1 || oh < 1 || dx + ow > s->w || dy + oh > s->h) goto out;
+    uint16_t *buf = s->buf[s->cur];
+    size_t bytes = ((size_t)s->w * s->h * 2 + 63) & ~(size_t)63;
+    esp_cache_msync(buf, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);   /* as blit_yuv: keep the CPU's drawing */
+    ppa_srm_oper_config_t op = {
+        .in = { .buffer = frame, .pic_w = fw, .pic_h = fh, .block_w = bw, .block_h = bh,
+                .block_offset_x = ox, .block_offset_y = oy,
+                .srm_cm = rgb565 ? PPA_SRM_COLOR_MODE_RGB565 : PPA_SRM_COLOR_MODE_YUV420,
+                .yuv_range = PPA_COLOR_RANGE_FULL, .yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT601 },
+        .out = { .buffer = buf, .buffer_size = bytes, .pic_w = s->w, .pic_h = s->h,
+                 .block_offset_x = dx, .block_offset_y = dy, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = q / 16.0f,
+        .scale_y = q / 16.0f,
+        .mirror_x = mirror,
+        .alpha_update_mode = PPA_ALPHA_NO_CHANGE,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    err = ppa_do_scale_rotate_mirror(s_srm, &op);
+    if (err != ESP_OK) ESP_LOGE(TAG, "blit_frame: PPA SRM failed: %s", esp_err_to_name(err));
+out:
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
 esp_err_t lx_comp_fill(lx_surface_t *s, int x, int y, int w, int h, uint16_t color)
 {
     if (!s || !s_lock) return ESP_ERR_INVALID_ARG;

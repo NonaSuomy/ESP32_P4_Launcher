@@ -21,6 +21,8 @@ papp_import_t __papp_imports[] = {
     { PAPP_IF_HIDD, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* USB HID device on the device port */
     { PAPP_IF_IRQ, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* GPIO pins, timers, interrupts (0.35+) */
     { PAPP_IF_CODC, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* hardware JPEG (0.37+) */
+    { PAPP_IF_CAM, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* camera (0.39+, boards with one) */
+    { PAPP_IF_ESPN, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* ESP-NOW (0.39+, a C6 with launcher firmware) */
 };
 
 #define SYS ((const papp_if_sys_t *)__papp_imports[0].iface)
@@ -38,6 +40,8 @@ papp_import_t __papp_imports[] = {
 #define HIDD ((const papp_if_hidd_t *)__papp_imports[12].iface)
 #define IRQ  ((const papp_if_irq_t *)__papp_imports[13].iface)
 #define CODC ((const papp_if_codc_t *)__papp_imports[14].iface)
+#define CAM  ((const papp_if_cam_t *)__papp_imports[15].iface)
+#define ESPN ((const papp_if_espn_t *)__papp_imports[16].iface)
 
 const papp_if_sys_t *papp_if_sys(void) { return SYS; }
 const papp_if_mem_t *papp_if_mem(void) { return MEM; }
@@ -335,6 +339,8 @@ const papp_if_pwr_t *papp_pwr(void) { return PWR; }
 const papp_if_hidd_t *papp_hidd(void) { return HIDD; }
 const papp_if_irq_t  *papp_irq(void)  { return IRQ; }
 const papp_if_codc_t *papp_codc(void) { return CODC; }
+const papp_if_cam_t  *papp_cam(void)  { return CAM; }
+const papp_if_espn_t *papp_espn(void) { return ESPN; }
 
 /* papp_irq_thread: a thread on the interrupt's core that calls fn per event until h is detached or the
  * app is asked to exit */

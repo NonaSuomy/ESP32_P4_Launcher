@@ -257,7 +257,9 @@ function-pointer-table speed and no symbol strings on the device.
 | `NET ` | Network | Wi-Fi (up with the saved network, info, scan, join for the run, SoftAP, events), DNS, TCP/UDP sockets with poll, TLS client, HTTP/1.1 client | v1 (launcher 0.29); the first call keeps Wi-Fi on for the run; `docs/NET_BLE_PROPOSAL.md` |
 | `BLE ` | Bluetooth LE | scan, connect, GATT client (discover, read, write, subscribe), GATT server (one table, values kept by the launcher, notify/indicate), advertising, events | v1 (launcher 0.29), Guition boards and Tab5; the stack (Bluedroid since 0.35, NimBLE before) runs only while used; §7.10; `docs/NET_BLE_PROPOSAL.md` |
 | `IRQ ` | Pins, timers, interrupts | free-pin mask, pin config/read/write, pin and timer interrupts on a chosen core, deferred (`wait`) or direct (app's FAST function in the interrupt) | v1 (launcher 0.35); §7.9 |
-| `BTHD`, `USBD`, `CAM ` | Reserved | BLE HID, USB device/MSC, MIPI-CSI camera | later phases |
+| `CAM ` | Camera | info, open (YUV420 / RGB565 frames), frame / release, `blit` (PPA preview onto a surface), `photo` (hardware JPEG), `record_start` / `stop` / `status` (H.264 hardware encoder -> MP4 on the launcher's tasks; v1 `papp_rec_cfg_t.w/h` = a smaller recording, PPA-scaled) | v1 (launcher 0.39), the Guition 7"; `docs/CAMERA_PLAN.md` |
+| `ESPN` | ESP-NOW | info (present, MAC, channel), start / stop, set_pmk, add_peer / del_peer (encrypted with an LMK), `send` (queued, returns an id; unicast peers added by themselves, NULL = broadcast), `recv`, `sent` (delivery reports), stats | v1 (launcher 0.39), boards whose C6 runs the launcher's firmware (`...-lx1`); §7.12 |
+| `BTHD`, `USBD` | Reserved | BLE HID, USB device/MSC | later phases |
 
 ---
 
@@ -660,6 +662,40 @@ so H.264 is FFmpeg's decoder: too big for the 3 MB launcher slot of the time, he
   call and deleted, with the buffers, in `lx_svc_end_run`; one picture at a time (a mutex). The decoder refuses
   sizes that are not multiples of 8 (`PAPP_E_UNSUPPORTED`; decode those in software). 640x360: decode ~14 ms
   (72 fps), 1280x720 ~51 ms (software MJPEG in the media player: ~37 ms at 640x360).
+
+### 7.12 ESP-NOW (ESPN) through the C6
+
+The P4 has no radio: ESP-NOW runs in the C6, which esp_hosted only drives for Wi-Fi and Bluetooth (2.12.13
+has no ESP-NOW calls). The launcher therefore builds its own C6 firmware: `tools/build_c6_fw.py` copies
+esp_hosted's slave project, adds `c6_ext/lx_espnow_c6.c`, starts it from `app_main` and sets the version to
+`<esp_hosted>-lx<LXEN_EXT_VERSION>` ("2.12.13-lx1"); `make_release.py` ships that image, so Settings > Update
+offers it to a board on the stock "2.12.13" (DevLink: `papp_dev.py c6 update /sd/update/<file>`).
+
+- **Transport**: esp_hosted's peer data messages (custom RPC, on by default on both sides), one message id
+  each way (`components/lx_net/include/lx_espnow_proto.h`): `[cmd][seq][args]` to the C6, replies
+  `[REPLY][seq][cmd][esp_err_t][data]`, received packets `[RECV][src][dst][rssi][channel][data]` and one
+  `[SENT][id][mac][status]` per send. A stock C6 answers the message with ESP_ERR_NOT_FOUND at once, so
+  `lx_c6_query` probes with HELLO at every radio start and appends "-lx1" to the version it shows.
+- **C6 side**: commands on esp_hosted's RPC task (esp_now_init / add_peer / send / set_peer_rate_config ..);
+  ESP-NOW's callbacks (Wi-Fi task) copy into a queue (32) that a task of its own sends to the P4, at most
+  one message per 4 ms: a packet after a quiet spell goes at once, under load what arrives in the 4 ms is
+  packed into one `LXEN_EV_BATCH` (up to 4 KB). One message per packet overflowed esp_hosted's SDIO receive
+  on the P4 at ~500 packets/s ("task still writing Rx data to queue!"), and that error's console log then
+  starved the app reading the packets (100 a second taken, the rest dropped). Send reports carry the P4's id (a FIFO of ids in flight, ESP-NOW reports in
+  order).
+- **P4 side**: `lx_espnow.c` (lx_net) = commands with a reply wait, sends, an event callback on esp_hosted's
+  RPC task. `lx_svc_espn.c` (lx_loader) = the interface: every C6 call on the task `lx_espn` (internal
+  stack), `send` only queues (16 slots in PSRAM) and the task keeps at most 6 packets in flight on the C6
+  (a counting semaphore given by each send report; more overflowed ESP-NOW's own queue: "failed"), received
+  packets in a 64-slot ring, the last 32 send reports in another; `recv` / `sent` wait in 100 ms slices and `send` (a full queue) in 10 ms ones, all giving up on exit (an app sending in a loop must be caught outside a call by the forced stop). The first call holds the radio
+  (NET's hold); teardown stops ESP-NOW on the C6 before NET's teardown releases the radio.
+- **Channel**: ESP-NOW talks on the Wi-Fi channel in use. A board on a network uses the network's
+  (`info.joined`); start(channel) sets it otherwise (not while the station scans or joins: a channel change
+  would break the join). Boards on different networks can't hear each other.
+- **Speed** (two 7" boards, same network, channel 1): see docs/ESPNOW.md. Every packet is one RPC to the
+  C6 over SDIO; esp_hosted logged three lines per RPC on the C6's 115200 baud console (~9 ms), so the
+  extension sets the "slave_rpc" tag (and the P4 "rpc_core") to warnings, only while ESP-NOW is on: with
+  the quieter log at boot one 7" board often got no DHCP address (stock timing: 5 of 5 joins fine).
 
 ## 8. App lifecycle & robustness
 

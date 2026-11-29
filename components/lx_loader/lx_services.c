@@ -793,6 +793,8 @@ static const papp_iface_hdr_t *const s_registry[] = {
     &lx_if_hidd.hdr,
     &lx_if_irq.hdr,
     &lx_if_codc.hdr,
+    &lx_if_cam.hdr,
+    &lx_if_espn.hdr,
 };
 
 void lx_svc_init(lx_app_log_sink_t log_sink)
@@ -867,10 +869,12 @@ void lx_svc_end_run(uint32_t *leaked_allocs, uint32_t *leaked_bytes, uint32_t *l
     lx_comp_destroy_all();      /* surfaces, streams and sync objects go */
     lx_audio_close_all();       /* with the app; not counted as leaks    */
     lx_thrd_end_run();
+    lx_svc_espn_end_run();      /* ESP-NOW off on the C6, before NET lets the radio go */
     lx_svc_net_end_run();       /* after the threads: none of them is in a call */
     lx_svc_ble_end_run();       /* advertising, connections, GATT table, host */
     lx_svc_usbh_end_run();      /* USB devices the app left open */
     lx_svc_pwr_end_run();       /* charging back on if the app stopped it */
+    lx_svc_cam_end_run();       /* the camera: a recording finished, the stream and its buffers stopped */
     lx_svc_codec_end_run();     /* JPEG engines and their buffers */
     lx_usbd_end_run();          /* USB-C back to the launcher's USB link */
     lx_ui_reset();              /* a browser the app was killed in */

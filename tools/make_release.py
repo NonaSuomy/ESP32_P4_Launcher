@@ -34,6 +34,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_c6_fw  # noqa: E402  (c6_version: the C6 image a board gets)
 REPO = "giltal/ESP32_P4_Launcher"
 FIRST = "guition_p4_43"
 # Retired boards (docs/BOARD_SUPPORT.md) and their last release; later releases leave them out, and
@@ -104,7 +106,8 @@ def main():
         # Wi-Fi chip firmware matching this board's esp_hosted (tools/build_c6_fw.py), offered by Settings > Update
         hosted = re.search(r'espressif/esp_hosted:\s*"?([0-9.]+)',
                            open(os.path.join(ROOT, "boards", board, "board", "idf_component.yml")).read())
-        c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{hosted.group(1)}.bin") if hosted else ""
+        c6_ver = build_c6_fw.c6_version(hosted.group(1)) if hosted else ""
+        c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{c6_ver}.bin") if hosted else ""
         # build_c6_fw.py builds the SDIO image; a board wired over SPI would lose its Wi-Fi chip to it
         spi = "CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in open(
             os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
@@ -117,7 +120,7 @@ def main():
                 files.append(c6_name)
             c6_data = open(c6, "rb").read()
             boards[board]["c6"] = {
-                "version": hosted.group(1),
+                "version": c6_ver,
                 "url": f"https://github.com/{REPO}/releases/download/{tag}/{c6_name}",
                 "size": len(c6_data),
                 "sha256": hashlib.sha256(c6_data).hexdigest(),

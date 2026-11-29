@@ -279,6 +279,21 @@ const papp_if_irq_t *papp_irq(void);
 /* The hardware JPEG engine (papp_abi.h has the calls): decode and encode RGB565 pictures, MJPEG frames.
  * NULL on launchers before 0.37. */
 const papp_if_codc_t *papp_codc(void);
+/* The camera (papp_abi.h has the calls): preview onto a surface, frames, JPEG photos, MP4 recordings.
+ * NULL on launchers before 0.39; on a board without one, info() says present = 0.
+ *   const papp_if_cam_t *cam = papp_cam();  papp_cam_info_t ci;
+ *   if (cam && cam->info(&ci) == PAPP_E_OK && ci.present && cam->open(NULL) == PAPP_E_OK)
+ *       for (;;) { cam->blit(surf, 0, 0, w, h, 0); papp_disp_present(surf); }  */
+const papp_if_cam_t *papp_cam(void);
+/* ESP-NOW (papp_abi.h has the calls): packets by MAC address between Espressif chips, no access point:
+ * IoT nodes, remotes, games between boards. NULL on launchers before 0.39; info() says present = 0 when
+ * the board's Wi-Fi chip lacks the launcher's firmware (Settings > Update). All boards on one channel.
+ *   const papp_if_espn_t *en = papp_espn();  papp_espn_info_t ei;  papp_espn_rx_t rx;  uint8_t b[250];
+ *   if (en && en->info(&ei) == PAPP_E_OK && ei.present && en->start(1) == PAPP_E_OK) {
+ *       en->send(NULL, "hello", 5);                          // broadcast
+ *       int n = en->recv(&rx, b, sizeof(b), 1000);           // n bytes from rx.mac
+ *   } */
+const papp_if_espn_t *papp_espn(void);
 typedef void (*papp_irq_fn_t)(void *arg, const papp_irq_event_t *ev);
 papp_thread_t *papp_irq_thread(papp_irq_t *h, papp_irq_fn_t fn, void *arg, uint8_t prio);
 

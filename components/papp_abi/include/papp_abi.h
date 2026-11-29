@@ -1336,6 +1336,223 @@ typedef struct {
     void (*close)(papp_dec_t *d);
 } papp_if_codc_t;
 
+/* ── CAM: the board's camera ────────────────────────────────────────────────
+ * A MIPI-CSI sensor through the chip's ISP (boards with one: the Guition 7", the Tab5). open starts a stream
+ * at the sensor's size and rate (info), frames come in PSRAM; frame() hands out the newest one, release()
+ * gives it back (one at a time). blit() puts the newest frame on an app surface through the PPA: the
+ * preview, no CPU work. photo() saves a JPEG (hardware encoder); record_start() writes an MP4: H.264 by the
+ * hardware encoder, the microphone as AAC, on the launcher's own tasks while the app goes on. One app at
+ * a time; teardown ends a recording (the file is finished) and closes the camera. */
+
+#define PAPP_IF_CAM       PAPP_FOURCC('C', 'A', 'M', ' ')
+#define PAPP_IF_CAM_VER   1
+
+enum {                                   /* papp_cam_cfg_t.format, papp_cam_frame_t.format              */
+    PAPP_CAM_YUV420 = 0,                 /* packed 4:2:0, lines alternate "U Y Y ..." and "V Y Y ..."
+                                            (w * 3 / 2 bytes each): what the PPA and H.264 engine take  */
+    PAPP_CAM_RGB565 = 1,
+};
+
+typedef struct {
+    uint8_t     present;                 /* a sensor answers                                             */
+    uint8_t     fps;
+    uint16_t    w, h;                    /* its frames                                                   */
+    char        sensor[24];              /* e.g. "MIPI-CSI ov02c10"                                      */
+    uint8_t     mic;                     /* record_start can add sound                                   */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[3];
+} papp_cam_info_t;
+
+typedef struct {
+    uint8_t     format;                  /* PAPP_CAM_*: what frame() gives (a recording needs YUV420)    */
+    uint8_t     buffers;                 /* 0 = 3; more = fewer dropped frames when the app is slow      */
+    uint8_t     reserved8[2];
+    uint32_t    reserved[3];             /* 0 */
+} papp_cam_cfg_t;
+
+typedef struct {                         /* the launcher's memory: valid until release, or close         */
+    const uint8_t *data;
+    uint32_t    len;                     /* bytes                                                        */
+    uint16_t    w, h;
+    uint16_t    stride;                  /* bytes per line: w * 2 (RGB565), w * 3 / 2 (YUV420)           */
+    uint8_t     format;                  /* PAPP_CAM_*                                                   */
+    uint8_t     reserved8;
+    uint32_t    seq;                     /* frame number since open: a gap = frames dropped              */
+    int64_t     time_us;                 /* papp_time_us() when it was taken                             */
+    int32_t     index;                   /* the launcher's                                                */
+    uint32_t    reserved[2];
+} papp_cam_frame_t;
+
+#define PAPP_CAM_BLIT_FILL     (1u << 0) /* blit: fill the rectangle (crops the frame) instead of fitting
+                                            it inside (the bars are left as they were)                   */
+#define PAPP_CAM_BLIT_MIRROR   (1u << 1) /* blit: left-right mirrored (selfie view)                      */
+
+typedef struct {
+    uint32_t    bitrate;                 /* video, bits per second; 0 = from the size (720p: 4 Mbit/s)   */
+    uint8_t     gop;                     /* frames from one keyframe to the next, 0 = one second         */
+    uint8_t     audio;                   /* 1 = the microphone too (info.mic), 0 = video only            */
+    uint8_t     reserved8[2];
+    uint16_t    w, h;                    /* the video's size, 0 = the camera's (info.w x h). Smaller = the
+                                            PPA scales each frame (by 8..16 sixteenths) and crops it to
+                                            w x h: e.g. 1280x720, 960x540, 800x450, 640x360. Even, from
+                                            about half the camera's size (w/2 - 16) up to it. Smaller
+                                            records smoother: 1288x728 ~14 fps, 640x360 ~19 fps with a
+                                            preview running, 30 without (7" v3.2). */
+    uint32_t    reserved[3];             /* 0 */
+} papp_rec_cfg_t;
+
+typedef struct {
+    uint8_t     recording;
+    uint8_t     audio;                   /* sound is being recorded                                      */
+    uint8_t     reserved8[2];
+    int32_t     error;                   /* PAPP_E_* that ended a recording (PAPP_E_IO: the card is full or
+                                            gone), 0 */
+    uint32_t    ms;                      /* recorded so far                                              */
+    uint32_t    frames, dropped;         /* video frames written / not encoded in time                   */
+    uint64_t    bytes;                   /* the file so far                                              */
+    uint32_t    reserved[4];
+} papp_rec_status_t;
+
+typedef struct {
+    papp_iface_hdr_t hdr;
+    /* What the board has (present = 0: no camera, or it does not answer). PAPP_E_OK. The first call may
+     * take a moment (it wakes the sensor). */
+    int  (*info)(papp_cam_info_t *out);
+    /* Starts the stream (cfg NULL = YUV420, 3 buffers). PAPP_E_OK, PAPP_E_UNSUPPORTED (no camera),
+     * PAPP_E_NOMEM, PAPP_E_LIMIT (open already), PAPP_E_IO. */
+    int  (*open)(const papp_cam_cfg_t *cfg);
+    void (*close)(void);                 /* ends a recording first */
+    /* The newest frame not handed out yet: 1 = *f filled, PAPP_E_TIMEOUT, PAPP_E_ARG (not open). A frame
+     * not released is released by the next call. */
+    int  (*frame)(papp_cam_frame_t *f, uint32_t timeout_ms);
+    void (*release)(const papp_cam_frame_t *f);
+    /* The newest frame (waits for one, up to 100 ms) scaled into x, y, w, h of the surface's draw buffer
+     * (papp_disp_lock), aspect kept: fitted inside, or with PAPP_CAM_BLIT_FILL filling it. PAPP_E_OK,
+     * PAPP_E_ARG, PAPP_E_TIMEOUT. Takes no frame from frame(): use one or the other. */
+    int  (*blit)(papp_surface_t *s, int x, int y, int w, int h, uint32_t flags);
+    /* A JPEG of the next frame at quality 1..100 (0 = 90) into path. PAPP_E_OK, PAPP_E_ARG, PAPP_E_IO,
+     * PAPP_E_NOMEM. */
+    int  (*photo)(const char *path, int quality);
+    /* Records into path (an .mp4) until record_stop, close or the app's end. PAPP_E_OK, PAPP_E_ARG (not
+     * open in YUV420, or a size it cannot make), PAPP_E_LIMIT (recording already), PAPP_E_IO, PAPP_E_NOMEM, PAPP_E_UNSUPPORTED (no
+     * encoder on this chip). */
+    int  (*record_start)(const char *path, const papp_rec_cfg_t *cfg);
+    /* Finishes the file. PAPP_E_OK, or the error that ended it. */
+    int  (*record_stop)(void);
+    int  (*record_status)(papp_rec_status_t *out);
+} papp_if_cam_t;
+
+/* ── ESPN interface ─────────────────────────────────────────────────────── */
+/* ESP-NOW: short packets straight between Espressif chips by MAC address, no access point, no
+ * connection, a few ms each way: sensors, switches and lights (smart home / IoT nodes on an ESP32, C3,
+ * C6, S3 ..), remotes, and games between boards. Up to 1470 bytes a packet (ESP-NOW v2; v1 peers,
+ * ESP-IDF before 5.4 / Arduino core 2.x, take 250); broadcast to FF:FF:FF:FF:FF:FF reaches every board
+ * on the channel, unicast is acknowledged (sent() says whether it arrived) and may be encrypted.
+ *
+ * It runs in the board's Wi-Fi chip (the C6) and needs its launcher firmware (version "...-lx1":
+ * Settings > Update installs it); info() says present = 0 otherwise. Every board in a group must be on
+ * one Wi-Fi channel: a board on a Wi-Fi network uses the network's channel (info.joined), the others
+ * take start()'s. Wi-Fi and the NET interface keep working beside it. The first call holds the radio
+ * for the run, like NET; teardown stops ESP-NOW and forgets the peers. */
+
+#define PAPP_IF_ESPN      PAPP_FOURCC('E', 'S', 'P', 'N')
+#define PAPP_IF_ESPN_VER  1
+
+#define PAPP_ESPN_MAX_LEN     1470       /* a packet's data, at most (ESP-NOW v2)                        */
+#define PAPP_ESPN_V1_LEN      250        /* what every ESP-NOW peer takes                                */
+#define PAPP_ESPN_MAX_PEERS   19         /* besides broadcast; at most 6 of them encrypted               */
+
+typedef struct {
+    uint8_t     present;                 /* the Wi-Fi chip's firmware has ESP-NOW                         */
+    uint8_t     started;
+    uint8_t     channel;                 /* the Wi-Fi channel now (1..13), 0 = radio off                  */
+    uint8_t     joined;                  /* on a Wi-Fi network: the channel is the network's              */
+    uint8_t     mac[6];                  /* this board's address: what the others send to                 */
+    uint16_t    max_len;                 /* PAPP_ESPN_MAX_LEN                                             */
+    uint8_t     peers;                   /* added (send adds unicast peers by itself)                    */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[3];
+} papp_espn_info_t;
+
+typedef struct {
+    uint8_t     mac[6];
+    uint8_t     channel;                 /* 0 = the current one                                           */
+    uint8_t     encrypt;                 /* 1 = with lmk (and the pmk, set_pmk): both sides the same      */
+    uint8_t     lmk[16];
+    uint8_t     rate;                    /* PAPP_ESPN_RATE_*, 0 = the default (24 Mbps; 1M: set_rate)      */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[1];
+} papp_espn_peer_t;
+
+enum {                                   /* set_rate, papp_espn_peer_t.rate: the bit rate on the air      */
+    PAPP_ESPN_RATE_1M = 0,               /* ESP-NOW's own: the longest range; 1470 bytes take ~12 ms      */
+    PAPP_ESPN_RATE_2M, PAPP_ESPN_RATE_6M, PAPP_ESPN_RATE_12M,
+    PAPP_ESPN_RATE_24M,                  /* the default after start(): fast, and no losses at a few metres */
+    PAPP_ESPN_RATE_54M,                  /* ~30x faster than 1M, a fraction of its range                  */
+};
+
+typedef struct {                         /* one received packet (recv)                                    */
+    uint8_t     mac[6];                  /* who sent it                                                   */
+    uint8_t     broadcast;               /* sent to FF:FF:FF:FF:FF:FF, not to this board                 */
+    int8_t      rssi;                    /* dBm                                                           */
+    uint8_t     channel;
+    uint8_t     reserved8;
+    uint16_t    len;                     /* the packet's size (more than recv's size: the rest is cut)    */
+    int64_t     time_us;                 /* papp_time_us() when it came in                               */
+    uint32_t    reserved[2];
+} papp_espn_rx_t;
+
+enum {                                   /* papp_espn_sent_t.status                                       */
+    PAPP_ESPN_SENT_OK = 0,               /* unicast: acknowledged by the peer; broadcast: sent            */
+    PAPP_ESPN_SENT_NO_ACK = 1,           /* unicast: nobody acknowledged it (out of range, off, channel)  */
+    PAPP_ESPN_SENT_FAILED = 2,           /* not sent: ESP-NOW stopped, or its queue was full              */
+};
+
+typedef struct {                         /* what became of a send (sent)                                  */
+    uint32_t    id;                      /* send()'s return value                                         */
+    uint8_t     mac[6];
+    uint8_t     status;                  /* PAPP_ESPN_SENT_*                                              */
+    uint8_t     reserved8;
+    int64_t     time_us;
+} papp_espn_sent_t;
+
+typedef struct {
+    uint32_t    sent, delivered, no_ack, failed;   /* sends, and what became of them                     */
+    uint32_t    received;
+    uint32_t    rx_dropped;              /* came in while the app's queue (64 packets) was full           */
+    uint32_t    reserved[4];
+} papp_espn_stats_t;
+
+typedef struct {
+    papp_iface_hdr_t hdr;
+    /* PAPP_E_OK (present = 0: this board's Wi-Fi chip can't, or has older firmware) */
+    int  (*info)(papp_espn_info_t *out);
+    /* ESP-NOW on, on channel 1..13 (0 = keep the one in use; ignored while on a Wi-Fi network). PAPP_E_OK,
+     * PAPP_E_UNSUPPORTED (no ESP-NOW firmware), PAPP_E_IO. Calling it again changes the channel. */
+    int  (*start)(uint8_t channel);
+    void (*stop)(void);                  /* peers forgotten; packets queued for the app are dropped       */
+    int  (*set_pmk)(const uint8_t pmk[16]);  /* the primary key of encrypted peers (before add_peer)     */
+    /* A peer (unicast send adds one by itself, unencrypted, on the current channel): PAPP_E_OK,
+     * PAPP_E_LIMIT (full), PAPP_E_ARG, PAPP_E_IO. Adding one already there changes it. */
+    int  (*add_peer)(const papp_espn_peer_t *peer);
+    int  (*del_peer)(const uint8_t mac[6]);
+    /* Queues one packet to mac (NULL = broadcast), 1..max_len bytes: returns its id (> 0) for sent(),
+     * PAPP_E_LIMIT (the queue of 16 stayed full for 100 ms), PAPP_E_ARG, PAPP_E_UNSUPPORTED (not started),
+     * PAPP_E_EXIT (asked to exit). */
+    int  (*send)(const uint8_t mac[6], const void *data, size_t len);
+    /* The next received packet: its data into buf (up to size bytes), *rx filled (may be NULL). Returns the
+     * bytes copied, PAPP_E_TIMEOUT, PAPP_E_EXIT (asked to exit), PAPP_E_UNSUPPORTED (not started).
+     * timeout 0 = don't wait. */
+    int  (*recv)(papp_espn_rx_t *rx, void *buf, size_t size, uint32_t timeout_ms);
+    /* The next send report (the last 32 are kept): 1 = *out filled, PAPP_E_TIMEOUT, PAPP_E_EXIT. */
+    int  (*sent)(papp_espn_sent_t *out, uint32_t timeout_ms);
+    int  (*stats)(papp_espn_stats_t *out);
+    /* The air rate to mac; NULL = broadcast and every peer added later without a rate of its own
+     * (start() sets 24 Mbps; PAPP_ESPN_RATE_1M = ESP-NOW's own, for the longest range).
+     * PAPP_E_OK, PAPP_E_ARG, PAPP_E_UNSUPPORTED (not started). The receiver needs no setting. */
+    int  (*set_rate)(const uint8_t mac[6], uint8_t rate);
+} papp_if_espn_t;
+
 /* A codec module (/sd/launcher/codecs/<codec>.papp, built with papp_build --module): a PAPP image whose entry
  * hands the launcher this table. It runs in the app's run (its memory and threads are the app's, through the
  * same interfaces) and is unloaded when the app ends. Its functions have the CODC decoder's meanings. */

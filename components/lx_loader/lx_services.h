@@ -51,6 +51,10 @@ extern const papp_if_pwr_t lx_if_pwr;
 void lx_svc_pwr_end_run(void);              /* lx_svc_pwr.c: charging back on */
 extern const papp_if_irq_t lx_if_irq;
 extern const papp_if_codc_t lx_if_codc;
+extern const papp_if_cam_t lx_if_cam;
+extern const papp_if_espn_t lx_if_espn;
+void lx_svc_espn_end_run(void);              /* lx_svc_espn.c: ESP-NOW stopped on the C6, peers forgotten */
+void lx_svc_cam_end_run(void);               /* lx_svc_cam.c: recording finished, stream stopped */
 void lx_svc_codec_init(void);                /* lx_svc_codec.c: the hardware JPEG engine */
 void lx_svc_codec_end_run(void);
 void lx_svc_irq_init(void);                 /* lx_svc_irq.c: GPIO pins and timers for apps */

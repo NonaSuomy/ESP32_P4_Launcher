@@ -256,12 +256,14 @@ static void h_info(uint16_t seq)
     jcat(&j, ",\"board_name\":");
     jstr(&j, b->name);
     jcat(&j, ",\"caps\":%lu,\"display\":[%u,%u],\"sd\":%s,\"sd_bits\":%d,\"sd_1bit\":%s,\"uptime_ms\":%lld,"
-             "\"free_internal\":%u,\"largest_fast\":%u,\"free_psram\":%u,\"largest_psram\":%u,\"app_state\":\"%s\",\"app\":",
+             "\"free_internal\":%u,\"total_internal\":%u,\"min_internal\":%u,\"largest_fast\":%u,\"free_psram\":%u,\"largest_psram\":%u,\"app_state\":\"%s\",\"app\":",
          (unsigned long)b->caps, b->display_w, b->display_h, bsp_sdcard_mounted() ? "true" : "false",
          ff_sdmmc_bus_width(),                             /* data lines in use */
          ff_sdmmc_bus_fell_back() ? "true" : "false",     /* 4-bit failed, card moved to 1-bit */
          esp_timer_get_time() / 1000,
          (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+         (unsigned)heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL),   /* an app's FAST region */
          (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM), app_state_name());
@@ -704,6 +706,28 @@ static void dispatch(uint8_t type, uint16_t seq, uint8_t *p, uint32_t len)
         memcpy(cmd, p, n);
         cmd[n] = 0;
         reply_str(type, seq, lx_bt_devlink(cmd));
+        break;
+    }
+    case DL_C6: {                       /* the Wi-Fi chip's firmware: version, or install (board restarts) */
+        char cmd[96];
+        size_t n = len < sizeof(cmd) - 1 ? len : sizeof(cmd) - 1;
+        memcpy(cmd, p, n);
+        cmd[n] = 0;
+        char out[160];
+        if (!strncmp(cmd, "update", 6)) {
+            const char *path = cmd[6] == ' ' ? cmd + 7 : "/sd/update/c6.bin";
+            char ver[33], why[96];
+            if (!lx_c6_check_image(path, ver, sizeof(ver), why, sizeof(why))) {
+                reply_err(type, seq, "%s", why);
+                break;
+            }
+            lx_net_c6_update(path);
+            snprintf(out, sizeof(out), "updating the C6 from %s to %s (the board restarts)", lx_c6_version(), ver);
+        } else {
+            snprintf(out, sizeof(out), "{\"c6_fw\":\"%s\",\"hosted\":\"%s\",\"percent\":%d,\"error\":\"%s\"}",
+                     lx_c6_version(), lx_c6_host_version(), lx_c6_update_percent(), lx_c6_update_error());
+        }
+        reply_str(type, seq, out);
         break;
     }
     case DL_CRASH_CLEAR:

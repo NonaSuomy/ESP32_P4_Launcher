@@ -1,0 +1,9 @@
+dependencies:
+  idf: ">=5.5"
+  # The camera stack, pinned (the versions Guition's IDF 5.5 camera demo and
+  # ESP32_P4_FingerprintLoginSystem run on the JC1060P470C). esp_video 1.1.0, esp_h264 1.0.4 and
+  # esp_cam_sensor 1.2.1 are vendored in drivers/ (esp_h264 with a PSRAM fallback for its buffers, esp_video without its examples, whose paths are too long for
+  # Windows; esp_cam_sensor because its OV02C10 driver is not in the registry).
+  espressif/esp_ipa: "1.0.1"
+  espressif/esp_sccb_intf: "0.0.9"
+  espressif/cmake_utilities: "0.5.3"

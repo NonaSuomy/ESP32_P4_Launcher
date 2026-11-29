@@ -78,7 +78,11 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           FFmpeg 7.1.1, LGPL; papp_build --module, module_crt0.c, libc_glue -DPAPP_MODULE = own reent per thread),
                           loaded by lx_module_load (lx_app.c) on the first open, unloaded at teardown; + hardware JPEG info/decode/
                           encode in RGB565 (bounce buffers, engines per run; decode needs sizes that are multiples of 8); DISP v5 blit_yuv = I420 frame -> PPA YUV420 (packed
-                          "U Y Y / V Y Y" lines, repacked by the CPU) -> RGB565 scaled into the surface (lx_comp_blit_yuv); §7.11
+                          "U Y Y / V Y Y" lines, repacked by the CPU) -> RGB565 scaled into the surface (lx_comp_blit_yuv); §7.11;
+                          ESPN (lx_svc_espn.c) = ESP-NOW in the C6: needs the launcher's own C6 firmware ("2.12.13-lx1" =
+                          esp_hosted's slave + c6_ext/lx_espnow_c6.c, built by tools/build_c6_fw.py), carried by esp_hosted's
+                          peer data messages (lx_net/lx_espnow.c, protocol lx_espnow_proto.h); C6 calls on task "lx_espn",
+                          send = queued, recv/sent rings; lx_c6_query probes it (HELLO) and adds "-lx1" to the version; §7.12
 components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1, + FF_USE_LABEL fix): overrides IDF's;
                           diskio_sdmmc.c: a 4-bit SD transfer that times out moves the card to 1-bit (CMD12 + ACMD6, no
                           re-init or controller reset: the C6 shares it) until reboot (v3.2 7" with bad D1-D3);
@@ -136,6 +140,8 @@ apps/                     Test/demo apps (hello, libc_test, gfx_demo: DISP test,
                           ble_test: BLE test (--libc), args periph [secs]|scan [secs]|central [name] [secs]|hang;
                           periph = "gution-p4" for ESP32P4_Gution4_7project/tools/ble_client.py;
                           ppa_test: DISP v4 blit/fill self-check against a CPU model (--libc), exit code = failures;
+                          espnow_test: ESPN between two boards (--libc), args info|pong [secs]|ping [count] [size]|
+                          flood [secs] [size] (+ channel, enc, rate=N)|say text [n]|remote what mode level led [msg]|hang: run pong on one board, ping/flood on the other;
                           irq_test: IRQ test (--libc), args all|leave|hang [pin]: toggles a free pin (no wiring, it sees its own
                           edges); codec_test: blit_yuv vs a CPU model + JPEG round trips and timings + the decoders on /sd/codec_test
                           media (make_media.py, transcode.ps1 = Windows Media Foundation encodes MP3/M4A/MP4, mp4_to_packets.py)
@@ -168,7 +174,9 @@ apps/education/<app>/     Education apps for students (ids edu.*): `python apps/
                           canvas, flood fill, undo, BMP save/open in /sd/pictures (arg selftest); physics = balls as
                           ARGB8888 PPA blits (papp_disp_fill clears the box; CPU fallback), energy bar; dashboard =
                           LVGL tiles + chart: Wi-Fi RSSI/networks, BLE devices, free memory from a measuring thread,
-                          Record = CSV in /sd/logs. Plan and ideas: docs/EDUCATION_PLAN.md
+                          Record = CSV in /sd/logs; espnow_remote = ESP-NOW Remote (ESPN, 0.39 + C6 "-lx1"): the remote
+                          state shared by every board on the channel (broadcast "LXRS" state, highest rev wins; "LXRC" node
+                          command, "LXRH" hello, other packets = node text), Nodes tab. Plan and ideas: docs/EDUCATION_PLAN.md
 apps/<emu>/               Emulators, cores copied from RetroESP32_P4, each with a build.py:
                           nes (own glue), gb+gbc, sms+gg+col, pce, a78, spectrum, genesis, snes, lynx (C++),
                           a26 (C++), a800 (C++), neogeo. No args = ROM browser, or `-- <rom> [resume]`.
@@ -198,7 +206,9 @@ tools/perf_bench.py       Benchmark (apps/perf_bench: CoreMark, PSRAM/SRAM bandw
                           apps which, -1 before 0.33). e3d builds its SIMD set twice (e3d_simd_pie.c / _espv.c) and picks
                           one at e3d_create: one .papp for both. perf_bench = engine in C (-DE3D_NO_SIMD), perf_bench_simd
 tools/make_pad_pictures.py  Controller pictures by layout family + button positions -> SDcard/config/pads (Pillow)
-tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted -> build/c6_fw/c6_<version>.bin (make_release adds it)
+tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted + the launcher's c6_ext/ (ESP-NOW) ->
+                          build/c6_fw/c6_<version>-lx<n>.bin (make_release adds it); install by hand: papp_dev put it to
+                          /sd/update/<file>, then `papp_dev.py c6 update /sd/update/<file>` (board restarts; `c6` = status)
 tools/make_release.py     Release files: launcher.bin per board (Settings → Update) + launcher_<id>_full.bin (first install at 0x0,
                           ESP Tool web page) + latest.json, prints the gh command
 tools/make_apps_release.py  Catalogue for the Store from build/apps + community/ (+ apps/store.json: category and one-line

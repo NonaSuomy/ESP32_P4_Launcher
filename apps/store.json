@@ -2,6 +2,7 @@
  "_about": "Store category and one-line description of each app (tools/make_apps_release.py adds them to apps.json). category: emulators, games, tools, productivity or education. description: at most 120 characters. needs (optional): the codec modules it uses, e.g. [\"h264\"], installed with it.",
  "edu.bleremote":   {"category": "education", "description": "Control the board from a phone over Bluetooth LE: mode, level, LED, messages and a UART console"},
  "edu.dashboard":   {"category": "education", "description": "Live tiles and charts: Wi-Fi signal, nearby networks and BLE devices, free memory; records CSV logs"},
+ "edu.espnowremote": {"category": "education", "description": "Boards and ESP32 nodes share a remote over ESP-NOW without a router; lists every device heard (0.39+)"},
  "edu.life":        {"category": "education", "description": "Conway's Game of Life: draw cells with your finger, load patterns, watch them evolve"},
  "edu.lvgl":        {"category": "education", "description": "LVGL widgets, charts and an on-screen keyboard, with the app's own LVGL 9 library"},
  "edu.mandel":      {"category": "education", "description": "Mandelbrot timed on 1 core, 2 cores, fast internal RAM and fixed point: see what makes code fast"},

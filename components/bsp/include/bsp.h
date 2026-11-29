@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "esp_err.h"
@@ -28,6 +29,7 @@ extern "C" {
 #define BSP_CAP_RTC       (1u << 8)
 #define BSP_CAP_KEYBOARD  (1u << 9)   /* a keyboard of the board's own may come and go: poll bsp_keyboard_read */
 #define BSP_CAP_CHARGE    (1u << 10)  /* the board can turn its battery's charging on and off: bsp_set_charge */
+#define BSP_CAP_CAMERA    (1u << 11)  /* a camera may be fitted: bsp_camera_init tells whether it answers */
 
 typedef struct {
     const char *id;            /* "guition_p4_43"                       */
@@ -158,6 +160,45 @@ typedef struct {
 } bsp_power_t;
 esp_err_t bsp_power_read(bsp_power_t *out);
 esp_err_t bsp_set_charge(bool on);
+
+/* ── Camera (boards with BSP_CAP_CAMERA) ─────────────────────────────────────
+ * A MIPI-CSI sensor through the ISP. bsp_camera_init sets it up the first time (slow: probes the sensor,
+ * starts esp_video) and is cheap after that; ESP_ERR_NOT_FOUND = no sensor answers, ESP_ERR_NOT_SUPPORTED =
+ * the board has no camera (the launcher's weak versions). start / stop a stream: frames in PSRAM, DMA-capable.
+ * get hands out the newest frame (one at a time: put it back); a sink sees every frame, in the camera's
+ * task, before that. BSP_CAM_YUV420 = packed 4:2:0 lines "U Y Y" / "V Y Y", as the PPA and the H.264 engine
+ * take it. Boards with a camera implement these with drivers/lx_camdrv. */
+#define BSP_CAM_YUV420 0
+#define BSP_CAM_RGB565 1
+typedef struct {
+    char     sensor[24];
+    uint16_t w, h;            /* what the ISP gives */
+    uint8_t  fps;
+} bsp_camera_info_t;
+typedef struct {
+    const uint8_t *data;
+    size_t   len;
+    uint16_t w, h;
+    uint8_t  fmt;             /* BSP_CAM_* */
+    uint32_t seq;             /* frame number since start */
+    int64_t  time_us;         /* esp_timer time it was taken */
+    int      index;
+} bsp_camera_frame_t;
+typedef void (*bsp_camera_sink_t)(const bsp_camera_frame_t *f, void *user);
+esp_err_t bsp_camera_init(bsp_camera_info_t *info);
+esp_err_t bsp_camera_start(int fmt, int buffers);
+esp_err_t bsp_camera_stop(void);
+esp_err_t bsp_camera_get(bsp_camera_frame_t *f, uint32_t timeout_ms);
+void      bsp_camera_put(const bsp_camera_frame_t *f);
+/* sink NULL = none; returns once a sink call in progress has finished */
+void      bsp_camera_set_sink(bsp_camera_sink_t sink, void *user);
+void      bsp_camera_stats(uint32_t *frames, uint32_t *dropped);
+/* The chip's H.264 encoder for camera frames (BSP_CAM_YUV420), one stream at a time. enc_frame encodes one
+ * frame (blocking, a few ms): *out = Annex-B NAL units (start codes; SPS + PPS before each IDR) in the
+ * encoder's buffer, valid until the next call; *key = an IDR frame. ESP_ERR_NOT_SUPPORTED = no encoder. */
+esp_err_t bsp_camera_enc_open(int w, int h, int fps, uint32_t bitrate, int gop);
+esp_err_t bsp_camera_enc_frame(const void *yuv, size_t len, const uint8_t **out, size_t *out_len, bool *key);
+void      bsp_camera_enc_close(void);
 
 /* ── Pins for apps (the IRQ interface) ───────────────────────────────────────
  * Bit n set = GPIO n is on a header or port and the board does not use it, so an app may drive it and take

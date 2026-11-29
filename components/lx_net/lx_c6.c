@@ -5,6 +5,7 @@
  * Called on the lx_net task only (internal stack, serialized with the Wi-Fi calls).
  */
 #include "lx_c6.h"
+#include "lx_espnow.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +40,7 @@ static const char *TAG = "lx_c6";
 #define MAX_IMAGE   (1536 * 1024)       /* one app slot in the C6's partition table */
 #define CHIP_C6     13                  /* esp_chip_id_t ESP_CHIP_ID_ESP32C6 */
 
-static char s_version[16];              /* "" = not asked yet, "?" = it didn't answer */
+static char s_version[24];              /* "" = not asked yet, "?" = it didn't answer; "-lxN" = launcher build */
 static int s_major = -1, s_minor = -1;
 static volatile int s_percent = -1;
 static char s_error[96];
@@ -66,6 +67,11 @@ void lx_c6_query(void)
         snprintf(s_version, sizeof(s_version), "%u.%u.%u", (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
         s_major = (int)v.major1;
         s_minor = (int)v.minor1;
+        /* The launcher's own build (tools/build_c6_fw.py) adds ESP-NOW: its version says so, "2.12.13-lx1" */
+        if (lx_espnow_probe(NULL) == ESP_OK) {
+            size_t l = strlen(s_version);
+            snprintf(s_version + l, sizeof(s_version) - l, "-lx%d", lx_espnow_ext_version());
+        }
         ESP_LOGI(TAG, "C6 firmware %s, launcher speaks esp_hosted %s", s_version, LX_HOSTED_VERSION);
         return;
     }
