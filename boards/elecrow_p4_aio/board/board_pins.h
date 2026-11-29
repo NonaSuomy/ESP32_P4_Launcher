@@ -30,6 +30,11 @@
 #define BOARD_TP_RST        40
 #define BOARD_TP_INT        41
 
+/* Camera connector: its own I2C bus (J8, "I2C2"; the module has 2.2K pull-ups) */
+#define BOARD_CAM_I2C_PORT  1
+#define BOARD_CAM_I2C_SDA   45
+#define BOARD_CAM_I2C_SCL   46
+
 #define BOARD_I2S_BCLK      22
 #define BOARD_I2S_WS        21
 #define BOARD_I2S_DOUT      23

@@ -25,6 +25,7 @@ cd launcher; idf.py -B build_elecrow_p4_aio -DLX_BOARD=elecrow_p4_aio -p COMx bu
 | Buttons | resistor ladder on GPIO 16 (ADC1 channel 0): left, right, down ("middle" in Elecrow's code), up; diagonals below 1.6 V |
 | Wi-Fi / BLE | ESP32-C6 over SPI full duplex: MOSI 7, MISO 9, CLK 15, CS 14, data ready 10, handshake 11, reset GPIO 2 active high |
 | Flash / PSRAM | 16 MB QIO 80 MHz, 32 MB hex PSRAM at 200 MHz, chip rev v1.x (`ESP32P4_SELECTS_REV_LESS_V3`) |
+| Camera | kit camera board EV-Board-Camera V1.0: SmartSens SC2336 on MIPI-CSI 2 lanes, 1024×600 RAW8 30 fps (Elecrow's lesson 20 setting); SCCB 0x30 on its own I2C bus, port 1, SDA 45 / SCL 46 (J8); 24 MHz crystal, reset pull-up and 2.2K bus pull-ups on the module (`board_camera.c`). 45/46 are not offered to apps (IRQ) |
 | RTC, battery | none |
 | DevLink | CH340 USB-UART bridge on UART0 at 115200 baud; `papp_dev.py` auto-detects it (for example `/dev/ttyUSB0`); use `python tools/papp_dev.py --port /dev/ttyUSB0 info` |
 
@@ -32,6 +33,7 @@ The C6 runs esp_hosted over SPI full duplex, as on PR #2's kit (launcher 0.30.0 
 Elecrow's own AI demo, and found no C6). The release's C6 firmware is built for SDIO, so Settings → Update offers
 none for this board: keep the C6's SPI firmware, or build one for SPI full duplex with these pins and flash it over
 the C6's own port.
+Nona's kit has its C6 on SPI with firmware 0.31 (the SPI transport above works with it).
 PR #2's Ethernet (IP101) is not part of this port.
 
 ## To check on the kit
@@ -45,3 +47,9 @@ PR #2's Ethernet (IP101) is not part of this port.
 6. Wi-Fi: Settings → Wi-Fi, `papp_dev.py net`. Then BLE (`ble_test`); BLE needs a C6 firmware that carries
    BLE over VHCI.
 7. Chip revision: `esptool chip_id`. A v3.x chip needs a v3 build (`ESP32P4_SELECTS_REV_LESS_V3` off).
+8. Camera (the launcher release after 0.39.1, Camera app from the Store's Tools, 1.0.1+): the boot log has no camera lines; the
+   first start of the Camera app logs `lx_camdrv: sensor 0x30 answers (id 0xCB3A)` and `MIPI-CSI sc2336: 1024x600,
+   30 fps` (`papp_dev.py log`). Then: picture upright and the colours right (auto exposure and white balance settle
+   within a second or two), a photo (`/sd/DCIM/IMG_nnnn.jpg`), a 10 s video (`VID_nnnn.mp4`). "No camera"
+   = nothing answers at 0x30 on SDA 45 / SCL 46: check the ribbon. Upside down or mirrored: tell us (the sensor
+   can flip in hardware).

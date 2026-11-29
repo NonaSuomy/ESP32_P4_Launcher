@@ -49,7 +49,7 @@ static void backlight_init(void)
         .duty_resolution = LEDC_TIMER_10_BIT,
         .timer_num = LEDC_TIMER_0,
         .freq_hz = 5000,
-        .clk_cfg = LEDC_AUTO_CLK,
+        .clk_cfg = LEDC_USE_PLL_DIV_CLK,    /* every LEDC timer shares one source: the camera clock needs this one */
     };
     ledc_timer_config(&t);
     ledc_channel_config_t c = {

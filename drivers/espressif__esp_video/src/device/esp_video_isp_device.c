@@ -738,6 +738,15 @@ static void isp_init_ccm_param(struct isp_video *isp_video, esp_isp_ccm_config_t
             ccm_config->matrix[2][2] = 1.0;
         }
     }
+
+    /* launcher: the balance gains above can push the matrix past the [-4, 4] the ISP takes (IDF 5.5), and then
+     * every CCM update fails, and so does the next stream's start (isp_start_ccm keeps the last gains) */
+    for (int i = 0; i < ISP_CCM_DIMENSION; i++) {
+        for (int j = 0; j < ISP_CCM_DIMENSION; j++) {
+            float v = ccm_config->matrix[i][j];
+            ccm_config->matrix[i][j] = v > 3.99f ? 3.99f : v < -3.99f ? -3.99f : v;
+        }
+    }
 }
 
 static esp_err_t isp_start_ccm(struct isp_video *isp_video)

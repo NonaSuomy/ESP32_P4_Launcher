@@ -462,7 +462,7 @@ and the USB-Serial-JTAG pins stay out. From the boards' schematics:
 | Guition 7" | 1-5, 32, 33, 45-47 ("Expand IO" JP1; its GPIO 20 is the amplifier enable) |
 | M5Stack Tab5 | 2-7, 16-19, 45, 47, 48, 51, 52 (M5-Bus), 49 (Ext.Port1; G0/G1/G50 are the keyboard's), 53, 54 (Grove Port A) |
 | Waveshare 3.5" | 2-5, 30-33, 46-48, 51, 52 (J6) |
-| Elecrow kit | 45, 46 (I2C2, shared with the camera connector), 47, 48 (UART connector, level-shifted) |
+| Elecrow kit | 47, 48 (UART connector, level-shifted); 45, 46 (I2C2) are the camera's bus |
 
 **Interrupt per core.** The P4's GPIO block has four interrupt lines, each with its own per-pin enable bit and
 status register; IDF's GPIO ISR service uses line 0 only (IDF-7995), e.g. for esp_hosted's SPI handshake. Apps

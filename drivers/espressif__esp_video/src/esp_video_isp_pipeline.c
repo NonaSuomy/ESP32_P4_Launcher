@@ -365,7 +365,10 @@ static void config_ccm(esp_video_isp_t *isp, esp_ipa_metadata_t *metadata)
         ccm.enable = true;
         for (int i = 0; i < ISP_CCM_DIMENSION; i++) {
             for (int j = 0; j < ISP_CCM_DIMENSION; j++) {
-                ccm.matrix[i][j] = metadata->ccm.matrix[i][j];
+                /* launcher: IDF 5.5's ISP takes [-4, 4] only; the IPA's blend can go past it (4.17 with the
+                 * SC202CS file under warm light), and one value out of range dropped the whole update */
+                float v = metadata->ccm.matrix[i][j];
+                ccm.matrix[i][j] = v > 3.99f ? 3.99f : v < -3.99f ? -3.99f : v;
             }
         }
 

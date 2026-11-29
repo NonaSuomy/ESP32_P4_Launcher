@@ -25,6 +25,8 @@
 #define BOARD_I2S_DIN       28      /* from the ES7210 microphones (not used) */
 #define BOARD_AUDIO_RATE    48000
 
+#define BOARD_CAM_XCLK      36      /* 24 MHz to the SC202CS camera (LEDC); its reset = IOX1 P6 */
+
 #define BOARD_SD_CLK        43
 #define BOARD_SD_CMD        44
 #define BOARD_SD_D0         39

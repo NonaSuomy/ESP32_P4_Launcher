@@ -525,6 +525,7 @@ static bool rec_toggle(bool on)
     if (!s_rec_w) {
         rc.w = k_size_wh[s_vid[V_SIZE]][0];
         rc.h = k_size_wh[s_vid[V_SIZE]][1];
+        if (rc.w > ci.w || rc.h > ci.h) rc.w = rc.h = 0;    /* bigger than the sensor (1024x600 on the Elecrow): Full */
     }
     int w = rc.w ? rc.w : ci.w, h = rc.h ? rc.h : ci.h, fps = ci.fps ? ci.fps : 30;
     static const float k_rate[] = { 0.5f, 1.0f, 2.0f };
