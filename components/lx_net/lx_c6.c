@@ -67,8 +67,13 @@ void lx_c6_query(void)
         snprintf(s_version, sizeof(s_version), "%u.%u.%u", (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
         s_major = (int)v.major1;
         s_minor = (int)v.minor1;
-        /* The launcher's own build (tools/build_c6_fw.py) adds ESP-NOW: its version says so, "2.12.13-lx1" */
-        if (lx_espnow_probe(NULL) == ESP_OK) {
+        /* The launcher's own build (tools/build_c6_fw.py) adds ESP-NOW: its version says so, "2.12.13-lx1".
+         * Asked right after esp_wifi_start, the C6 can miss the 500 ms (a late reply is dropped): then the
+         * board read as stock and Settings > Update offered the -lx1 firmware again and again. Ask up to 3 times */
+        esp_err_t pe = ESP_ERR_TIMEOUT;
+        for (int i = 0; i < 3 && pe == ESP_ERR_TIMEOUT; i++) pe = lx_espnow_probe(NULL);
+        if (pe != ESP_OK && pe != ESP_ERR_NOT_SUPPORTED) ESP_LOGW(TAG, "ESP-NOW extension: %s", esp_err_to_name(pe));
+        if (pe == ESP_OK) {
             size_t l = strlen(s_version);
             snprintf(s_version + l, sizeof(s_version) - l, "-lx%d", lx_espnow_ext_version());
         }
@@ -198,6 +203,13 @@ void lx_c6_update(const char *path)
     (void)old_minor;
 #endif
     s_percent = 100;
+    /* Settings > Update offers /sd/update/c6.bin whenever it differs from the chip: once installed it must go
+     * (as launcher.bin becomes launcher.done), or a stock image left there by 0.38 was offered as an "update"
+     * to chips on -lx1 firmware, and installing it took them back to stock */
+    if (strcmp(path, "/sd/update/c6.bin") == 0) {
+        remove("/sd/update/c6.done");
+        if (rename(path, "/sd/update/c6.done") != 0) remove(path);
+    }
     ESP_LOGW(TAG, "C6 firmware %s installed, restarting", version);
     vTaskDelay(pdMS_TO_TICKS(6000));    /* the C6 restarts into it; the board restarts to reconnect */
     esp_restart();

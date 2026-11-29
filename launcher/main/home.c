@@ -2556,7 +2556,12 @@ static bool c6_offer(void)
         upd_message(LV_SYMBOL_WARNING "  Wi-Fi chip update", text);
         return true;
     }
-    if (strcmp(lx_c6_version(), ver) == 0) return false;   /* already on it: carry on with the launcher */
+    const char *cur = lx_c6_version();
+    if (strcmp(cur, ver) == 0) return false;   /* already on it: carry on with the launcher */
+    /* the stock build of the chip's own version (an old card image, before 0.39.3 kept after its install):
+     * installing it would only take ESP-NOW away */
+    size_t vl = strlen(ver);
+    if (strncmp(cur, ver, vl) == 0 && strncmp(cur + vl, "-lx", 3) == 0) return false;
     c6_ask(ver, on_c6_install);
     return true;
 }
