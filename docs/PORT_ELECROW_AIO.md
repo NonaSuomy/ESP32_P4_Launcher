@@ -47,7 +47,7 @@ PR #2's Ethernet (IP101) is not part of this port.
 6. Wi-Fi: Settings → Wi-Fi, `papp_dev.py net`. Then BLE (`ble_test`); BLE needs a C6 firmware that carries
    BLE over VHCI.
 7. Chip revision: `esptool chip_id`. A v3.x chip needs a v3 build (`ESP32P4_SELECTS_REV_LESS_V3` off).
-8. Camera (the launcher release after 0.39.1, Camera app from the Store's Tools, 1.0.1+): the boot log has no camera lines; the
+8. Camera (launcher 0.39.2+, Camera app from the Store's Tools, 1.0.1+): the boot log has no camera lines; the
    first start of the Camera app logs `lx_camdrv: sensor 0x30 answers (id 0xCB3A)` and `MIPI-CSI sc2336: 1024x600,
    30 fps` (`papp_dev.py log`). Then: picture upright and the colours right (auto exposure and white balance settle
    within a second or two), a photo (`/sd/DCIM/IMG_nnnn.jpg`), a 10 s video (`VID_nnnn.mp4`). "No camera"
