@@ -14,7 +14,8 @@ file for a first install at address 0 (esptool or the ESP Tool web page).
 
 latest.json lists each board under "boards"; its top-level fields are guition_p4_43's,
 which is where launchers from before per-board releases look. "boards_big" lists them again for launchers
-0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c), only when it differs from "boards".
+0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c): only the boards whose entry differs from
+"boards" (0.38+ fall back to "boards" per board).
 Written compact and at most 4095 bytes: launchers up to 0.38 read no more of it.
 
 Images over 3 MB: launchers before 0.38 (3 MB slots) can't install them, so such a board's "boards" entry
@@ -146,7 +147,10 @@ def main():
         print(f"warning: no {FIRST} image; launchers older than per-board releases will see no update")
 
     manifest = {"version": version, **boards.get(FIRST, {}), "boards": boards}
-    if big != boards:                    # 0.38+ read "boards" when "boards_big" has no entry for them
+    # 0.38+ take a board's "boards_big" entry when there is one, else its "boards" entry: only the boards
+    # whose entries differ (the ones behind a bridge) go in, which keeps the file under 4 KB
+    big = {b: e for b, e in big.items() if boards.get(b) != e}
+    if big:
         manifest["boards_big"] = big
     if FIRST in boards:
         manifest["version"] = boards[FIRST]["version"]       # what launchers before per-board releases compare
