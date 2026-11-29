@@ -288,6 +288,10 @@ Input without touching the board: `input state [--watch 10]`, `input pad A+START
   (parsed JSON, lists) go to PSRAM explicitly. cJSON does (hooks in main.c: the Store's catalogue ran internal RAM
   out), and so does LVGL (CONFIG_LV_USE_CUSTOM_MALLOC, launcher/main/lv_mem_psram.c: the home screen at boot left
   145 KB internal free, now 215 KB; the Store open 58 KB, now 207 KB; no more fragmentation after it). A panic after a failed allocation logs it at the next boot ("before the panic", `papp_dev.py bootlog`).
+- Before the scheduler starts, a v1.x chip has only the internal RAM below 0x4ff3afc0 left after the static data (the rest
+  holds the start-up stacks): constructors (esp_hosted's) and FreeRTOS's timer/idle tasks must fit there. esp_hosted's
+  62 KB buffer pools are in PSRAM for that (CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM); without it 0.39.0 stopped at boot on
+  the 7" v1.x (assert in vApplicationGetTimerTaskMemory). More static internal RAM (IRAM code, .bss) eats this margin.
 - After temporarily editing and restoring a source file, touch it: an old timestamp keeps the stale object.
 - `ESP_SYSTEM_PMP_IDRAM_SPLIT` stays off (FAST region needs executable heap SRAM). After copying an
   sdkconfig file back, touch it: an old timestamp makes the build silently keep the previous config.
