@@ -140,13 +140,18 @@ def main():
         if not old or old.get("size", OLD_SLOT + 1) > OLD_SLOT:
             raise SystemExit(f"{board}: image {e['size']:#x} > {OLD_SLOT:#x}: boards still on the old 3 MB slots "
                              f"need a bridge release (--bridge <its latest.json> with a <= 3 MB {board} image)")
-        # (its own c6 entry stays: the Wi-Fi chip firmware that matches the bridge launcher)
-        boards[board] = {**old, "version": old.get("version", bridge["version"])}
+        # Without its c6 entry: only launchers before 0.38 read it, they install the bridge first and then read
+        # "boards_big", which offers the Wi-Fi chip firmware. Each c6 entry is ~215 bytes, and with four boards
+        # behind the bridge (0.39.2) the file was 4738 bytes, over the 4095 those launchers read
+        boards[board] = {k: v for k, v in old.items() if k != "c6"}
+        boards[board]["version"] = old.get("version", bridge["version"])
         print(f"{board}: {e['size']:#x} > 3 MB, old-layout boards get the bridge {boards[board]['version']}")
     if FIRST not in boards:
         print(f"warning: no {FIRST} image; launchers older than per-board releases will see no update")
 
-    manifest = {"version": version, **boards.get(FIRST, {}), "boards": boards}
+    # The top level without "c6": only launchers before per-board entries (0.21) read it, and "c6" came in 0.28
+    top = {k: v for k, v in boards.get(FIRST, {}).items() if k != "c6"}
+    manifest = {"version": version, **top, "boards": boards}
     # 0.38+ take a board's "boards_big" entry when there is one, else its "boards" entry: only the boards
     # whose entries differ (the ones behind a bridge) go in, which keeps the file under 4 KB
     big = {b: e for b, e in big.items() if boards.get(b) != e}
