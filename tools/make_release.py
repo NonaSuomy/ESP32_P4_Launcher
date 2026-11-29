@@ -14,7 +14,8 @@ file for a first install at address 0 (esptool or the ESP Tool web page).
 
 latest.json lists each board under "boards"; its top-level fields are guition_p4_43's,
 which is where launchers from before per-board releases look. "boards_big" lists them again for launchers
-0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c).
+0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c), only when it differs from "boards".
+Written compact and at most 4095 bytes: launchers up to 0.38 read no more of it.
 
 Images over 3 MB: launchers before 0.38 (3 MB slots) can't install them, so such a board's "boards" entry
 (and the top level) must name a bridge release, <= 3 MB and 0.38+, which moves the board to the bigger
@@ -144,11 +145,19 @@ def main():
     if FIRST not in boards:
         print(f"warning: no {FIRST} image; launchers older than per-board releases will see no update")
 
-    manifest = {"version": version, **boards.get(FIRST, {}), "boards": boards, "boards_big": big}
+    manifest = {"version": version, **boards.get(FIRST, {}), "boards": boards}
+    if big != boards:                    # 0.38+ read "boards" when "boards_big" has no entry for them
+        manifest["boards_big"] = big
     if FIRST in boards:
         manifest["version"] = boards[FIRST]["version"]       # what launchers before per-board releases compare
+    # Launchers up to 0.38 read at most 4096 bytes of it (MANIFEST_MAX): a longer file is cut and the board
+    # says "The release information is not valid." Compact, and checked.
+    text = json.dumps(manifest, separators=(",", ":"))
+    if len(text) > 4095:
+        raise SystemExit(f"latest.json is {len(text)} bytes: launchers up to 0.38 read only 4095")
     with open(os.path.join(args.out, "latest.json"), "w") as f:
-        json.dump(manifest, f, indent=2)
+        f.write(text)
+    print(f"latest.json: {len(text)} bytes (launchers up to 0.38 read 4095)")
     files.append("latest.json")
     print(json.dumps(manifest, indent=2))
     assets = " ".join(f'"{args.out}/{n}"' for n in files)

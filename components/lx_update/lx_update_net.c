@@ -38,7 +38,9 @@ static const char *TAG = "lx_update";
 #define MANIFEST_URL  "https://github.com/giltal/ESP32_P4_Launcher/releases/latest/download/latest.json"
 #define URL_OVERRIDE  "/sd/update/ota_url.txt"
 #define TMP_FILE      "/sd/update/launcher.tmp"
-#define MANIFEST_MAX  4096
+/* Launchers up to 0.38 read only 4096 bytes: a longer latest.json is cut and reads as "not valid"
+ * (make_release.py keeps it under that) */
+#define MANIFEST_MAX  (16 * 1024)
 #define CHUNK         4096
 
 static volatile lx_online_state_t s_state;
