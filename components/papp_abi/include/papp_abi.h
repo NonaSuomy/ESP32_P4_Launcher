@@ -53,7 +53,11 @@ typedef struct __attribute__((packed)) {
     uint32_t reserved[2];
 } papp2_header_t;
 
+#ifdef __cplusplus
+static_assert(sizeof(papp2_header_t) == PAPP2_HEADER_SIZE, "papp2_header_t must be 64 bytes");
+#else
 _Static_assert(sizeof(papp2_header_t) == PAPP2_HEADER_SIZE, "papp2_header_t must be 64 bytes");
+#endif
 
 /* Relocation record. The site is at `offset` in the region named by the
  * PAPP2_RELOC_SITE_FAST bit; `value` is the link-time target (S + A) as an
