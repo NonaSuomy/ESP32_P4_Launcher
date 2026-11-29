@@ -25,6 +25,9 @@
  * with the new panel is a _Y one (board_is_y). */
 #define BOARD_AUDIO_PA_I_W  20
 #define BOARD_AUDIO_PA_Y    11
+#define BOARD_AUDIO_MIC_I_W 11          /* I2S DIN = the ES8311's ADC */
+#define BOARD_AUDIO_MIC_Y   48
+#define BOARD_MIC_GAIN_DB   30
 
 #define BOARD_SD_CLK        43
 #define BOARD_SD_CMD        44

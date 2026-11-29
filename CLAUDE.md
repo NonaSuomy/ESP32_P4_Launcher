@@ -146,7 +146,12 @@ apps/                     Test/demo apps (hello, libc_test, gfx_demo: DISP test,
                           edges); codec_test: blit_yuv vs a CPU model + JPEG round trips and timings + the decoders on /sd/codec_test
                           media (make_media.py, transcode.ps1 = Windows Media Foundation encodes MP3/M4A/MP4, mp4_to_packets.py)
                           (--libc), arg secs, in the Store under Tools — the other test apps are
-                          PAPP_MF_HIDDEN: shown on the home screen only with Settings → Show developer apps)
+                          PAPP_MF_HIDDEN: shown on the home screen only with Settings → Show developer apps;
+                          camera = Camera (tool.camera, Store Tools, CAM 0.39+): preview, touch buttons shutter / record / close /
+                          settings or A / Y / B / X, /sd/DCIM IMG_nnnn.jpg + VID_nnnn.mp4 (+ the mic as AAC: bsp_audio_in_*, task lx_mic); settings panel (edu_ui at 1024x600, drawn
+                          into its own buffer, one ARGB8888 PPA blend a frame): Picture = CAM v2 controls (lx_camctl.c: esp_video's
+                          ISP hook rescales the AE statistics for EV, overrides exposure / WB / colour), Video = size, quality, sound,
+                          photo quality, mirror, fill, grid; /sd/config/camera.txt; message box without CAM or camera; test args in main.c)
 apps/education/<app>/     Education apps for students (ids edu.*): `python apps/education/build.py` (build_all runs it too)
                           builds them into build/education and copies .papp + icon to SDcard/apps/Education/<app>/ (committed;
                           the "Education" home screen folder, icon from apps/common/icons/folder_education.png). Also in the Store
@@ -279,6 +284,10 @@ Input without touching the board: `input state [--watch 10]`, `input pad A+START
   reads whole files uses `lx_file_fast_io` (free its buffer after `fclose`).
 - `CONFIG_LX_APP_TEST_BASE_SHIFT_PAGES` must be 0 in normal builds (relocation test aid).
 - Flash writes (NVS, OTA) must run on a task with an internal stack, never on an app thread: PSRAM stacks abort.
+- malloc under 16 KB lands in internal RAM (SPIRAM_MALLOC_ALWAYSINTERNAL), which is short: many small blocks
+  (parsed JSON, lists) go to PSRAM explicitly. cJSON does (hooks in main.c: the Store's catalogue ran internal RAM
+  out), and so does LVGL (CONFIG_LV_USE_CUSTOM_MALLOC, launcher/main/lv_mem_psram.c: the home screen at boot left
+  145 KB internal free, now 215 KB; the Store open 58 KB, now 207 KB; no more fragmentation after it). A panic after a failed allocation logs it at the next boot ("before the panic", `papp_dev.py bootlog`).
 - After temporarily editing and restoring a source file, touch it: an old timestamp keeps the stale object.
 - `ESP_SYSTEM_PMP_IDRAM_SPLIT` stays off (FAST region needs executable heap SRAM). After copying an
   sdkconfig file back, touch it: an old timestamp makes the build silently keep the previous config.

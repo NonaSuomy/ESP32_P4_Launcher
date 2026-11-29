@@ -28,6 +28,10 @@
 #include "esp_video_device_internal.h"
 #include "esp_ipa.h"
 #include "esp_cam_sensor.h"
+#include "esp_video_lx_hook.h"
+
+/* Launcher patch: see esp_video_lx_hook.h */
+esp_video_lx_isp_hook_t esp_video_lx_isp_hook;
 
 #define ISP_METADATA_BUFFER_COUNT   2
 #define ISP_TASK_PRIORITY           11
@@ -913,11 +917,20 @@ static void isp_task(void *p)
         }
         print_stats_info(&isp->ipa_stats);
 
+        /* Launcher patch: the camera's picture controls (esp_video_lx_hook.h) */
+        if (esp_video_lx_isp_hook.stats) {
+            esp_video_lx_isp_hook.stats(&isp->ipa_stats);
+        }
+
         isp->metadata.flags = 0;
         ret = esp_ipa_pipeline_process(isp->ipa_pipeline, &isp->ipa_stats, &isp->sensor, &isp->metadata);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "failed to process image algorithm");
             continue;
+        }
+
+        if (esp_video_lx_isp_hook.meta) {
+            esp_video_lx_isp_hook.meta(&isp->metadata, &isp->sensor);
         }
 
         config_isp_and_camera(isp, &isp->metadata);

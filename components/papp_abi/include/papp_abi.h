@@ -1345,7 +1345,7 @@ typedef struct {
  * a time; teardown ends a recording (the file is finished) and closes the camera. */
 
 #define PAPP_IF_CAM       PAPP_FOURCC('C', 'A', 'M', ' ')
-#define PAPP_IF_CAM_VER   1
+#define PAPP_IF_CAM_VER   2                 /* v2 (0.39): control_set / control_get */
 
 enum {                                   /* papp_cam_cfg_t.format, papp_cam_frame_t.format              */
     PAPP_CAM_YUV420 = 0,                 /* packed 4:2:0, lines alternate "U Y Y ..." and "V Y Y ..."
@@ -1413,6 +1413,31 @@ typedef struct {
     uint32_t    reserved[4];
 } papp_rec_status_t;
 
+/* CAM v2 picture controls (control_set / control_get). They act on the stream and on photos and recordings
+ * alike and take effect within a few frames. open starts from the defaults. */
+enum {
+    PAPP_CAM_CTRL_AUTO_EXPOSURE = 1,     /* 1 = automatic (default), 0 = EXPOSURE and GAIN as set           */
+    PAPP_CAM_CTRL_EXPOSURE      = 2,     /* microseconds the sensor collects light (manual); get = what it runs
+                                            with now, also in auto. Range from the sensor (~30 fps: up to ~33 ms) */
+    PAPP_CAM_CTRL_GAIN          = 3,     /* sensor gain x100 (100 = 1x) (manual); get = now, also in auto   */
+    PAPP_CAM_CTRL_EV            = 4,     /* automatic exposure aims brighter / darker: tenths of a stop,
+                                            -20..20 (+10 = twice the light), default 0                      */
+    PAPP_CAM_CTRL_AUTO_WB       = 5,     /* 1 = automatic white balance (default), 0 = keep the colours as
+                                            they are now                                                     */
+    PAPP_CAM_CTRL_WARMTH        = 6,     /* -100 (bluer) .. 100 (more yellow), default 0, on top of the
+                                            white balance                                                    */
+    PAPP_CAM_CTRL_BRIGHTNESS    = 7,     /* -100..100, default 0: added after exposure                      */
+    PAPP_CAM_CTRL_CONTRAST      = 8,     /* -100..100 percent, default 0                                    */
+    PAPP_CAM_CTRL_SATURATION    = 9,     /* -100 (grey) .. 100 percent, default 0                           */
+    PAPP_CAM_CTRL_HUE           = 10,    /* -180..180 degrees, default 0                                    */
+    PAPP_CAM_CTRL_SHARPNESS     = 11,    /* -100 (none) .. 100 percent, default 0                           */
+};
+
+typedef struct {
+    int32_t     value, min, max, def;
+    uint32_t    reserved[4];
+} papp_cam_ctrl_t;
+
 typedef struct {
     papp_iface_hdr_t hdr;
     /* What the board has (present = 0: no camera, or it does not answer). PAPP_E_OK. The first call may
@@ -1440,6 +1465,13 @@ typedef struct {
     /* Finishes the file. PAPP_E_OK, or the error that ended it. */
     int  (*record_stop)(void);
     int  (*record_status)(papp_rec_status_t *out);
+    /* ── v2 (launcher 0.39): check hdr.version >= 2 ── */
+    /* A picture control (PAPP_CAM_CTRL_*). PAPP_E_OK, PAPP_E_UNSUPPORTED (not on this camera), PAPP_E_ARG
+     * (out of range; the value is not clamped). Set them after open: open starts from the defaults. */
+    int  (*control_set)(int id, int32_t value);
+    /* Its value and range. PAPP_E_OK, PAPP_E_UNSUPPORTED. EXPOSURE / GAIN ranges are 0 until a frame has
+     * been taken. */
+    int  (*control_get)(int id, papp_cam_ctrl_t *out);
 } papp_if_cam_t;
 
 /* ── ESPN interface ─────────────────────────────────────────────────────── */

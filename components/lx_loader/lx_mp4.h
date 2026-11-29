@@ -1,5 +1,5 @@
 /*
- * lx_mp4: an MP4 file written as it is recorded (the camera's H.264, later its AAC).
+ * lx_mp4: an MP4 file written as it is recorded (the camera's H.264 and the microphone's AAC).
  *
  * Layout: ftyp, a free box up to 4 KB, mdat (64-bit size) from 4 KB on, moov at the end. The samples go
  * through 64 KB blocks in PSRAM to a writer task (internal stack), so every SD write is 64-byte aligned
@@ -24,6 +24,13 @@ lx_mp4_t *lx_mp4_open(const char *path, int w, int h, int *err);
 /* One video frame: Annex-B NAL units (SPS / PPS are taken for the header, AUDs dropped); time_us = when
  * it was taken (esp_timer) */
 int       lx_mp4_video(lx_mp4_t *m, const uint8_t *annexb, size_t len, int64_t time_us, bool key);
+/* An AAC-LC sound track (raw frames of 1024 samples, no ADTS headers): call before the first sample.
+ * lx_mp4_video and lx_mp4_audio may be called from different tasks. */
+int       lx_mp4_audio_init(lx_mp4_t *m, int rate, int channels, uint32_t bitrate);
+/* One AAC frame; time_us = when its first sample was taken. Frames from before the first video frame are
+ * left out (LX_MP4_FULL), the first one kept starts the track (an edit list puts it at its time). */
+int       lx_mp4_audio(lx_mp4_t *m, const uint8_t *aac, size_t len, int64_t time_us);
+uint32_t  lx_mp4_audio_frames(const lx_mp4_t *m);
 /* Writes what is left and moov, closes the file, frees m. PAPP_E_OK or PAPP_E_IO / PAPP_E_NOMEM. */
 int       lx_mp4_close(lx_mp4_t *m);
 int       lx_mp4_error(const lx_mp4_t *m);       /* PAPP_E_* that stopped the file, 0 */

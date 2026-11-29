@@ -56,6 +56,12 @@ struct lx_mp4 {
     int64_t t0;
     uint8_t *sps, *pps;
     uint16_t sps_len, pps_len;
+    /* audio */
+    SemaphoreHandle_t mu;                /* the two tracks' producers */
+    track_t a;
+    int a_rate, a_ch;
+    uint32_t a_bitrate, a_max;
+    int64_t a_lead_us;                   /* the first audio frame after the first video frame */
 };
 
 /* ── writer task ───────────────────────────────────────────────────────── */
@@ -131,11 +137,15 @@ static void free_mp4(lx_mp4_t *m)
     if (m->free_q) vQueueDelete(m->free_q);
     if (m->full_q) vQueueDelete(m->full_q);
     if (m->done) vSemaphoreDelete(m->done);
+    if (m->mu) vSemaphoreDelete(m->mu);
     heap_caps_free(m->pool);
-    free(m->v.size);
-    free(m->v.off);
-    free(m->v.pts);
-    free(m->v.keys);
+    track_t *t[2] = { &m->v, &m->a };
+    for (int i = 0; i < 2; i++) {
+        free(t[i]->size);
+        free(t[i]->off);
+        free(t[i]->pts);
+        free(t[i]->keys);
+    }
     free(m->sps);
     free(m->pps);
     heap_caps_free(m);
@@ -154,7 +164,8 @@ lx_mp4_t *lx_mp4_open(const char *path, int w, int h, int *err)
     m->free_q = xQueueCreate(NBLOCKS, sizeof(int));
     m->full_q = xQueueCreate(NBLOCKS + 1, sizeof(uint32_t));
     m->done = xSemaphoreCreateBinary();
-    if (!m->pool || !m->free_q || !m->full_q || !m->done) goto fail;
+    m->mu = xSemaphoreCreateMutex();
+    if (!m->pool || !m->free_q || !m->full_q || !m->done || !m->mu) goto fail;
     for (int i = 0; i < NBLOCKS; i++) xQueueSend(m->free_q, &i, 0);
 
     m->f = fopen(path, "wb");
@@ -270,11 +281,16 @@ int lx_mp4_video(lx_mp4_t *m, const uint8_t *b, size_t len, int64_t time_us, boo
         else if (type != 9) total += 4 + nl;
     }
     if (!total) return LX_MP4_OK;
-    if (!room(m, total)) return LX_MP4_FULL;
+    xSemaphoreTake(m->mu, portMAX_DELAY);
+    if (!room(m, total)) {
+        xSemaphoreGive(m->mu);
+        return LX_MP4_FULL;
+    }
     if (m->t0 < 0) m->t0 = time_us;
     uint32_t pts = (uint32_t)((time_us - m->t0) * 9 / 100);
     if (!add_sample(&m->v, (uint32_t)total, DATA_START + m->data, pts, key)) {
         m->err = PAPP_E_NOMEM;
+        xSemaphoreGive(m->mu);
         return LX_MP4_ERR;
     }
     pos = 0;
@@ -286,8 +302,41 @@ int lx_mp4_video(lx_mp4_t *m, const uint8_t *b, size_t len, int64_t time_us, boo
         put(m, l, 4);
         put(m, nal, nl);
     }
+    xSemaphoreGive(m->mu);
     return LX_MP4_OK;
 }
+
+int lx_mp4_audio_init(lx_mp4_t *m, int rate, int channels, uint32_t bitrate)
+{
+    if (rate <= 0 || rate > 65535 || channels < 1 || channels > 2) return PAPP_E_ARG;
+    m->a_rate = rate;
+    m->a_ch = channels;
+    m->a_bitrate = bitrate;
+    return PAPP_E_OK;
+}
+
+int lx_mp4_audio(lx_mp4_t *m, const uint8_t *aac, size_t len, int64_t time_us)
+{
+    if (m->err) return LX_MP4_ERR;
+    if (!m->a_rate || !len) return LX_MP4_OK;
+    xSemaphoreTake(m->mu, portMAX_DELAY);
+    int r = LX_MP4_OK;
+    if (m->t0 < 0 || (m->a.n == 0 && time_us < m->t0) || !room(m, len)) r = LX_MP4_FULL;
+    else {
+        if (m->a.n == 0) m->a_lead_us = time_us - m->t0;
+        if (!add_sample(&m->a, (uint32_t)len, DATA_START + m->data, m->a.n * 1024, false)) {
+            m->err = PAPP_E_NOMEM;
+            r = LX_MP4_ERR;
+        } else {
+            put(m, aac, len);
+            if (len > m->a_max) m->a_max = (uint32_t)len;
+        }
+    }
+    xSemaphoreGive(m->mu);
+    return r;
+}
+
+uint32_t lx_mp4_audio_frames(const lx_mp4_t *m) { return m->a.n; }
 
 int lx_mp4_error(const lx_mp4_t *m) { return m->err; }
 uint64_t lx_mp4_bytes(const lx_mp4_t *m) { return DATA_START + m->data; }
@@ -360,6 +409,119 @@ static uint32_t delta(const track_t *t, uint32_t i)
     return t->n > 1 ? (t->pts[t->n - 1] - t->pts[0]) / (t->n - 1) : VIDEO_SCALE / 30;
 }
 
+/* stts / stss / stsc / stsz / stco: every sample its own chunk */
+static void sample_tables(buf_t *b, const track_t *t, bool co64)
+{
+    full_box(b, "stts", 0, 0);
+    size_t count_at = b->n;
+    u32(b, 0);
+    uint32_t runs = 0;
+    for (uint32_t i = 0; i < t->n;) {
+        uint32_t d = delta(t, i), j = i + 1;
+        while (j < t->n && delta(t, j) == d) j++;
+        u32(b, j - i); u32(b, d);
+        runs++;
+        i = j;
+    }
+    if (!b->fail) be32(b->p + count_at, runs);
+    close_box(b);
+    if (t->nkeys) {                      /* none = every sample is a sync sample (audio) */
+        full_box(b, "stss", 0, 0);
+        u32(b, t->nkeys);
+        for (uint32_t i = 0; i < t->nkeys; i++) u32(b, t->keys[i]);
+        close_box(b);
+    }
+    full_box(b, "stsc", 0, 0);
+    u32(b, 1); u32(b, 1); u32(b, 1); u32(b, 1);
+    close_box(b);
+    full_box(b, "stsz", 0, 0);
+    u32(b, 0); u32(b, t->n);
+    for (uint32_t i = 0; i < t->n; i++) u32(b, t->size[i]);
+    close_box(b);
+    full_box(b, co64 ? "co64" : "stco", 0, 0);
+    u32(b, t->n);
+    for (uint32_t i = 0; i < t->n; i++) {
+        if (co64) u64(b, t->off[i]);
+        else u32(b, (uint32_t)t->off[i]);
+    }
+    close_box(b);
+}
+
+static void dinf(buf_t *b)
+{
+    open_box(b, "dinf");
+    full_box(b, "dref", 0, 0);
+    u32(b, 1);
+    full_box(b, "url ", 0, 1);
+    close_box(b);
+    close_box(b);
+    close_box(b);
+}
+
+/* An MPEG-4 descriptor header (the lengths here are all < 128) */
+static void desc(buf_t *b, uint8_t tag, uint8_t len) { u8(b, tag); u8(b, len); }
+
+static void audio_trak(buf_t *b, lx_mp4_t *m, uint32_t lead_ms, uint32_t dur_ms, uint32_t dur, bool co64)
+{
+    static const int rates[13] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
+    int fi = 3;
+    for (int i = 0; i < 13; i++) if (rates[i] == m->a_rate) fi = i;
+    open_box(b, "trak");
+    full_box(b, "tkhd", 0, 3);
+    u32(b, 0); u32(b, 0); u32(b, 2); u32(b, 0); u32(b, lead_ms + dur_ms);
+    zeros(b, 8); u16(b, 0); u16(b, 1); u16(b, 0x0100); u16(b, 0);
+    matrix(b);
+    u32(b, 0); u32(b, 0);
+    close_box(b);
+    if (lead_ms) {                       /* nothing for lead_ms, then the track from its start */
+        open_box(b, "edts");
+        full_box(b, "elst", 0, 0);
+        u32(b, 2);
+        u32(b, lead_ms); u32(b, 0xFFFFFFFF); u32(b, 0x00010000);
+        u32(b, dur_ms); u32(b, 0); u32(b, 0x00010000);
+        close_box(b);
+        close_box(b);
+    }
+    open_box(b, "mdia");
+    full_box(b, "mdhd", 0, 0);
+    u32(b, 0); u32(b, 0); u32(b, (uint32_t)m->a_rate); u32(b, dur); u16(b, 0x55C4); u16(b, 0);
+    close_box(b);
+    full_box(b, "hdlr", 0, 0);
+    u32(b, 0); bytes(b, "soun", 4); zeros(b, 12); bytes(b, "SoundHandler", 13);
+    close_box(b);
+    open_box(b, "minf");
+    full_box(b, "smhd", 0, 0);
+    u32(b, 0);
+    close_box(b);
+    dinf(b);
+    open_box(b, "stbl");
+    full_box(b, "stsd", 0, 0);
+    u32(b, 1);
+    open_box(b, "mp4a");
+    zeros(b, 6); u16(b, 1); zeros(b, 8);
+    u16(b, (uint16_t)m->a_ch); u16(b, 16); u16(b, 0); u16(b, 0);
+    u32(b, (uint32_t)m->a_rate << 16);
+    full_box(b, "esds", 0, 0);
+    desc(b, 0x03, 25);                   /* ES_Descriptor: id 0, no flags */
+    u16(b, 0); u8(b, 0);
+    desc(b, 0x04, 17);                   /* DecoderConfigDescriptor: MPEG-4 audio, audio stream */
+    u8(b, 0x40); u8(b, 0x15);
+    u8(b, (uint8_t)(m->a_max >> 16)); u16(b, (uint16_t)m->a_max);
+    u32(b, m->a_bitrate); u32(b, m->a_bitrate);
+    desc(b, 0x05, 2);                    /* AudioSpecificConfig: AAC-LC, rate index, channels */
+    u16(b, (uint16_t)(2 << 11 | fi << 7 | m->a_ch << 3));
+    desc(b, 0x06, 1);                    /* SLConfigDescriptor */
+    u8(b, 2);
+    close_box(b);   /* esds */
+    close_box(b);   /* mp4a */
+    close_box(b);   /* stsd */
+    sample_tables(b, &m->a, co64);
+    close_box(b);   /* stbl */
+    close_box(b);   /* minf */
+    close_box(b);   /* mdia */
+    close_box(b);   /* trak */
+}
+
 static void video_trak(buf_t *b, lx_mp4_t *m, uint32_t dur_ms, uint32_t dur, bool co64)
 {
     track_t *t = &m->v;
@@ -381,13 +543,7 @@ static void video_trak(buf_t *b, lx_mp4_t *m, uint32_t dur_ms, uint32_t dur, boo
     full_box(b, "vmhd", 0, 1);
     zeros(b, 8);
     close_box(b);
-    open_box(b, "dinf");
-    full_box(b, "dref", 0, 0);
-    u32(b, 1);
-    full_box(b, "url ", 0, 1);
-    close_box(b);
-    close_box(b);
-    close_box(b);
+    dinf(b);
     open_box(b, "stbl");
     full_box(b, "stsd", 0, 0);
     u32(b, 1);
@@ -409,38 +565,7 @@ static void video_trak(buf_t *b, lx_mp4_t *m, uint32_t dur_ms, uint32_t dur, boo
     close_box(b);
     close_box(b);
     close_box(b);
-    /* stts: runs of equal durations */
-    full_box(b, "stts", 0, 0);
-    size_t count_at = b->n;
-    u32(b, 0);
-    uint32_t runs = 0;
-    for (uint32_t i = 0; i < t->n;) {
-        uint32_t d = delta(t, i), j = i + 1;
-        while (j < t->n && delta(t, j) == d) j++;
-        u32(b, j - i); u32(b, d);
-        runs++;
-        i = j;
-    }
-    if (!b->fail) be32(b->p + count_at, runs);
-    close_box(b);
-    full_box(b, "stss", 0, 0);
-    u32(b, t->nkeys);
-    for (uint32_t i = 0; i < t->nkeys; i++) u32(b, t->keys[i]);
-    close_box(b);
-    full_box(b, "stsc", 0, 0);
-    u32(b, 1); u32(b, 1); u32(b, 1); u32(b, 1);
-    close_box(b);
-    full_box(b, "stsz", 0, 0);
-    u32(b, 0); u32(b, t->n);
-    for (uint32_t i = 0; i < t->n; i++) u32(b, t->size[i]);
-    close_box(b);
-    full_box(b, co64 ? "co64" : "stco", 0, 0);
-    u32(b, t->n);
-    for (uint32_t i = 0; i < t->n; i++) {
-        if (co64) u64(b, t->off[i]);
-        else u32(b, (uint32_t)t->off[i]);
-    }
-    close_box(b);
+    sample_tables(b, t, co64);
     close_box(b);   /* stbl */
     close_box(b);   /* minf */
     close_box(b);   /* mdia */
@@ -480,22 +605,29 @@ int lx_mp4_close(lx_mp4_t *m)
             r = PAPP_E_IO;
         uint32_t dur = m->v.pts[m->v.n - 1] - m->v.pts[0] + delta(&m->v, m->v.n - 1);
         uint32_t dur_ms = (uint32_t)((uint64_t)dur * 1000 / VIDEO_SCALE);
+        uint32_t a_dur = m->a.n * 1024, a_ms = 0, lead_ms = 0, total_ms = dur_ms;
+        if (m->a.n) {
+            a_ms = (uint32_t)((uint64_t)a_dur * 1000 / m->a_rate);
+            lead_ms = m->a_lead_us > 0 ? (uint32_t)(m->a_lead_us / 1000) : 0;
+            if (lead_ms + a_ms > total_ms) total_ms = lead_ms + a_ms;
+        }
         buf_t b = { 0 };
         open_box(&b, "moov");
         full_box(&b, "mvhd", 0, 0);
-        u32(&b, 0); u32(&b, 0); u32(&b, 1000); u32(&b, dur_ms);
+        u32(&b, 0); u32(&b, 0); u32(&b, 1000); u32(&b, total_ms);
         u32(&b, 0x00010000); u16(&b, 0x0100); zeros(&b, 10);
         matrix(&b);
         zeros(&b, 24);
-        u32(&b, 2);
+        u32(&b, m->a.n ? 3 : 2);
         close_box(&b);
         video_trak(&b, m, dur_ms, dur, end > 0xFFFFFFFFull);
+        if (m->a.n) audio_trak(&b, m, lead_ms, a_ms, a_dur, end > 0xFFFFFFFFull);
         close_box(&b);
         if (b.fail) r = PAPP_E_NOMEM;
         else if (!r && fwrite(b.p, 1, b.n, m->f) != b.n) r = PAPP_E_IO;
         heap_caps_free(b.p);
-        ESP_LOGI(TAG, "closed: %u frames, %u ms, %llu bytes; %u writes, %lld ms writing (longest %lld ms)",
-                 (unsigned)m->v.n, (unsigned)dur_ms, (unsigned long long)(end + b.n), (unsigned)m->writes,
+        ESP_LOGI(TAG, "closed: %u frames, %u ms, %u AAC frames from %u ms, %llu bytes; %u writes, %lld ms writing (longest %lld ms)",
+                 (unsigned)m->v.n, (unsigned)dur_ms, (unsigned)m->a.n, (unsigned)lead_ms, (unsigned long long)(end + b.n), (unsigned)m->writes,
                  m->write_us / 1000, m->write_max_us / 1000);
     } else if (!r) {
         ESP_LOGW(TAG, "closed with no video");

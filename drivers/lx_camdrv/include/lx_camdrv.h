@@ -64,6 +64,9 @@ void      lx_camdrv_set_sink(lx_camdrv_sink_t sink, void *user);   /* waits for 
 /* Frames taken / dropped (none queued in the driver) since start */
 void      lx_camdrv_stats(uint32_t *frames, uint32_t *dropped);
 
+/* Picture controls back to the defaults (lx_camctl.c, bsp_camera_control_*); lx_camdrv_start calls it */
+void      lx_camctl_reset(void);
+
 /* The board's settings for its sensor (defined by the board): lx_camdrv implements bsp_camera_* with them */
 const lx_camdrv_cfg_t *lx_camdrv_board_cfg(void);
 

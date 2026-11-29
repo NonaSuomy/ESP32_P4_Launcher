@@ -219,6 +219,7 @@ esp_err_t lx_camdrv_start(lx_camdrv_fmt_t fmt, int buffers)
         s_len[i] = b.length;
         if (!s_buf[i] || ioctl(s_fd, VIDIOC_QBUF, &b) != 0) goto fail;
     }
+    lx_camctl_reset();
     s_fmt = fmt;
     s_ready = s_held = -1;
     s_frames = s_dropped = 0;

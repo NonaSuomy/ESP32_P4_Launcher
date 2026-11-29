@@ -30,6 +30,7 @@ extern "C" {
 #define BSP_CAP_KEYBOARD  (1u << 9)   /* a keyboard of the board's own may come and go: poll bsp_keyboard_read */
 #define BSP_CAP_CHARGE    (1u << 10)  /* the board can turn its battery's charging on and off: bsp_set_charge */
 #define BSP_CAP_CAMERA    (1u << 11)  /* a camera may be fitted: bsp_camera_init tells whether it answers */
+#define BSP_CAP_MIC       (1u << 12)  /* a microphone: bsp_audio_in_* */
 
 typedef struct {
     const char *id;            /* "guition_p4_43"                       */
@@ -97,6 +98,13 @@ int       bsp_audio_rate(void);
  * returns frames written. */
 size_t    bsp_audio_write(const int16_t *stereo, size_t frames, uint32_t timeout_ms);
 void      bsp_audio_volume(int percent);          /* 0 = mute                    */
+/* Microphone (BSP_CAP_MIC): mono 16-bit at bsp_audio_rate(), only between start and stop.
+ * read blocks until frames are in or timeout_ms passes; returns frames read. The launcher
+ * has weak defaults (no microphone) for boards without one. */
+esp_err_t bsp_audio_in_start(void);
+void      bsp_audio_in_stop(void);
+size_t    bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms);
+void      bsp_audio_in_gain(int db);              /* analog gain, 0..42 dB       */
 
 /* ── Buttons and analog inputs ─────────────────────────────────────────────
  * Buttons on the board (or an add-on found at init), decoded into the
@@ -199,6 +207,24 @@ void      bsp_camera_stats(uint32_t *frames, uint32_t *dropped);
 esp_err_t bsp_camera_enc_open(int w, int h, int fps, uint32_t bitrate, int gop);
 esp_err_t bsp_camera_enc_frame(const void *yuv, size_t len, const uint8_t **out, size_t *out_len, bool *key);
 void      bsp_camera_enc_close(void);
+/* Picture controls: the ids and units are PAPP_CAM_CTRL_* (papp_abi.h CAM v2), kept equal here. Set while the
+ * stream runs or before it; every bsp_camera_start begins from the defaults. ESP_ERR_NOT_SUPPORTED = the board
+ * lacks it, ESP_ERR_INVALID_ARG = a value out of range. get: the current value (exposure / gain: what the sensor
+ * runs with, also in auto) and its range; the exposure / gain ranges are known once a frame has been taken. */
+#define BSP_CAM_CTRL_AUTO_EXPOSURE 1
+#define BSP_CAM_CTRL_EXPOSURE      2
+#define BSP_CAM_CTRL_GAIN          3
+#define BSP_CAM_CTRL_EV            4
+#define BSP_CAM_CTRL_AUTO_WB       5
+#define BSP_CAM_CTRL_WARMTH        6
+#define BSP_CAM_CTRL_BRIGHTNESS    7
+#define BSP_CAM_CTRL_CONTRAST      8
+#define BSP_CAM_CTRL_SATURATION    9
+#define BSP_CAM_CTRL_HUE           10
+#define BSP_CAM_CTRL_SHARPNESS     11
+#define BSP_CAM_CTRL_COUNT         12
+esp_err_t bsp_camera_control_set(int id, int32_t value);
+esp_err_t bsp_camera_control_get(int id, int32_t *value, int32_t *min, int32_t *max, int32_t *def);
 
 /* ── Pins for apps (the IRQ interface) ───────────────────────────────────────
  * Bit n set = GPIO n is on a header or port and the board does not use it, so an app may drive it and take

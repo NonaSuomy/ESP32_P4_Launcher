@@ -105,6 +105,40 @@ Image size: the launcher is 2.89 MB (7" v3). The camera stack goes over the 3 MB
   bypass, README_LAUNCHER.md) and drivers/espressif__esp_video (zeroed ISP configs: AWB subwindow,
   README_LAUNCHER.md).
 
+- Phase 5 (Store): apps/camera/build.py, icon, id `tool.camera` v1.0.0, apps/store.json (Tools). On-screen
+  buttons (ARGB8888 pictures drawn once, blitted by the PPA over the preview): shutter, record / stop, close;
+  touch where a press starts, or A / Y / B. Shutter = a white frame. No CAM interface (launcher < 0.39) or no camera
+  = papp_ui_message and exit. Tested on COM6: photo 160 ms, 10 s recording at full size 14 fps; the 0.38 message on the 4.3".
+  The Store has no minimum launcher version: on 0.38 the app installs and shows the message.
+- Settings (CAM v2, app settings panel): `control_set` / `control_get` (PAPP_CAM_CTRL_*), implemented in
+  drivers/lx_camdrv/lx_camctl.c through a hook patched into esp_video's ISP pipeline (esp_video_lx_hook.h):
+  the closed-source esp_ipa keeps running, the hook adjusts what it sees (stats) and what it decides (metadata).
+  Findings on the OV02C10 (COM6):
+  - Exposure is in microseconds (200..32900, the 30 fps frame), gain 1x..63x. Manual exposure / gain are exact.
+  - EV: the AE statistics and the 16-bin histogram are scaled. They are gamma-encoded (luma ~ light^0.42): a
+    linear 2^ev made the +2 target unreachable (gain ran to 63x) and -2 gave 27x less light. With
+    2^(ev/2.2): +1 = 2.1x, -1 = 2.0x, -2 = 3.7x less; +2 still reaches the gain limit in a dim room (the clipped
+    highlights keep the mean down), the picture is right.
+  - The ISP's "contrast" is a luma gain (0 = black), so contrast = that gain 0.5..1.5x plus the brightness
+    offset that keeps 128 in place.
+  - The colour registers latch once per frame: a second colour write in the same frame fails
+    (ESP_ERR_INVALID_STATE). One colour write every other frame (each write carries all four values).
+  - Warmth = the AWB's red / blue gains x / / 2^(w/300); hold = the AWB's gains are dropped.
+  - Panel: drawn by the CPU (edu_ui) straight into the frame cost 9 ms = 15 fps; into its own buffer when it
+    changes + a scaled shade blend + a colour-keyed blend = 15 fps (two full-height PPA blends); one ARGB8888
+    blend = 21 fps (30 without the panel).
+- Phase 3 (microphone) on the 7": `bsp_audio_in_start/stop/read/gain` (bsp.h, `BSP_CAP_MIC`; weak "no microphone"
+  versions in lx_svc_cam.c). board_audio.c sets the ES8311 up in DAC + ADC mode at boot (mic gain 30 dB);
+  `bsp_audio_in_start` creates an I2S0 RX channel (DIN GPIO 48 on a _Y board, 11 on an I_W one) that IDF pairs
+  with the running TX as its full-duplex slave, `_stop` deletes it: its DMA buffers are internal RAM (an RX
+  channel kept from boot cost ~19 KB of it). The left slot is the mic. `info.mic` = the cap. Recording with `cfg.audio`: task "lx_mic" (32 KB stack in PSRAM: internal RAM is
+  gone once H.264 has its buffers; 3.4 KB used) reads 1024 samples at 48 kHz, esp_aac_enc (AAC-LC mono 64 kbit/s,
+  raw frames, ~3.2 ms a frame) and `lx_mp4_audio` into the same mdat (a mutex between the two producers). Audio
+  frames before the first video frame are left out; an edit list puts the track's start at its time (34-42 ms).
+  Tested on COM6 (v3.2, _Y): Windows Media Foundation decodes the files; a tone from the board's speaker (camera
+  arg `beep`: 1 kHz at 2-3 s, 2 kHz at 4-5 s) shows up in the sound track at those times (~-18 dBFS); the room
+  is ~-40 dBFS. Not tested: an I_W board (GPIO 11), the Tab5's ES7210.
+
 ## Open
 
 - Does the H.264 hardware encoder run on v1.x chips (the docs gate only some pixel formats to rev >= 3.0)?

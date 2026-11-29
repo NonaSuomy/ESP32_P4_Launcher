@@ -8,6 +8,8 @@
  * engine and hands the NAL units to lx_mp4, whose own task writes the file; the app is not involved.
  * A smaller recording: the sink first scales the frame with the PPA into a buffer of that size (encoding
  * on another task while the next frame is scaled was tried: no faster, both wait on PSRAM).
+ * Sound (cfg.audio, boards with BSP_CAP_MIC): a task of its own reads the microphone (bsp_audio_in_read,
+ * mono at bsp_audio_rate()), encodes 1024-sample AAC-LC frames and adds them to the same file.
  */
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +19,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
+#include "esp_aac_enc.h"
 #include "lx_comp.h"
 #include "lx_mp4.h"
 #include "lx_services.h"
@@ -48,6 +52,28 @@ __attribute__((weak)) void bsp_camera_stats(uint32_t *frames, uint32_t *dropped)
     if (frames) *frames = 0;
     if (dropped) *dropped = 0;
 }
+/* Boards without a microphone */
+__attribute__((weak)) esp_err_t bsp_audio_in_start(void) { return ESP_ERR_NOT_SUPPORTED; }
+__attribute__((weak)) void bsp_audio_in_stop(void) {}
+__attribute__((weak)) size_t bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
+{
+    (void)mono; (void)frames; (void)timeout_ms;
+    return 0;
+}
+__attribute__((weak)) void bsp_audio_in_gain(int db) { (void)db; }
+__attribute__((weak)) esp_err_t bsp_camera_control_set(int id, int32_t value)
+{
+    (void)id; (void)value;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+__attribute__((weak)) esp_err_t bsp_camera_control_get(int id, int32_t *value, int32_t *min, int32_t *max, int32_t *def)
+{
+    (void)id; (void)value; (void)min; (void)max; (void)def;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+_Static_assert(PAPP_CAM_CTRL_SHARPNESS == BSP_CAM_CTRL_SHARPNESS && PAPP_CAM_CTRL_EV == BSP_CAM_CTRL_EV,
+               "CAM control ids differ from bsp.h");
 
 static SemaphoreHandle_t s_lock;
 static int s_probe = -1;                 /* -1 not asked yet, 0 no camera, 1 there */
@@ -69,7 +95,19 @@ static struct {
     uint16_t w, h;
     int64_t scale_us, sink_us;       /* time in the PPA scale / the whole sink (log at the end) */
     uint32_t sinks;
+    /* sound */
+    TaskHandle_t mic_task;
+    SemaphoreHandle_t mic_done;
+    volatile bool mic_stop;
+    uint32_t mic_dropped;            /* AAC frames not written in time */
+    int64_t enc_us;                  /* time in the AAC encoder */
+    uint32_t encs;
 } s_rec;
+
+#define MIC_STACK    32768           /* PSRAM (internal RAM is short while H.264 records; no flash writes on it) */
+#define MIC_PRIO     5
+#define MIC_BITRATE  64000           /* mono AAC-LC */
+#define MIC_FRAME    1024            /* samples per AAC frame */
 
 static void lock(void)
 {
@@ -77,6 +115,11 @@ static void lock(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
 }
 static void unlock(void) { xSemaphoreGive(s_lock); }
+
+static bool has_mic(void)
+{
+    return (bsp_info()->caps & BSP_CAP_MIC) != 0;
+}
 
 static bool probe(void)
 {
@@ -102,6 +145,7 @@ static int cam_info(papp_cam_info_t *out)
         out->fps = s_info.fps;
         out->w = s_info.w;
         out->h = s_info.h;
+        out->mic = has_mic();
         strlcpy(out->sensor, s_info.sensor, sizeof(out->sensor));
     }
     unlock();
@@ -133,10 +177,103 @@ static int cam_open(const papp_cam_cfg_t *cfg)
     return r;
 }
 
+/* The microphone while recording: AAC frames into the file, timed from the first sample read */
+static void mic_task(void *arg)
+{
+    void *enc = arg;
+    int in_size = 0, out_size = 0;
+    esp_aac_enc_get_frame_size(enc, &in_size, &out_size);
+    int16_t *pcm = heap_caps_malloc(MIC_FRAME * 2, MALLOC_CAP_SPIRAM);
+    uint8_t *out = heap_caps_malloc(out_size > 0 ? out_size : 2048, MALLOC_CAP_SPIRAM);
+    const int rate = bsp_audio_rate();
+    if (pcm && out && in_size == MIC_FRAME * 2 && bsp_audio_in_start() == ESP_OK) {
+        int64_t base = -1;
+        uint64_t samples = 0;              /* read so far */
+        uint32_t silent = 0;               /* frames the encoder gave nothing for (its delay) */
+        size_t have = 0;
+        while (!s_rec.mic_stop && !s_rec.error) {
+            size_t n = bsp_audio_in_read(pcm + have, MIC_FRAME - have, 100);
+            if (!n) {
+                vTaskDelay(pdMS_TO_TICKS(10));   /* not a busy loop if the I2S fails */
+                continue;
+            }
+            if (base < 0) base = esp_timer_get_time() - (int64_t)n * 1000000 / rate;
+            have += n;
+            if (have < MIC_FRAME) continue;
+            have = 0;
+            esp_audio_enc_in_frame_t in = { .buffer = (uint8_t *)pcm, .len = (uint32_t)in_size };
+            esp_audio_enc_out_frame_t of = { .buffer = out, .len = (uint32_t)out_size };
+            int64_t t0 = esp_timer_get_time();
+            esp_audio_err_t e = esp_aac_enc_process(enc, &in, &of);
+            s_rec.enc_us += esp_timer_get_time() - t0;
+            s_rec.encs++;
+            uint64_t first = samples;
+            samples += MIC_FRAME;
+            if (e != ESP_AUDIO_ERR_OK || !of.encoded_bytes) {
+                silent++;
+                continue;
+            }
+            /* the encoder's output lags its input by `silent` frames */
+            int64_t t = base + (int64_t)((first - (uint64_t)silent * MIC_FRAME) * 1000000 / rate);
+            int r = lx_mp4_audio(s_rec.mp4, out, of.encoded_bytes, t);
+            if (r == LX_MP4_FULL) s_rec.mic_dropped++;
+            else if (r == LX_MP4_ERR) break;
+        }
+        bsp_audio_in_stop();
+        ESP_LOGI(TAG, "microphone: %llu samples, stack left %u bytes", (unsigned long long)samples,
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    } else {
+        ESP_LOGW(TAG, "microphone not started (frame %d bytes)", in_size);
+    }
+    heap_caps_free(pcm);
+    heap_caps_free(out);
+    esp_aac_enc_close(enc);
+    xSemaphoreGive(s_rec.mic_done);
+    vTaskSuspend(NULL);                    /* mic_end deletes it (its stack is PSRAM: WithCaps) */
+}
+
+static void mic_end(void)
+{
+    if (!s_rec.mic_task) return;
+    s_rec.mic_stop = true;
+    xSemaphoreTake(s_rec.mic_done, portMAX_DELAY);
+    vTaskDeleteWithCaps(s_rec.mic_task);
+    vSemaphoreDelete(s_rec.mic_done);
+    s_rec.mic_done = NULL;
+    s_rec.mic_task = NULL;
+}
+
+static void mic_begin(void)
+{
+    esp_aac_enc_config_t cfg = ESP_AAC_ENC_CONFIG_DEFAULT();
+    cfg.sample_rate = bsp_audio_rate();
+    cfg.channel = 1;
+    cfg.bitrate = MIC_BITRATE;
+    cfg.adts_used = false;
+    void *enc = NULL;
+    if (esp_aac_enc_open(&cfg, sizeof(cfg), &enc) != ESP_AUDIO_ERR_OK || !enc) {
+        ESP_LOGW(TAG, "AAC encoder not opened: recording without sound");
+        return;
+    }
+    lx_mp4_audio_init(s_rec.mp4, cfg.sample_rate, 1, MIC_BITRATE);
+    s_rec.mic_done = xSemaphoreCreateBinary();
+    s_rec.mic_stop = false;
+    if (!s_rec.mic_done ||
+        xTaskCreatePinnedToCoreWithCaps(mic_task, "lx_mic", MIC_STACK, enc, MIC_PRIO, &s_rec.mic_task, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGW(TAG, "no memory for the microphone task: recording without sound");
+        if (s_rec.mic_done) vSemaphoreDelete(s_rec.mic_done);
+        s_rec.mic_done = NULL;
+        s_rec.mic_task = NULL;
+        esp_aac_enc_close(enc);
+    }
+}
+
 static int record_stop_locked(void)
 {
     if (!s_rec.mp4) return PAPP_E_OK;
     bsp_camera_set_sink(NULL, NULL);            /* waits for a frame being encoded */
+    mic_end();
     bsp_camera_enc_close();
     int r = lx_mp4_close(s_rec.mp4);
     s_rec.mp4 = NULL;
@@ -150,6 +287,9 @@ static int record_stop_locked(void)
     if (s_rec.sinks)
         ESP_LOGI(TAG, "per frame: %lld us in the recorder, %lld us of it scaling", s_rec.sink_us / s_rec.sinks,
                  s_rec.scale_us / s_rec.sinks);
+    if (s_rec.encs)
+        ESP_LOGI(TAG, "sound: %u AAC frames, %lld us each, %u not written", (unsigned)s_rec.encs,
+                 s_rec.enc_us / s_rec.encs, (unsigned)s_rec.mic_dropped);
     return r;
 }
 
@@ -393,8 +533,9 @@ static int cam_record_start(const char *path, const papp_rec_cfg_t *cfg)
     }
     if (r == PAPP_E_OK) {
         bsp_camera_stats(&s_rec.cam_frames0, &s_rec.cam_dropped0);
+        if (cfg && cfg->audio && has_mic()) mic_begin();
         bsp_camera_set_sink(rec_sink, NULL);
-        ESP_LOGI(TAG, "recording %s (%dx%d)", path, w, h);
+        ESP_LOGI(TAG, "recording %s (%dx%d%s)", path, w, h, s_rec.mic_task ? ", sound" : "");
     }
     unlock();
     SVC_LEAVE();
@@ -422,6 +563,7 @@ static int cam_record_status(papp_rec_status_t *out)
         uint32_t frames, dropped;
         bsp_camera_stats(&frames, &dropped);
         out->recording = !s_rec.error;
+        out->audio = s_rec.mic_task && lx_mp4_audio_frames(m) > 0;
         out->error = s_rec.error;
         out->ms = lx_mp4_ms(m);
         out->frames = lx_mp4_frames(m);
@@ -431,6 +573,34 @@ static int cam_record_status(papp_rec_status_t *out)
     unlock();
     SVC_LEAVE();
     return PAPP_E_OK;
+}
+
+static int ctl_err(esp_err_t e)
+{
+    return e == ESP_OK ? PAPP_E_OK : e == ESP_ERR_INVALID_ARG ? PAPP_E_ARG : PAPP_E_UNSUPPORTED;
+}
+
+static int cam_control_set(int id, int32_t value)
+{
+    SVC_ENTER();
+    lock();
+    int r = probe() ? ctl_err(bsp_camera_control_set(id, value)) : PAPP_E_UNSUPPORTED;
+    unlock();
+    SVC_LEAVE();
+    return r;
+}
+
+static int cam_control_get(int id, papp_cam_ctrl_t *out)
+{
+    if (!out) return PAPP_E_ARG;
+    SVC_ENTER();
+    lock();
+    memset(out, 0, sizeof(*out));
+    int r = probe() ? ctl_err(bsp_camera_control_get(id, &out->value, &out->min, &out->max, &out->def))
+                    : PAPP_E_UNSUPPORTED;
+    unlock();
+    SVC_LEAVE();
+    return r;
 }
 
 void lx_svc_cam_end_run(void)
@@ -453,4 +623,6 @@ const papp_if_cam_t lx_if_cam = {
     .record_start  = cam_record_start,
     .record_stop   = cam_record_stop,
     .record_status = cam_record_status,
+    .control_set   = cam_control_set,
+    .control_get   = cam_control_get,
 };
