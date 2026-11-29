@@ -317,6 +317,8 @@ static void fetch_task(void *arg)
         }
         ESP_LOGI(TAG, "catalogue: %d apps, %d community", own, s_count - own);
         data_files_sync(j);
+        cJSON_Delete(j);                /* not needed for the icons: free it before their downloads */
+        j = NULL;
         s_percent = 0;
         icons_sync();
         s_state = LX_APPSTORE_DONE;

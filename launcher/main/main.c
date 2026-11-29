@@ -28,6 +28,34 @@
 
 static const char *TAG = "launcher";
 
+/* cJSON in PSRAM: a parsed tree is hundreds of small blocks, which malloc puts in internal RAM (under
+ * SPIRAM_MALLOC_ALWAYSINTERNAL); the Store's catalogue alone took ~90 KB of it and ran it out */
+#include "cJSON.h"
+#include "esp_heap_caps.h"
+static void *json_malloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
+
+/* The last failed allocation, kept over a panic restart (in the log at the next boot) */
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+static RTC_NOINIT_ATTR struct { uint32_t magic, size, caps, free_int, largest_int, n; char task[16]; } s_failed;
+static void failed_alloc(size_t size, uint32_t caps, const char *fn)
+{
+    (void)fn;
+    s_failed.magic = 0x4641494C;
+    s_failed.size = size;
+    s_failed.caps = caps;
+    s_failed.free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    s_failed.largest_int = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    s_failed.n++;
+    const char *t = pcTaskGetName(NULL);
+    strlcpy(s_failed.task, t ? t : "?", sizeof(s_failed.task));
+}
+
 static void on_app_exit(const char *path, int code, bool forced,
                         uint32_t leaked_allocs, uint32_t leaked_files)
 {
@@ -86,6 +114,13 @@ static void sd_retry_task(void *arg)
 void app_main(void)
 {
     lx_devlink_early_init();
+    if (s_failed.magic == 0x4641494C && esp_reset_reason() == ESP_RST_PANIC)
+        ESP_LOGW(TAG, "before the panic: %u failed allocation(s), last %u bytes caps 0x%x in %s; internal free %u, largest %u",
+                 (unsigned)s_failed.n, (unsigned)s_failed.size, (unsigned)s_failed.caps, s_failed.task,
+                 (unsigned)s_failed.free_int, (unsigned)s_failed.largest_int);
+    memset(&s_failed, 0, sizeof(s_failed));
+    heap_caps_register_failed_alloc_callback(failed_alloc);
+    cJSON_InitHooks(&(cJSON_Hooks){ .malloc_fn = json_malloc, .free_fn = free });
     lx_lpram_claim();           /* before anything can land in the slow low-power RAM (#38) */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
