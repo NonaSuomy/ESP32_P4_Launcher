@@ -152,6 +152,9 @@ apps/                     Test/demo apps (hello, libc_test, gfx_demo: DISP test,
                           media (make_media.py, transcode.ps1 = Windows Media Foundation encodes MP3/M4A/MP4, mp4_to_packets.py)
                           (--libc), arg secs, in the Store under Tools — the other test apps are
                           PAPP_MF_HIDDEN: shown on the home screen only with Settings → Show developer apps;
+                          player = Media Player (tool.player, CODC v2 0.40+, not in the Store yet): MP4/MOV/M4V
+                          (H.264) + M4A/MP3/AAC; reader / audio / video threads (video draws at once, main presents when due), clock pulled to the audio, video-sized
+                          surface + PPA-scaled control bars; args <file> [secs] [seek=S] [pause=S]; docs/MEDIA_PLAN.md
                           camera = Camera (tool.camera, Store Tools, CAM 0.39+): preview, touch buttons shutter / record / close /
                           settings or A / Y / B / X, /sd/DCIM IMG_nnnn.jpg + VID_nnnn.mp4 (+ the mic as AAC: bsp_audio_in_*, task lx_mic); settings panel (edu_ui at 1024x600, drawn
                           into its own buffer, one ARGB8888 PPA blend a frame): Picture = CAM v2 controls (lx_camctl.c: esp_video's

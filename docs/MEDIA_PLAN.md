@@ -13,7 +13,7 @@ Decided (2026-11-30): the demuxer is in the launcher (CODC v2), and version 1 do
 |---|---|---|
 | H.264 decoder | codec module `/sd/launcher/codecs/h264.papp` (FFmpeg 7.1.1), CODC v1 | 640x360 Main: 36 fps on 1 core, 43-45 on 2. 1280x720 not measured |
 | MP3, AAC decoders | built into the launcher, CODC v1 | 10 s of 44.1 kHz stereo in ~0.4 s |
-| YUV -> RGB565 + scale | DISP v5 `blit_yuv` (PPA SRM) | 640x360 ~15 ms, 1280x720 ~55 ms (repack + SRM) |
+| YUV -> RGB565 + scale | DISP v5 `blit_yuv` (PPA SRM) | 640x360 ~12 ms, 960x540 ~23 ms (repack in strips + SRM, overlapped) |
 | JPEG decode | CODC v1 `jpeg_decode` (hardware) | 1280x720 ~51 ms |
 | MP4 writer | `lx_mp4.c` (camera recordings) | the reader's mirror image |
 | MP4 reading | `apps/codec_test/mp4_to_packets.py`, on the PC | the logic to port |
@@ -82,11 +82,43 @@ The missing piece is reading containers on the board (ROADMAP "MP4 demuxer for a
    - Read speed: 3.1 MB/s for one video track. Audio alone from an interleaved MP4 reads at 0.5 MB/s because it
      seeks for every packet. That is still about 30x what 128 kbit/s needs.
 2. **Player core** (M): threads, A/V sync, seek, pause, end of file; the Camera's videos and a phone MP4.
+   - 2026-11-30, `apps/player` 0.1.0 (`tool.player`, not in the Store yet). How it works:
+     - Threads: a reader thread fills a video and an audio packet queue. An audio thread decodes into an AUDI
+       stream. A video thread runs the H.264 decoder (2 cores, low priority) and draws each frame into the
+       surface's back buffer as soon as it is decoded. The main thread presents it when it is due, and
+       handles input (50 times a second).
+     - Clock: the system time, pulled to the audio's heard position (written minus queued). It waits for the
+       first frame at the start and after a seek.
+     - Late frames (over 50 ms): decoded but not drawn (at least one is drawn every 250 ms). A second behind,
+       it skips to the next keyframe. After the first frame the clock waits 150 ms more, so the decoder starts
+       ahead.
+     - Surface: the video's own size while a video plays (blit_yuv at scale 1, and the compositor scales it).
+       The UI's 1024x600 surface is used for music. The control bars are drawn at 1024 px into buffers of
+       their own when they change, and the PPA scales them onto each frame. Touch is mapped back to the bars.
+     - Controls: touch, pad (A pause, LEFT / RIGHT 10 s, L1 / R1 60 s, UP / DOWN volume, Y the launcher's
+       volume, B back), and USB keyboard (space / Enter, arrows, Esc).
+     - Test args: `<file> [secs] [seek=S] [pause=S]`, which log the numbers.
+   - Measured on the 7" v3.2:
+     - test.mp4 (640x360, 25 fps): A/V within 10 ms. All 250 frames decode; ~194 are shown (~140 in the
+       first 5 s, which are harder to decode, ~90% after).
+     - Drawing: blit_yuv 12-14 ms a frame (was 22 ms). The launcher repacks the planes in 16 KB strips in
+       internal RAM, and the SRM converts one strip while the CPU packs the next. present ~1 ms (async).
+     - What did not work: the decoder's send() blocks ~19 ms. On the main thread it made due frames late:
+       moved to its own thread. Handing frames over in a single slot stalled the decoder until each frame's
+       time. Copying frames into a ring costs ~13 ms each (PSRAM to PSRAM, ~26 MB/s while the decoder runs).
+       Hence draw at once, present later.
+     - The rest is CPU: the decoder alone does ~35 fps on both cores, and drawing takes ~1/3 of one core.
+       More frames need phase 0's decode work.
+     - Camera's VID_0033.mp4 (960x540): ~3 fps shown, skipping keyframe to keyframe (decode is too slow,
+       phase 0).
 3. **UI** (M): picker, overlay, music screen, resume, next file; touch, pad, keyboard, mouse.
 3b. **Photos** (S-M): viewer, zoom/pan, slideshow, EXIF orientation.
 4. **Release** (S): launcher 0.40 with CODC v2 (+ INPT v6 mouse), Store entry, docs.
 
 ## Open
+
+- Video rotation (phone portrait videos: tkhd rotation 90/270) is read but not applied: blit_yuv has no
+  rotation. A turned surface or a PPA rotate pass would be needed.
 
 - Hardware JPEG decode of big phone photos (4000x3000 = 24 MB in RGB565): does the engine scale on decode?
   If not, decode in strips or in software at a reduced size.
