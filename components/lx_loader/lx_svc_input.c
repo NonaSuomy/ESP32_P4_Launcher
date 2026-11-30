@@ -98,6 +98,15 @@ static bool inpt_spring(int player, int32_t strength)
     return c;
 }
 
+/* v6: what came before the app's run is dropped at its start (lx_svc_begin_run) */
+static bool inpt_mouse(papp_mouse_t *out)
+{
+    SVC_ENTER();
+    bool c = lx_input_mouse(out);
+    SVC_LEAVE();
+    return c;
+}
+
 const papp_if_inpt_t lx_if_inpt = {
     .hdr = { PAPP_IF_INPT, PAPP_IF_INPT_VER, sizeof(papp_if_inpt_t) },
     .gamepad    = inpt_gamepad,
@@ -113,4 +122,5 @@ const papp_if_inpt_t lx_if_inpt = {
     .wheel_range = inpt_wheel_range,
     .force      = inpt_force,
     .spring     = inpt_spring,
+    .mouse      = inpt_mouse,
 };

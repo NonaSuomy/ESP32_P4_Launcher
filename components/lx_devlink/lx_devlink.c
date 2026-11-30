@@ -567,6 +567,11 @@ static void h_input(uint16_t seq, const uint8_t *p, uint32_t len)
         memcpy(&r, p, sizeof(r));
         lx_input_inject_key(r.usage, r.mods, r.hold_ms);
         reply(DL_INPUT, seq, NULL, 0);
+    } else if (len >= sizeof(dl_input_mouse_t) && p[0] == DL_INPUT_MOUSE) {
+        dl_input_mouse_t r;
+        memcpy(&r, p, sizeof(r));
+        lx_input_inject_mouse(r.dx, r.dy, r.wheel, r.buttons, r.hold_ms);
+        reply(DL_INPUT, seq, NULL, 0);
     } else if (len >= 2 && p[0] == DL_INPUT_UNMAP) {
         lx_input_pad_set_map(p[1], NULL);           /* back to the pad's own layout */
         reply(DL_INPUT, seq, NULL, 0);
@@ -586,7 +591,8 @@ static void h_input(uint16_t seq, const uint8_t *p, uint32_t len)
         lx_input_describe(desc, sizeof(desc));
         jcat(&j, "{\"devices\":");
         jstr(&j, desc);
-        jcat(&j, ",\"mods\":%u,\"paddle\":%d,\"players\":[", lx_input_modifiers(), lx_input_analog(PAPP_ANALOG_PADDLE));
+        jcat(&j, ",\"mods\":%u,\"paddle\":%d,\"mouse\":%s,\"players\":[", lx_input_modifiers(),
+             lx_input_analog(PAPP_ANALOG_PADDLE), lx_input_mouse_attached() ? "true" : "false");
         for (int i = 0; i < PAPP_MAX_PLAYERS; i++) {
             papp_gamepad_t g;
             bool c = lx_input_gamepad(i, &g);

@@ -269,3 +269,132 @@ bool hid_layout_decode(const hid_layout_t *l, const uint8_t *r, size_t len, hid_
     }
     return true;
 }
+
+/* ── Mice ───────────────────────────────────────────────────────────────── */
+
+#define PAGE_CONSUMER 0x0C
+#define USE_MOUSE     0x02
+#define USE_AC_PAN    0x238
+
+bool hid_mouse_parse(const uint8_t *d, size_t len, hid_mouse_layout_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    globals_t g = { 0 }, stack[MAX_STACK];
+    int sp = 0;
+    uint32_t usages[MAX_LOCAL], use_min = 0, use_max = 0;
+    int nuse = 0;
+    uint8_t ids[MAX_RIDS];
+    uint32_t bits[MAX_RIDS];
+    int nids = 0;
+    bool in_mouse = false, done = false;
+    int depth = 0, mouse_depth = 0;
+
+    for (size_t i = 0; i < len && !done;) {
+        uint8_t b = d[i++];
+        if (b == 0xFE) {                        /* long item */
+            if (i >= len) break;
+            i += 2u + d[i];
+            continue;
+        }
+        int n = (b & 3) == 3 ? 4 : (b & 3);
+        if (i + n > len) break;
+        const uint8_t *p = d + i;
+        i += n;
+        int type = (b >> 2) & 3, tag = b >> 4;
+
+        if (type == 1) {                        /* global */
+            switch (tag) {
+            case 0: g.page = (uint16_t)item_u(p, n); break;
+            case 1: g.log_min = item_s(p, n); break;
+            case 2: g.log_max = item_s(p, n); break;
+            case 7: g.size = item_u(p, n); break;
+            case 8: g.id = (uint8_t)item_u(p, n); break;
+            case 9: g.count = item_u(p, n); break;
+            case 10: if (sp < MAX_STACK) stack[sp++] = g; break;
+            case 11: if (sp > 0) g = stack[--sp]; break;
+            }
+        } else if (type == 2) {                 /* local: page << 16 | usage, page 0 = the global page */
+            uint32_t v = item_u(p, n);
+            if (n < 4) v &= 0xFFFF;
+            if (tag == 0 && nuse < MAX_LOCAL) usages[nuse++] = v;
+            else if (tag == 1) use_min = v;
+            else if (tag == 2) use_max = v;
+        } else if (type == 0) {                 /* main */
+            if (tag == 10) {                    /* collection */
+                depth++;
+                uint32_t u = nuse ? usages[nuse - 1] : 0;
+                uint32_t page = u >> 16 ? u >> 16 : g.page;
+                if (!in_mouse && n && p[0] == 1 && page == PAGE_DESKTOP && (u & 0xFFFF) == USE_MOUSE) {
+                    in_mouse = true;
+                    mouse_depth = depth;
+                }
+            } else if (tag == 12) {             /* end collection */
+                if (in_mouse && depth == mouse_depth) {
+                    in_mouse = false;
+                    done = out->x.size && out->y.size;  /* else look for another mouse collection */
+                }
+                depth--;
+            } else if (tag == 8) {              /* input */
+                uint32_t *off = offset_of(ids, bits, &nids, g.id);
+                if (!off) return false;
+                uint32_t flags = n ? item_u(p, n) : 0;
+                bool data_var = !(flags & 1) && (flags & 2), rel = flags & 4;
+                if (in_mouse && data_var) {
+                    for (uint32_t f = 0; f < g.count; f++) {
+                        uint32_t at = *off + f * g.size;
+                        uint32_t u = nuse ? usages[f < (uint32_t)nuse ? f : (uint32_t)nuse - 1] : use_min + f;
+                        if (!nuse && (use_min & 0xFFFF) + f > (use_max & 0xFFFF)) continue;
+                        if (at + g.size > 0xFFFF || !g.size || g.size > 32) continue;
+                        uint32_t page = u >> 16 ? u >> 16 : g.page, use = u & 0xFFFF;
+                        hid_field_t fl = { (uint16_t)at, (uint8_t)g.size, g.id, g.log_min < 0, g.log_min, g.log_max };
+                        hid_field_t *dst = NULL;
+                        if (page == PAGE_BUTTON && use >= 1 && use <= HID_MOUSE_BUTTONS && g.size == 1) {
+                            out->button[use - 1] = fl;
+                            continue;
+                        }
+                        if (page == PAGE_DESKTOP && use == USE_X && rel) dst = &out->x;
+                        else if (page == PAGE_DESKTOP && use == USE_X + 1 && rel) dst = &out->y;
+                        else if (page == PAGE_DESKTOP && use == USE_WHEEL && rel) dst = &out->wheel;
+                        else if (page == PAGE_CONSUMER && use == USE_AC_PAN && rel) dst = &out->pan;
+                        if (dst && !dst->size) *dst = fl;   /* the first one counts */
+                    }
+                }
+                *off += g.count * g.size;
+            }
+            nuse = 0;
+            use_min = use_max = 0;
+        }
+    }
+    if (!out->x.size || !out->y.size) return false;
+    out->id = out->x.id;
+    return true;
+}
+
+static int mouse_value(const hid_field_t *f, uint8_t id, const uint8_t *r, size_t len)
+{
+    if (!f->size || f->id != id) return 0;
+    return (int)field_value(f, r, len);
+}
+
+bool hid_mouse_decode(const hid_mouse_layout_t *l, const uint8_t *r, size_t len,
+                      int *dx, int *dy, int *wheel, int *pan, uint8_t *buttons)
+{
+    uint8_t id = 0;
+    if (l->id) {
+        if (len < 2 || r[0] != l->id) return false;
+        id = r[0];
+        r++;
+        len--;
+    }
+    *dx = mouse_value(&l->x, id, r, len);
+    *dy = mouse_value(&l->y, id, r, len);
+    *wheel = mouse_value(&l->wheel, id, r, len);
+    *pan = mouse_value(&l->pan, id, r, len);
+    uint8_t b = 0;
+    for (int i = 0; i < HID_MOUSE_BUTTONS; i++) {
+        const hid_field_t *f = &l->button[i];
+        if (f->size && f->id == id && get_bits(r, len, f->bit, 1)) b |= 1u << i;
+    }
+    *buttons = b;
+    return true;
+}

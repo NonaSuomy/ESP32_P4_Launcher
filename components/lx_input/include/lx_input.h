@@ -47,6 +47,10 @@ void     lx_input_rumble_stop(void);                /* every motor off, wheels b
 bool     lx_input_wheel_range(int player, uint16_t degrees);   /* 0 = the user's */
 bool     lx_input_force(int player, int16_t force);
 bool     lx_input_spring(int player, int32_t strength);        /* -1 = the user's */
+/* INPT v6: movement, wheels and clicks since the last call (then 0 again); false = no mouse */
+bool     lx_input_mouse(papp_mouse_t *out);
+bool     lx_input_mouse_attached(void);
+void     lx_input_mouse_reset(void);                /* a new app run: what came before isn't its */
 /* The user's settings for the player's wheel (gamepads_mine.txt range= / spring=): false = no FFB wheel there */
 bool     lx_input_wheel_settings(int player, uint16_t *range, int *spring_pct);
 esp_err_t lx_input_wheel_set_settings(int player, uint16_t range, int spring_pct);   /* saved; task with an internal stack */
@@ -131,9 +135,17 @@ void lx_input_kbd_attach(void);
 void lx_input_kbd_report(uint8_t mods, const uint8_t keys[6]);
 void lx_input_kbd_detach(void);
 
+/* Sources: mice. src = the source's slot (0..LX_MOUSE_SOURCES-1, one per device), buttons = bit n held */
+#define LX_MOUSE_SOURCES 9                          /* the last one is DevLink injection */
+void lx_input_mouse_attach(int src);
+void lx_input_mouse_report(int src, int dx, int dy, int wheel, int hwheel, uint8_t buttons);
+void lx_input_mouse_detach(int src);
+
 /* DevLink injection: press for hold_ms, then release */
 void lx_input_inject_buttons(int player, uint32_t buttons, uint32_t hold_ms);
 void lx_input_inject_key(uint16_t usage, uint16_t mods, uint32_t hold_ms);
+/* Movement now; buttons held for hold_ms. The injected mouse counts as attached for 10 s after it */
+void lx_input_inject_mouse(int dx, int dy, int wheel, uint8_t buttons, uint32_t hold_ms);
 
 #ifdef __cplusplus
 }

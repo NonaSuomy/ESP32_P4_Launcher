@@ -56,7 +56,8 @@ enum {
 /* INPUT: first byte selects the request */
 enum { DL_INPUT_PAD = 1, DL_INPUT_KEY = 2, DL_INPUT_STATE = 3, DL_INPUT_UNMAP = 4,   /* UNMAP: u8 player */
        DL_INPUT_RUMBLE = 5,     /* RUMBLE: u8 player, u16 strong, u16 weak, u32 ms; reply "ok" or "no motors" */
-       DL_INPUT_WHEEL = 6 };    /* WHEEL: u8 player, u8 what (0 range, 1 force, 2 spring), i32 value; reply "ok" or
+       DL_INPUT_WHEEL = 6,
+       DL_INPUT_MOUSE = 7 };    /* MOUSE: dl_input_mouse_t; the injected mouse counts as attached for 10 s */    /* WHEEL: u8 player, u8 what (0 range, 1 force, 2 spring), i32 value; reply "ok" or
                                    "no force feedback" (as an app's INPT v5 calls: undone by the next app's end) */
 
 typedef struct __attribute__((packed)) {
@@ -72,6 +73,14 @@ typedef struct __attribute__((packed)) {
     uint16_t mods;            /* PAPP_MOD_*                   */
     uint32_t hold_ms;
 } dl_input_key_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t  kind;            /* DL_INPUT_MOUSE               */
+    int16_t  dx, dy;          /* movement, +y = down          */
+    int8_t   wheel;           /* steps, + = away from the user */
+    uint8_t  buttons;         /* PAPP_MOUSE_* held for hold_ms */
+    uint32_t hold_ms;
+} dl_input_mouse_t;
 
 typedef struct __attribute__((packed)) {
     uint16_t width, height;   /* panel, native orientation   */

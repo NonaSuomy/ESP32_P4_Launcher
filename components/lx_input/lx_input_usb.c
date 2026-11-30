@@ -128,7 +128,7 @@ IRAM_ATTR usb_dwc_hal_chan_event_t __wrap_usb_dwc_hal_chan_decode_intr(usb_dwc_h
 
 #define MAX_DEVS 8
 
-typedef enum { DEV_FREE = 0, DEV_PAD, DEV_KBD, DEV_IGNORED } dev_kind_t;
+typedef enum { DEV_FREE = 0, DEV_PAD, DEV_KBD, DEV_MOUSE, DEV_IGNORED } dev_kind_t;
 
 typedef enum {
     FMT_UNKNOWN = 0, FMT_PS3, FMT_PS4, FMT_PS5, FMT_GENERIC, FMT_PSX_ADAPTOR, FMT_HID,
@@ -145,6 +145,7 @@ typedef struct {
     bool has_layout;
     hid_layout_t layout;            /* from the report descriptor */
     hid_state_t raw;                /* its controls, kept across reports (they may come in several) */
+    hid_mouse_layout_t mouse;       /* DEV_MOUSE: from the report descriptor (no layout: boot protocol) */
     int pkind;                      /* PAPP_PAD_* */
     lx_padmap_ext_t ext;            /* gamepads.txt: axis remaps */
     uint32_t ext_gen;
@@ -498,12 +499,33 @@ static void parse_pad(dev_t *d, const uint8_t *p, int len)
     lx_input_pad_update(d->player, b, lx, ly, rx, ry, lt, rt);
 }
 
+/* ── Mice ───────────────────────────────────────────────────────────────── */
+
+static int dev_index(const dev_t *d) { return (int)(d - s_devs); }
+
+static void parse_mouse(dev_t *d, const uint8_t *p, int len)
+{
+    int dx, dy, wheel = 0, pan = 0;
+    uint8_t b;
+    if (d->has_layout) {
+        if (!hid_mouse_decode(&d->mouse, p, (size_t)len, &dx, &dy, &wheel, &pan, &b)) return;
+    } else {                        /* boot protocol: buttons, X, Y (and often the wheel) */
+        if (len < 3) return;
+        b = p[0];
+        dx = (int8_t)p[1];
+        dy = (int8_t)p[2];
+        if (len >= 4) wheel = (int8_t)p[3];
+    }
+    lx_input_mouse_report(dev_index(d), dx, dy, wheel, pan, b);
+}
+
 /* ── HID callbacks ──────────────────────────────────────────────────────── */
 
 static void close_dev(dev_t *d)
 {
     if (d->kind == DEV_PAD) lx_input_pad_detach(d->player);    /* (waits for an output send in progress) */
     if (d->kind == DEV_KBD) lx_input_kbd_detach();
+    if (d->kind == DEV_MOUSE) lx_input_mouse_detach(dev_index(d));
     lx_input_usb_dev_close(d->out_dev);
     hid_host_device_close(d->handle);
     memset(d, 0, sizeof(*d));
@@ -520,6 +542,7 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
             break;
         if (d->kind == DEV_PAD) parse_pad(d, data, (int)len);
         else if (d->kind == DEV_KBD && len >= 8) lx_input_kbd_report(data[0], data + 2);
+        else if (d->kind == DEV_MOUSE) parse_mouse(d, data, (int)len);
         break;
     }
     case HID_HOST_INTERFACE_EVENT_DISCONNECTED:
@@ -614,6 +637,15 @@ static void open_device(hid_host_device_handle_t h)
         if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE)
             hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_BOOT);
         hid_class_request_set_idle(h, 0, 0);
+    } else if (params.proto == HID_PROTOCOL_MOUSE) {
+        /* Report protocol (the default) when its descriptor reads: wheels and extra buttons; else boot */
+        size_t dlen = 0;
+        const uint8_t *desc = hid_host_get_report_descriptor(h, &dlen);
+        d->kind = DEV_MOUSE;
+        d->has_layout = desc && hid_mouse_parse(desc, dlen, &d->mouse);
+        if (!d->has_layout && params.sub_class == HID_SUBCLASS_BOOT_INTERFACE)
+            hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_BOOT);
+        hid_class_request_set_idle(h, 0, 0);
     } else if (params.proto == HID_PROTOCOL_NONE) {
         size_t dlen = 0;
         const uint8_t *desc = hid_host_get_report_descriptor(h, &dlen);
@@ -621,6 +653,10 @@ static void open_device(hid_host_device_handle_t h)
         /* No descriptor: assume a gamepad, like the reference did. A joystick, wheel or pedals: the parser
            found one */
         if (!desc || d->has_layout || desc_is_gamepad(desc, dlen)) d->kind = DEV_PAD;
+        else if (hid_mouse_parse(desc, dlen, &d->mouse)) {     /* a receiver's or a keyboard's mouse part */
+            d->kind = DEV_MOUSE;
+            d->has_layout = true;
+        }
         else ESP_LOG_BUFFER_HEX_LEVEL(TAG, desc, dlen < 128 ? dlen : 128, ESP_LOG_DEBUG);   /* to see what it is */
         if (desc && d->kind == DEV_PAD) {
             static const char *const kinds[] = { "gamepad", "flight stick", "throttle", "wheel" };
@@ -634,7 +670,8 @@ static void open_device(hid_host_device_handle_t h)
         }
     }
     ESP_LOGI(TAG, "%04X:%04X iface proto %d -> %s", d->vid, d->pid, params.proto,
-             d->kind == DEV_PAD ? "gamepad" : d->kind == DEV_KBD ? "keyboard" : "ignored");
+             d->kind == DEV_PAD ? "gamepad" : d->kind == DEV_KBD ? "keyboard" :
+             d->kind == DEV_MOUSE ? (d->has_layout ? "mouse" : "mouse (boot protocol)") : "ignored");
 
     /* PS4 pads can droop VBUS on configuration; let the supply settle (reference) */
     if (d->kind == DEV_PAD) vTaskDelay(pdMS_TO_TICKS(500));
@@ -682,6 +719,8 @@ static void open_device(hid_host_device_handle_t h)
         }
     } else if (d->kind == DEV_KBD) {
         lx_input_kbd_attach();
+    } else if (d->kind == DEV_MOUSE) {
+        lx_input_mouse_attach(dev_index(d));
     }
 }
 

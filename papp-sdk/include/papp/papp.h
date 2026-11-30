@@ -172,6 +172,16 @@ bool     papp_input_rumble(int player, uint16_t strong, uint16_t weak, uint32_t 
 bool     papp_input_wheel_range(int player, uint16_t degrees);
 bool     papp_input_force(int player, int16_t force);
 bool     papp_input_spring(int player, int32_t strength);
+/* A USB mouse, trackball, or the mouse part of a touchpad / keyboard / wireless receiver (launcher >= 0.40,
+ * INPT v6; several are merged). Each call returns the movement, wheel steps and clicks since the previous call.
+ * False (and *out all 0) with no mouse, or on an older launcher.
+ *   papp_mouse_t m;
+ *   if (papp_input_mouse(&m)) {
+ *       x += m.dx; y += m.dy;                           // counts, +y = down
+ *       if (m.clicks & PAPP_MOUSE_LEFT) click(x, y);    // pressed since the last call, even if already let go
+ *       scroll -= m.wheel;                              // + = wheel turned away from you
+ *   }                                                                                                      */
+bool     papp_input_mouse(papp_mouse_t *out);
 
 /* ── Threads ────────────────────────────────────────────────────────────────
  * NULL / false when the launcher has no THRD. cfg may be NULL (8 KB internal

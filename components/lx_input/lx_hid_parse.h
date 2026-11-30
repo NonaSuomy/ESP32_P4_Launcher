@@ -1,5 +1,6 @@
 /*
- * HID report descriptor parser: finds a gamepad's, joystick's or wheel's axes, hats and buttons so its
+ * HID report descriptor parser: finds a gamepad's, joystick's or wheel's axes, hats and buttons (and a
+ * mouse's movement, wheels and buttons, hid_mouse_parse) so its
  * reports can be read whatever their layout. Plain C, no ESP-IDF, so a test app can build it too
  * (apps/hid_test).
  *
@@ -63,6 +64,22 @@ void hid_state_init(hid_state_t *s);
 /* Merges one input report into *s (fields of other reports keep their values). False when the
  * report carries none of the layout's controls. */
 bool hid_layout_decode(const hid_layout_t *l, const uint8_t *report, size_t len, hid_state_t *s);
+
+/* Mice, trackballs, touchpads in mouse mode: the first Mouse application collection (Generic Desktop 0x02)
+ * with relative X and Y. Wheel = Generic Desktop Wheel, pan = Consumer AC Pan (tilt wheel). */
+#define HID_MOUSE_BUTTONS 8
+typedef struct {
+    uint8_t     id;         /* report id of X/Y (0: the device doesn't use ids) */
+    hid_field_t x, y, wheel, pan;
+    hid_field_t button[HID_MOUSE_BUTTONS];
+} hid_mouse_layout_t;
+
+bool hid_mouse_parse(const uint8_t *desc, size_t len, hid_mouse_layout_t *out);
+
+/* One input report -> movement (counts, +y = down; wheel + = away from the user, pan + = right) and buttons
+ * (bit n = button n + 1). False when the report isn't the mouse's. */
+bool hid_mouse_decode(const hid_mouse_layout_t *l, const uint8_t *report, size_t len,
+                      int *dx, int *dy, int *wheel, int *pan, uint8_t *buttons);
 
 /* The axis is present */
 static inline bool hid_has(const hid_layout_t *l, int ax) { return l->axis[ax].size != 0; }

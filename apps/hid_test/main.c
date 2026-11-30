@@ -49,6 +49,19 @@ static const uint8_t k_mouse[] = {
     0xC0, 0xC0,
 };
 
+/* Wireless receiver style: keyboard in id 1, then a mouse in id 2 with 5 buttons, 12-bit X/Y, wheel, AC Pan */
+static const uint8_t k_mouse2[] = {
+    0x05,0x01, 0x09,0x06, 0xA1,0x01, 0x85,0x01, 0x05,0x07, 0x19,0xE0, 0x29,0xE7, 0x15,0x00,
+    0x25,0x01, 0x75,0x01, 0x95,0x08, 0x81,0x02, 0xC0,
+    0x05,0x01, 0x09,0x02, 0xA1,0x01, 0x85,0x02, 0x09,0x01, 0xA1,0x00,
+    0x05,0x09, 0x19,0x01, 0x29,0x05, 0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x05, 0x81,0x02,
+    0x75,0x03, 0x95,0x01, 0x81,0x01,
+    0x05,0x01, 0x16,0x01,0xF8, 0x26,0xFF,0x07, 0x75,0x0C, 0x95,0x02, 0x09,0x30, 0x09,0x31, 0x81,0x06,
+    0x15,0x81, 0x25,0x7F, 0x75,0x08, 0x95,0x01, 0x09,0x38, 0x81,0x06,
+    0x05,0x0C, 0x0A,0x38,0x02, 0x95,0x01, 0x81,0x06,
+    0xC0, 0xC0,
+};
+
 /* A pad in report id 3, after a keyboard collection in report id 1 */
 static const uint8_t k_multi[] = {
     0x05,0x01, 0x09,0x06, 0xA1,0x01, 0x85,0x01, 0x05,0x07, 0x19,0xE0, 0x29,0xE7, 0x15,0x00,
@@ -217,6 +230,26 @@ int main(int argc, char **argv)
     CHECK(s.buttons == (0x05 | 0x200));     /* a report that isn't ours changes nothing */
 
     CHECK(!hid_layout_parse(k_mouse, sizeof(k_mouse), &l));
+
+    /* Mice (INPT v6) */
+    hid_mouse_layout_t ml;
+    int dx, dy, wh, pan;
+    uint8_t mb;
+    CHECK(hid_mouse_parse(k_mouse, sizeof(k_mouse), &ml));
+    CHECK(ml.id == 0 && ml.x.bit == 8 && ml.y.bit == 16 && ml.button[2].size && !ml.button[3].size && !ml.wheel.size);
+    const uint8_t mr1[] = { 0x05, 0xFB, 0x07 };        /* left + middle, x -5, y 7 */
+    CHECK(hid_mouse_decode(&ml, mr1, sizeof(mr1), &dx, &dy, &wh, &pan, &mb));
+    CHECK(dx == -5 && dy == 7 && wh == 0 && pan == 0 && mb == 0x05);
+    CHECK(hid_mouse_parse(k_mouse2, sizeof(k_mouse2), &ml));
+    CHECK(ml.id == 2 && ml.button[4].size && ml.x.bit == 8 && ml.y.bit == 20 && ml.wheel.bit == 32 && ml.pan.bit == 40);
+    /* id 2, buttons 2 + 5, x = -2 (0xFFE), y = 300 (0x12C), wheel -1, pan +2 */
+    const uint8_t mr2[] = { 0x02, 0x12, 0xFE, 0xCF, 0x12, 0xFF, 0x02 };
+    CHECK(hid_mouse_decode(&ml, mr2, sizeof(mr2), &dx, &dy, &wh, &pan, &mb));
+    CHECK(dx == -2 && dy == 300 && wh == -1 && pan == 2 && mb == 0x12);
+    const uint8_t kr[] = { 0x01, 0x02, 0x00 };          /* the keyboard's report: not the mouse's */
+    CHECK(!hid_mouse_decode(&ml, kr, sizeof(kr), &dx, &dy, &wh, &pan, &mb));
+    CHECK(!hid_mouse_parse(k_generic, sizeof(k_generic), &ml));     /* a pad is no mouse */
+    CHECK(!hid_mouse_parse(k_multi, sizeof(k_multi), &ml));
 
     CHECK(hid_layout_parse(k_multi, sizeof(k_multi), &l));
     CHECK(l.report_id == 3 && l.buttons == 8 && l.axis[HID_AX_X].bit == 0 && l.button[0].bit == 16);

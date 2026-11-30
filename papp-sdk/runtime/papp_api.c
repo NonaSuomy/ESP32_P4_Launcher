@@ -226,6 +226,13 @@ bool papp_input_spring(int player, int32_t strength)
     return INPT && INPT->hdr.version >= 5 && INPT->spring && INPT->spring(player, strength);
 }
 
+bool papp_input_mouse(papp_mouse_t *out)
+{
+    if (INPT && INPT->hdr.version >= 6 && INPT->mouse) return INPT->mouse(out);
+    *out = (papp_mouse_t){ 0 };
+    return false;
+}
+
 /* ── Threads ────────────────────────────────────────────────────────────── */
 
 const papp_if_thrd_t *papp_if_thrd(void) { return THRD; }

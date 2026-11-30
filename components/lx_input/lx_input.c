@@ -818,6 +818,114 @@ uint16_t lx_input_modifiers(void)
     return s_kbd_mods;
 }
 
+/* ── Mice ───────────────────────────────────────────────────────────────── */
+
+#define MOUSE_INJ (LX_MOUSE_SOURCES - 1)
+#define MOUSE_INJ_ATTACHED_US (10 * 1000000LL)
+
+static struct {
+    uint16_t attached;                      /* bit = source */
+    uint8_t  held[LX_MOUSE_SOURCES];        /* each source's buttons */
+    uint8_t  clicks;
+    int32_t  dx, dy;
+    int16_t  wheel, hwheel;
+    int64_t  inj_until;                     /* the injected mouse counts as attached until then */
+} s_mouse;
+static esp_timer_handle_t s_mouse_release;
+
+static int32_t add_sat32(int32_t a, int b) { int64_t v = (int64_t)a + b; return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v; }
+static int16_t add_sat16(int16_t a, int b) { int v = a + b; return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v; }
+
+static uint8_t mouse_buttons(void)
+{
+    uint8_t b = 0;
+    for (int i = 0; i < LX_MOUSE_SOURCES; i++) b |= s_mouse.held[i];
+    return b;
+}
+
+static bool mouse_attached(void)
+{
+    return s_mouse.attached || esp_timer_get_time() < s_mouse.inj_until;
+}
+
+void lx_input_mouse_attach(int src)
+{
+    if (src < 0 || src >= LX_MOUSE_SOURCES) return;
+    LOCK();
+    s_mouse.attached |= 1u << src;
+    s_mouse.held[src] = 0;
+    UNLOCK();
+    ESP_LOGI(TAG, "mouse connected");
+}
+
+void lx_input_mouse_report(int src, int dx, int dy, int wheel, int hwheel, uint8_t buttons)
+{
+    if (src < 0 || src >= LX_MOUSE_SOURCES) return;
+    LOCK();
+    s_mouse.dx = add_sat32(s_mouse.dx, dx);
+    s_mouse.dy = add_sat32(s_mouse.dy, dy);
+    s_mouse.wheel = add_sat16(s_mouse.wheel, wheel);
+    s_mouse.hwheel = add_sat16(s_mouse.hwheel, hwheel);
+    s_mouse.clicks |= buttons & ~s_mouse.held[src];
+    s_mouse.held[src] = buttons;
+    UNLOCK();
+}
+
+void lx_input_mouse_detach(int src)
+{
+    if (src < 0 || src >= LX_MOUSE_SOURCES) return;
+    LOCK();
+    s_mouse.attached &= ~(1u << src);
+    s_mouse.held[src] = 0;
+    UNLOCK();
+    ESP_LOGI(TAG, "mouse disconnected");
+}
+
+bool lx_input_mouse(papp_mouse_t *out)
+{
+    LOCK();
+    bool c = mouse_attached();
+    *out = (papp_mouse_t){ 0 };
+    if (c) {
+        *out = (papp_mouse_t){ .connected = 1, .buttons = mouse_buttons(), .clicks = s_mouse.clicks,
+                               .wheel = s_mouse.wheel, .hwheel = s_mouse.hwheel, .dx = s_mouse.dx, .dy = s_mouse.dy };
+    }
+    s_mouse.dx = s_mouse.dy = 0;
+    s_mouse.wheel = s_mouse.hwheel = 0;
+    s_mouse.clicks = 0;
+    UNLOCK();
+    return c;
+}
+
+bool lx_input_mouse_attached(void)
+{
+    return mouse_attached();
+}
+
+void lx_input_mouse_reset(void)
+{
+    LOCK();
+    s_mouse.dx = s_mouse.dy = 0;
+    s_mouse.wheel = s_mouse.hwheel = 0;
+    s_mouse.clicks = 0;
+    UNLOCK();
+}
+
+static void mouse_release_cb(void *arg)
+{
+    lx_input_mouse_report(MOUSE_INJ, 0, 0, 0, 0, 0);
+}
+
+void lx_input_inject_mouse(int dx, int dy, int wheel, uint8_t buttons, uint32_t hold_ms)
+{
+    esp_timer_stop(s_mouse_release);
+    LOCK();
+    s_mouse.inj_until = esp_timer_get_time() + MOUSE_INJ_ATTACHED_US;
+    UNLOCK();
+    lx_input_mouse_report(MOUSE_INJ, dx, dy, wheel, 0, buttons);
+    if (buttons) esp_timer_start_once(s_mouse_release, (uint64_t)(hold_ms ? hold_ms : 100) * 1000);
+}
+
 /* ── Injection ──────────────────────────────────────────────────────────── */
 
 static void pad_release_cb(void *arg)
@@ -969,6 +1077,7 @@ void lx_input_describe(char *buf, size_t len)
     }
     if (s_board && n < len) n += snprintf(buf + n, len - n, "%sboard pad (P1)", n ? ", " : "");
     if (s_kbd_attached && n < len) n += snprintf(buf + n, len - n, "%skeyboard", n ? ", " : "");
+    if (s_mouse.attached && n < len) n += snprintf(buf + n, len - n, "%smouse", n ? ", " : "");
     UNLOCK();
 }
 
@@ -985,6 +1094,8 @@ esp_err_t lx_input_init(lx_input_sys_cb_t sys_cb)
     }
     esp_timer_create_args_t k = { .callback = key_release_cb, .name = "inj_key" };
     esp_timer_create(&k, &s_key_release);
+    esp_timer_create_args_t m = { .callback = mouse_release_cb, .name = "inj_mouse" };
+    esp_timer_create(&m, &s_mouse_release);
     esp_timer_create_args_t c = { .callback = chord_tick_cb, .name = "chord" };
     esp_timer_create(&c, &s_chord_tick);
     esp_timer_start_periodic(s_chord_tick, 100 * 1000);

@@ -396,7 +396,8 @@ typedef struct {
 /* ── INPT interface ─────────────────────────────────────────────────────── */
 
 #define PAPP_IF_INPT      PAPP_FOURCC('I', 'N', 'P', 'T')
-#define PAPP_IF_INPT_VER  5      /* v2: analog, v3: keyboard, v4: joystick, motion, rumble, v5: wheel force feedback */
+#define PAPP_IF_INPT_VER  6      /* v2: analog, v3: keyboard, v4: joystick, motion, rumble, v5: wheel force feedback,
+                                    v6: mouse */
 
 #define PAPP_MAX_PLAYERS  4
 
@@ -532,6 +533,25 @@ typedef struct {
     uint32_t time_ms;            /* when the data arrived */
 } papp_motion_t;
 
+/* INPT v6: USB mice, trackballs, and touchpads or keyboards that send mouse reports (all of them merged).
+ * Movement and wheel turns add up between two mouse() calls; the call returns them and starts again from 0. */
+#define PAPP_MOUSE_LEFT    (1u << 0)
+#define PAPP_MOUSE_RIGHT   (1u << 1)
+#define PAPP_MOUSE_MIDDLE  (1u << 2)
+#define PAPP_MOUSE_BACK    (1u << 3)
+#define PAPP_MOUSE_FORWARD (1u << 4)
+
+typedef struct {
+    uint8_t  connected;          /* a mouse is attached */
+    uint8_t  buttons;            /* PAPP_MOUSE_* held now */
+    uint8_t  clicks;             /* PAPP_MOUSE_* pressed since the last call, also when already released again
+                                    (a click shorter than the app's frame) */
+    uint8_t  reserved;
+    int16_t  wheel;              /* wheel steps since the last call, + = away from the user (scroll up) */
+    int16_t  hwheel;             /* tilt wheel / horizontal scroll, + = right */
+    int32_t  dx, dy;             /* movement since the last call in the mouse's own counts, +y = down */
+} papp_mouse_t;
+
 typedef struct {
     papp_iface_hdr_t hdr;
     bool     (*gamepad)(int player, papp_gamepad_t *out);   /* false if not connected */
@@ -554,6 +574,8 @@ typedef struct {
     bool     (*wheel_range)(int player, uint16_t degrees);  /* lock to lock, 40..900; 0 = the user's setting */
     bool     (*force)(int player, int16_t force);            /* steady push: -32768 full left .. 32767 full right, 0 off */
     bool     (*spring)(int player, int32_t strength);        /* centring spring 0..65535 (0 off); -1 = the user's */
+    /* v6: false when no mouse is attached (*out is then all 0) */
+    bool     (*mouse)(papp_mouse_t *out);
 } papp_if_inpt_t;
 
 /* ── THRD interface ─────────────────────────────────────────────────────── */

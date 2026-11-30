@@ -362,6 +362,12 @@ extension, or PPA if/where it accepts CLUT input) — every engine port today do
   always goes to the launcher → overlay menu. Apps receive `PAPP_EV_PAUSE/RESUME/EXIT_REQUEST`, not
   the raw chord. (Fixes "touch apps quit when you touch the top strip".)
 - Both polling (`papp_input_gamepad(0, &st)`) and an event queue.
+- **Mouse** (INPT v6, launcher 0.40): USB mice and trackballs, and the mouse part of touchpads, keyboards and
+  wireless receivers (`hid_mouse_parse`: the first Mouse collection with relative X/Y, wheel, AC Pan, 8 buttons;
+  a boot-protocol mouse whose descriptor doesn't read is switched to boot reports). All merged into one:
+  `papp_input_mouse(&m)` returns the movement, wheel steps and clicks since the last call (`clicks` keeps a
+  press shorter than the app's frame). Dropped at the start of each run. DevLink `input mouse dx,dy[,wheel][,LEFT]`
+  injects one (counts as attached for 10 s). Bluetooth mice are not read yet.
 
 ### 7.6 Storage & paths
 

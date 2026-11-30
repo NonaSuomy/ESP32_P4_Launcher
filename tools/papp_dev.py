@@ -52,7 +52,8 @@ RUN, STOP, STATUS = 0x30, 0x31, 0x32
 REBOOT, CRASH, CRASH_CLEAR, BOOTLOG = 0x40, 0x41, 0x42, 0x43
 NET, DISPLAY, BT, C6 = 0x52, 0x53, 0x54, 0x55
 SHOT, INPUT = 0x50, 0x51
-INPUT_PAD, INPUT_KEY, INPUT_STATE, INPUT_UNMAP, INPUT_RUMBLE, INPUT_WHEEL = 1, 2, 3, 4, 5, 6
+INPUT_PAD, INPUT_KEY, INPUT_STATE, INPUT_UNMAP, INPUT_RUMBLE, INPUT_WHEEL, INPUT_MOUSE = 1, 2, 3, 4, 5, 6, 7
+MOUSE_BUTTONS = {"LEFT": 1, "RIGHT": 2, "MIDDLE": 4, "BACK": 8, "FORWARD": 16}
 PAD_KINDS = ["gamepad", "flight stick", "throttle", "wheel", "Wii Remote", "Wii Remote + Nunchuk", "arcade", "other"]
 AXIS_ROLES = ["X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial", "Wheel", "Throttle", "Rudder", "Steering",
               "Accel", "Brake", "Slider2", "LT", "RT"]
@@ -415,6 +416,16 @@ def send_input(dl, what, value, player=0, hold=100):
     elif what == "key":
         usage, mods = key_usage(value)
         dl.request(INPUT, struct.pack("<BHHI", INPUT_KEY, usage, mods, hold))
+    elif what == "mouse":                       # "dx,dy[,wheel][,LEFT+RIGHT]"
+        parts = value.split(",")
+        nums = [int(x, 0) for x in parts if x.strip().lstrip("-+").isdigit()]
+        names = [x for x in parts if not x.strip().lstrip("-+").isdigit()]
+        dx, dy, wheel = (nums + [0, 0, 0])[:3]
+        b = 0
+        for n in "+".join(names).split("+"):
+            if n.strip():
+                b |= MOUSE_BUTTONS[n.strip().upper()]
+        dl.request(INPUT, struct.pack("<BhhbBI", INPUT_MOUSE, dx, dy, wheel, b, hold))
     elif what == "text":
         for ch in value.replace("\\n", "\r"):
             usage, mods = key_usage(ch)
@@ -556,8 +567,9 @@ def main():
     p = sub.add_parser("shot"); p.add_argument("out", nargs="?", default="screenshot.png")
     p = sub.add_parser("log"); p.add_argument("--seconds", type=float, default=0)
     p = sub.add_parser("input", help="inject input or read the input state")
-    p.add_argument("what", choices=["state", "pad", "key", "text", "unmap", "rumble", "range", "force", "spring"])
-    p.add_argument("value", nargs="?", help="pad: A+START ...; key: ENTER, a, 0x28; text: string")
+    p.add_argument("what", choices=["state", "pad", "key", "text", "mouse", "unmap", "rumble", "range", "force", "spring"])
+    p.add_argument("value", nargs="?", help="pad: A+START ...; key: ENTER, a, 0x28; text: string; "
+                   "mouse: dx,dy[,wheel][,LEFT+RIGHT]")
     p.add_argument("--player", type=int, default=0)
     p.add_argument("--hold", type=int, default=100, help="ms")
     p.add_argument("--watch", type=float, default=0, help="state: print changes for N seconds")
@@ -565,7 +577,8 @@ def main():
     p = sub.add_parser("deploy")
     p.add_argument("file"); p.add_argument("--dest"); p.add_argument("--timeout", type=float, default=30)
     p.add_argument("--inject", action="append", metavar="MS:KIND:VALUE",
-                   help="send input MS ms after start: 500:pad:A+START, 800:key:ENTER, 900:text:hi (repeatable)")
+                   help="send input MS ms after start: 500:pad:A+START, 800:key:ENTER, 900:text:hi, "
+                        "950:mouse:20,-5,0,LEFT (repeatable)")
     p.add_argument("args", nargs="*")
     args = ap.parse_args()
 
@@ -660,6 +673,8 @@ def main():
                                      f"L({pl['lx']},{pl['ly']}) R({pl['rx']},{pl['ry']}) T({pl['lt']},{pl['rt']})")
                             if args.all:
                                 line += joystick_line(pl)
+                    if st.get("mouse"):
+                        line += " | mouse"
                     if st.get("paddle", -1) >= 0:
                         line += f" | paddle {st['paddle'] >> 10}"    # 0..63: hides ADC noise
                     if line != last:
