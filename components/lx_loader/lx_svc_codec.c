@@ -12,6 +12,7 @@
  * The engines are made on the first call and deleted when the app ends; one picture at a time (s_lock).
  */
 #include "lx_services.h"
+#include "lx_demux.h"
 
 #include <string.h>
 #include "driver/jpeg_decode.h"
@@ -571,6 +572,70 @@ static void codc_close(papp_dec_t *d)
     xSemaphoreGive(s_dec_lock);
 }
 
+/* ── Demuxer (v2) ──────────────────────────────────────────────────────────
+ * lx_demux.c does the work; a slot per open file, closed at teardown. Each call runs inside the service (a
+ * forced stop waits for the read in progress). */
+
+#define MAX_DMX 4
+
+struct papp_demux { lx_demux_t *d; };
+static struct papp_demux s_dmx[MAX_DMX];
+
+static bool dmx_valid(const papp_demux_t *x) { return x >= s_dmx && x < s_dmx + MAX_DMX && x->d; }
+
+static int codc_demux_open(const char *path, papp_demux_t **out, papp_demux_info_t *info)
+{
+    if (!path || !out) return PAPP_E_ARG;
+    *out = NULL;
+    SVC_ENTER();
+    int r = PAPP_E_LIMIT;
+    for (int i = 0; i < MAX_DMX; i++) {
+        if (s_dmx[i].d) continue;
+        lx_demux_t *d;
+        r = lx_demux_open(path, &d, info);
+        if (r == 0) { s_dmx[i].d = d; *out = &s_dmx[i]; }
+        break;
+    }
+    SVC_LEAVE();
+    return r;
+}
+
+static int codc_demux_read(papp_demux_t *x, uint32_t tracks, papp_demux_packet_t *pkt)
+{
+    if (!dmx_valid(x) || !pkt) return PAPP_E_ARG;
+    SVC_ENTER();
+    int r = lx_demux_read(x->d, tracks, pkt);
+    SVC_LEAVE();
+    return r;
+}
+
+static int codc_demux_seek(papp_demux_t *x, int64_t us, int64_t *landed)
+{
+    if (!dmx_valid(x)) return PAPP_E_ARG;
+    SVC_ENTER();
+    int r = lx_demux_seek(x->d, us, landed);
+    SVC_LEAVE();
+    return r;
+}
+
+static int codc_demux_cover(papp_demux_t *x, void *buf, size_t len)
+{
+    if (!dmx_valid(x) || (!buf && len)) return PAPP_E_ARG;
+    SVC_ENTER();
+    int r = lx_demux_cover(x->d, buf, len);
+    SVC_LEAVE();
+    return r;
+}
+
+static void codc_demux_close(papp_demux_t *x)
+{
+    if (!dmx_valid(x)) return;
+    SVC_ENTER();
+    lx_demux_close(x->d);
+    x->d = NULL;
+    SVC_LEAVE();
+}
+
 const papp_if_codc_t lx_if_codc = {
     .hdr = { PAPP_IF_CODC, PAPP_IF_CODC_VER, sizeof(papp_if_codc_t) },
     .jpeg_info = codc_jpeg_info,
@@ -583,6 +648,11 @@ const papp_if_codc_t lx_if_codc = {
     .receive_audio = codc_receive_audio,
     .flush = codc_flush,
     .close = codc_close,
+    .demux_open = codc_demux_open,
+    .demux_read = codc_demux_read,
+    .demux_seek = codc_demux_seek,
+    .demux_cover = codc_demux_cover,
+    .demux_close = codc_demux_close,
 };
 
 /* No app thread is left in a call: the engines, buffers, decoders and modules go with the app. A module's
@@ -599,6 +669,10 @@ void lx_svc_codec_end_run(void)
     for (int i = 0; i < MAX_DEC; i++) {
         if (s_decs[i].ops && s_decs[i].builtin && s_decs[i].ctx) s_decs[i].ops->close(s_decs[i].ctx);
         memset(&s_decs[i], 0, sizeof(s_decs[i]));
+    }
+    for (int i = 0; i < MAX_DMX; i++) {
+        lx_demux_close(s_dmx[i].d);         /* its file and memory are the launcher's */
+        s_dmx[i].d = NULL;
     }
     for (int i = 0; i < MAX_MODS; i++) {
         if (s_mods[i].m) lx_module_unload(s_mods[i].m);

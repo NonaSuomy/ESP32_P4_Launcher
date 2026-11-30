@@ -1261,7 +1261,7 @@ typedef struct {
  * DMA buffers of its own). One picture at a time across the app's threads (a second caller waits). */
 
 #define PAPP_IF_CODC      PAPP_FOURCC('C', 'O', 'D', 'C')
-#define PAPP_IF_CODC_VER  1
+#define PAPP_IF_CODC_VER  2      /* v2 (0.40): demuxer (demux_open / read / seek / cover / close) */
 
 #define PAPP_E_EOF        (-15)          /* receive: the stream has ended (after send(NULL)), all output given */
 #define PAPP_PTS_NONE     INT64_MIN      /* an output with no pts of its own (see receive_audio)               */
@@ -1318,6 +1318,61 @@ typedef struct {
 
 typedef struct papp_dec papp_dec_t;
 
+/* CODC v2: the demuxer. Opens a media file and hands out its packets in file order with times in
+ * microseconds, ready for the decoders above (each track says which codec and its set-up data).
+ * MP4 / MOV / M4A / M4V (ISO BMFF, moov anywhere in the file; not fragmented MP4), MP3 (ID3v1/v2, Xing / VBRI
+ * for duration and seeking), AAC in ADTS. Files up to 2 GB. Up to 4 open per app, all closed when it ends. */
+enum { PAPP_DEMUX_MP4 = 1, PAPP_DEMUX_MP3 = 2, PAPP_DEMUX_ADTS = 3 };     /* papp_demux_info_t.format */
+enum { PAPP_TRACK_VIDEO = 1, PAPP_TRACK_AUDIO = 2 };                       /* papp_demux_track_t.type  */
+#define PAPP_DEMUX_TRACKS 4
+
+typedef struct {
+    uint8_t     type;                    /* PAPP_TRACK_*; 0 = another kind (subtitles, timecode): never read */
+    uint8_t     codec;                   /* PAPP_CODEC_*; 0 = none the launcher decodes (fourcc says what)  */
+    uint8_t     channels;                /* audio                                                         */
+    uint8_t     reserved8;
+    char        fourcc[4];               /* the sample entry: "avc1" "hvc1" "mp4a" ".mp3" ...; MP3 / ADTS
+                                            files: "mp3 " / "adts"                                        */
+    uint16_t    width, height;           /* video, as coded                                               */
+    uint16_t    rotation;                /* video: degrees clockwise to show it upright (phones): 0..270  */
+    uint16_t    reserved16;
+    uint32_t    rate;                    /* audio Hz                                                      */
+    uint32_t    fps_x1000;               /* video: average frames per 1000 s                              */
+    uint32_t    packets;                 /* in the track; 0 = not known (an MP3 without a Xing header)    */
+    uint32_t    bitrate;                 /* average bits/s, 0 = not known                                 */
+    int64_t     duration_us;
+    const void *extra;                   /* papp_dec_cfg_t.extra for its decoder (avcC, AudioSpecificConfig);
+                                            NULL = none. Valid until demux_close                          */
+    uint32_t    extra_len;
+    uint32_t    reserved[3];
+} papp_demux_track_t;
+
+typedef struct {
+    uint8_t     format;                  /* PAPP_DEMUX_*                                                  */
+    uint8_t     ntracks;
+    int8_t      video, audio;            /* the first video / audio track with a decoder here, -1 = none  */
+    int64_t     duration_us;             /* the longest track                                             */
+    char        title[64], artist[64], album[64];   /* UTF-8, "" = not tagged                            */
+    uint32_t    cover_len;               /* an embedded picture (JPEG, or PNG when cover_png): demux_cover */
+    uint8_t     cover_png;
+    uint8_t     reserved8[3];
+    uint32_t    reserved[4];
+    papp_demux_track_t track[PAPP_DEMUX_TRACKS];
+} papp_demux_info_t;
+
+typedef struct {
+    const uint8_t *data;                 /* the launcher's memory, valid until the next read, seek or close */
+    uint32_t    len;
+    uint8_t     track;                   /* index into info.track                                         */
+    uint8_t     keyframe;
+    uint8_t     reserved8[2];
+    int64_t     pts;                     /* presentation time, us (send it to the decoder with the packet) */
+    int64_t     dts;                     /* decoding time, us (packets of a track come in this order)     */
+    uint32_t    reserved[2];
+} papp_demux_packet_t;
+
+typedef struct papp_demux papp_demux_t;
+
 typedef struct {
     papp_iface_hdr_t hdr;
     /* A JPEG's size from its header: PAPP_E_OK, or PAPP_E_ARG (not a JPEG the engine takes:
@@ -1356,6 +1411,19 @@ typedef struct {
      * time (its own threads, cores = 2, are the decoder's business). */
     void (*flush)(papp_dec_t *d);
     void (*close)(papp_dec_t *d);
+    /* v2: the demuxer. open: PAPP_E_OK, PAPP_E_ARG (no such file), PAPP_E_UNSUPPORTED (not a format it reads),
+     * PAPP_E_IO (damaged), PAPP_E_NOMEM, PAPP_E_LIMIT (4 open already). */
+    int  (*demux_open)(const char *path, papp_demux_t **out, papp_demux_info_t *info);
+    /* The next packet, in file order, of the tracks in the mask (bit n = track n; 0 = the video and audio
+     * tracks the launcher decodes): 1 = *pkt filled, PAPP_E_EOF, PAPP_E_IO (read error). */
+    int  (*demux_read)(papp_demux_t *d, uint32_t tracks, papp_demux_packet_t *pkt);
+    /* To us: the video's keyframe at or before it (then each other track from that keyframe's time on);
+     * *landed (may be NULL) = where reading starts. Flush the decoders after it. PAPP_E_OK, PAPP_E_IO. */
+    int  (*demux_seek)(papp_demux_t *d, int64_t us, int64_t *landed);
+    /* The embedded cover picture (info.cover_len bytes) into buf: its length, 0 = none, PAPP_E_LIMIT (too
+     * small), PAPP_E_IO. */
+    int  (*demux_cover)(papp_demux_t *d, void *buf, size_t len);
+    void (*demux_close)(papp_demux_t *d);
 } papp_if_codc_t;
 
 /* ── CAM: the board's camera ────────────────────────────────────────────────
