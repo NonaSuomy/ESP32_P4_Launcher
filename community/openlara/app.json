@@ -1,0 +1,8 @@
+{
+  "author": "XProger / alexkid77 / PAX port",
+  "description": "Tomb Raider 1 engine. Needs the original game's DATA folder in /sd/roms/openlara/ (not included)",
+  "category": "games",
+  "license": "BSD-2-Clause",
+  "source": "https://github.com/alexkid77/openlara_esp32p4/tree/da3d43138f3a9eae6778c96adbdd7a6579e42979",
+  "version": "0.3.1"
+}
