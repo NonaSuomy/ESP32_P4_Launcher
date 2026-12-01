@@ -2956,15 +2956,14 @@ static void poll_keys(void)
     }
 }
 
-/* Let the left stick move the home-screen focus like the D-pad. */
-static void poll_home_stick(void)
+/* Let the left stick move the focused launcher UI item like the D-pad. */
+static void poll_stick_navigation(void)
 {
     enum { DEADZONE = 12000 };
     static int last_dir;
     static int64_t repeat_at;
     papp_gamepad_t gamepad = { 0 };
-    if (lv_screen_active() != s_home || s_menu || s_crash_box ||
-        lv_obj_get_child_count(lv_layer_top()) != 0 || !lx_input_gamepad(0, &gamepad)) {
+    if (!lx_input_gamepad(0, &gamepad)) {
         last_dir = 0;
         return;
     }
@@ -3317,7 +3316,7 @@ static void home_task(void *arg)
         else if (s_map_step >= 0) map_tick();
         else {
             poll_keys();
-            poll_home_stick();
+            poll_stick_navigation();
         }
         wifi_tick();
         bt_tick();
