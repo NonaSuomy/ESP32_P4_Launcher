@@ -135,6 +135,14 @@ void      bsp_audio_in_gain(int db);              /* analog gain, 0..42 dB      
 #define BSP_ANALOG_ACCEL_Y 17
 #define BSP_ANALOG_ACCEL_Z 18
 
+/* Optional board Ethernet interface. IP/address fields use lwIP network byte order. */
+typedef struct {
+    char ip[16];
+    uint32_t address, netmask, gateway, dns;
+} bsp_ethernet_info_t;
+esp_err_t bsp_ethernet_init(void);                     /* ESP_ERR_NOT_SUPPORTED when absent */
+bool      bsp_ethernet_info(bsp_ethernet_info_t *out); /* true when link has a DHCP address */
+
 esp_err_t bsp_buttons_init(void);
 uint32_t  bsp_buttons_read(void);                 /* BSP_BTN_* currently down     */
 int       bsp_analog_read(int ch);                /* 0..65535 (calibrated), -1 if absent */
