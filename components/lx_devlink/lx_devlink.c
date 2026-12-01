@@ -73,9 +73,13 @@ static char             *s_tx;        /* response scratch */
 #if CONFIG_LX_DEVLINK_TCP
 #define DEVLINK_TCP_PORT CONFIG_LX_DEVLINK_TCP_PORT
 #define TCP_AUTH_MAX_FAILURES 5
-#define TCP_AUTH_LOCKOUT_US (60 * 1000 * 1000LL)
+#define TCP_AUTH_LOCKOUT_US (60 * 1000 * 1000LL)          /* the first lockout; each next one doubles */
+#define TCP_AUTH_LOCKOUT_MAX_US (60 * 60 * 1000 * 1000LL)  /* up to an hour, until a right PIN */
+#define TCP_AUTH_DEADLINE_US (10 * 1000 * 1000LL)          /* a new connection has this long to send it */
 static unsigned s_tcp_auth_failures;
+static unsigned s_tcp_lockouts;                            /* in a row, since the last right PIN */
 static int64_t s_tcp_auth_block_until;
+static int64_t s_tcp_connected_us;
 #endif
 
 /* PUT state */
@@ -848,12 +852,21 @@ static void dispatch(uint8_t type, uint16_t seq, uint8_t *p, uint32_t len)
     }
 }
 
+static bool tcp_authenticated(void)
+{
+#if CONFIG_LX_DEVLINK_TCP
+    return s_tcp_authenticated;
+#else
+    return true;
+#endif
+}
+
 static void handle_frame(dl_transport_t transport, uint8_t type, uint16_t seq,
                          uint8_t *payload, uint32_t len, bool crc_ok)
 {
     xSemaphoreTake(s_dispatch_lock, portMAX_DELAY);
     s_reply_transport = transport;
-    if (!crc_ok) {
+    if (!crc_ok && !(transport == DL_TRANSPORT_TCP && !tcp_authenticated())) {
         reply_err(type, seq, "frame CRC mismatch");
     } else if (transport == DL_TRANSPORT_TCP) {
 #if CONFIG_LX_DEVLINK_TCP
@@ -862,10 +875,11 @@ static void handle_frame(dl_transport_t transport, uint8_t type, uint16_t seq,
             snprintf(expected, sizeof(expected), "%06lu", (unsigned long)s_tcp_pin);
             unsigned diff = (unsigned)(len ^ 6U);
             for (size_t i = 0; i < 6 && i < len; ++i) diff |= payload[i] ^ (uint8_t)expected[i];
-            if (type == DL_AUTH && diff == 0) {
+            if (crc_ok && type == DL_AUTH && diff == 0) {
                 s_tcp_authenticated = true;
                 s_last_tcp_host_us = esp_timer_get_time();
                 s_tcp_auth_failures = 0;
+                s_tcp_lockouts = 0;
                 s_tcp_auth_block_until = 0;
                 struct timeval timeout = { .tv_sec = 30, .tv_usec = 0 };
                 setsockopt(s_tcp_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -875,8 +889,13 @@ static void handle_frame(dl_transport_t transport, uint8_t type, uint16_t seq,
                 s_tcp_auth_failures++;
                 reply_err(type, seq, type == DL_AUTH ? "invalid DevLink PIN" : "authenticate first");
                 if (s_tcp_auth_failures >= TCP_AUTH_MAX_FAILURES) {
-                    s_tcp_auth_block_until = esp_timer_get_time() + TCP_AUTH_LOCKOUT_US;
+                    int64_t lock = TCP_AUTH_LOCKOUT_US << (s_tcp_lockouts < 6 ? s_tcp_lockouts : 6);
+                    if (lock > TCP_AUTH_LOCKOUT_MAX_US) lock = TCP_AUTH_LOCKOUT_MAX_US;
+                    s_tcp_lockouts++;
+                    s_tcp_auth_block_until = esp_timer_get_time() + lock;
                     s_tcp_auth_failures = 0;
+                    ESP_LOGW(TAG, "Wi-Fi DevLink: %d wrong PINs, no connections for %lld s",
+                             TCP_AUTH_MAX_FAILURES, (long long)(lock / 1000000));
                 }
             }
         } else if (type == DL_AUTH) {
@@ -974,6 +993,7 @@ static void tcp_client_task(int fd, uint8_t *payload)
     while (s_tcp_fd == fd) {
         uint8_t c;
         if (!tcp_read_exact(fd, &c, 1)) break;
+        if (!s_tcp_authenticated && esp_timer_get_time() - s_tcp_connected_us > TCP_AUTH_DEADLINE_US) break;
         if (c != DL_SOF0 || !tcp_read_exact(fd, &c, 1) || c != DL_SOF1) continue;
         hdr[0] = DL_SOF0;
         hdr[1] = DL_SOF1;
@@ -988,6 +1008,7 @@ static void tcp_client_task(int fd, uint8_t *payload)
         uint32_t calc = lx_crc32(lx_crc32(0, hdr + 2, DL_HDR_SIZE - 2), payload, len);
         handle_frame(DL_TRANSPORT_TCP, type, seq, payload, len, calc == crc);
         if (s_tcp_auth_block_until > esp_timer_get_time()) break;
+        if (!s_tcp_authenticated && esp_timer_get_time() - s_tcp_connected_us > TCP_AUTH_DEADLINE_US) break;
     }
     tcp_disconnect(fd);
 }
@@ -1058,6 +1079,7 @@ static void devlink_tcp_task(void *arg)
         xSemaphoreTake(s_tcp_tx_lock, portMAX_DELAY);
         s_tcp_fd = fd;
         s_tcp_authenticated = false;
+        s_tcp_connected_us = esp_timer_get_time();
         xSemaphoreGive(s_tcp_tx_lock);
         char ip[INET_ADDRSTRLEN] = {0};
         inet_ntoa_r(peer.sin_addr, ip, sizeof(ip));
