@@ -156,6 +156,7 @@ class DevLink:
         if host:
             try:
                 self.sock = socket.create_connection((host, tcp_port), timeout=5.0)
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.sock.settimeout(0.1)
             except OSError as e:
                 raise DevLinkError(f"could not connect to DevLink at {host}:{tcp_port}: {e}") from e

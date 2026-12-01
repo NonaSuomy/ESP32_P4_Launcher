@@ -92,7 +92,10 @@ components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1
                           ff_sdmmc_bus_width() / ff_sdmmc_bus_fell_back() = home SD panel "SD Card (4-bit)" (orange
                           "(1-bit)" after a fallback), Settings "(1-bit, 4-bit failed)", DevLink info sd_bits / sd_1bit;
                           README_LAUNCHER.md = the changes, to redo when moving to another IDF version
-components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h)
+components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h); CONFIG_LX_DEVLINK_TCP (off by default, on for
+                          the Elecrow) = the same over the network on port 3234: 6-digit PIN in NVS (`papp_dev.py pin` reads it over USB),
+                          `papp_dev.py --host IP [--token PIN | PAPP_DEVLINK_TOKEN]`; 10 s to send the PIN, lockouts after 5 wrong ones
+                          double from 1 min to 1 h; keeps Wi-Fi up while apps run
 components/lx_common/     crc32, launcher version; lx_zip = zipped ROMs (central directory + the chip ROM's miniz tinfl):
                           an app opening "dir/X.nes" that isn't there gets the .nes member of "dir/X.zip" (lx_services.c
                           fs_open/fs_size): unpacked into PSRAM behind fopencookie, or for .gba/too big into
@@ -131,6 +134,9 @@ components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_ho
                           lx_c6 = the C6's firmware: version (DevLink info c6_fw) and update from /sd/update/c6.bin or the release;
                           saved network = /sd/config/wifi.txt (ssid=/password= lines; NVS "net" = pre-0.24, moved to the card at boot)
                           join = all-channel scan, strongest AP of the SSID (mesh/repeaters share one); no address 20 s after joining = rejoin
+components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
+                          and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
+                          DHCP, route preferred over Wi-Fi; esp_eth_start on its own task (no cable = 4 s auto-negotiation)
 components/lx_web/        Wi-Fi file manager: web page for the SD card, on request, with a PIN per start
 papp-sdk/                 App SDK: include/papp/papp.h, runtime/ (crt0, libc glue), ld/papp.ld,
                           tools/papp_build.py, tools/papp_pack.py. App version: apps/<app>/version.txt

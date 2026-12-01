@@ -1076,6 +1076,8 @@ static void devlink_tcp_task(void *arg)
         struct timeval timeout = { .tv_sec = 5, .tv_usec = 0 };
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        int nodelay = 1;    /* small request/reply frames: no Nagle wait against the host's delayed ACK */
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
         xSemaphoreTake(s_tcp_tx_lock, portMAX_DELAY);
         s_tcp_fd = fd;
         s_tcp_authenticated = false;
