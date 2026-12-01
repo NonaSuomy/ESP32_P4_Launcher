@@ -136,7 +136,7 @@ components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_ho
                           join = all-channel scan, strongest AP of the SSID (mesh/repeaters share one); no address 20 s after joining = rejoin
 components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
                           and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
-                          DHCP, route preferred over Wi-Fi; esp_eth_start on its own task (no cable = 4 s auto-negotiation)
+                          DHCP, route preferred over Wi-Fi; DNS servers per interface (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF: unplugged = the Wi-Fi's again, `net` shows "dns in use"); esp_eth_start on its own task (no cable = 4 s auto-negotiation)
 components/lx_web/        Wi-Fi file manager: web page for the SD card, on request, with a PIN per start
 papp-sdk/                 App SDK: include/papp/papp.h, runtime/ (crt0, libc glue), ld/papp.ld,
                           tools/papp_build.py, tools/papp_pack.py. App version: apps/<app>/version.txt

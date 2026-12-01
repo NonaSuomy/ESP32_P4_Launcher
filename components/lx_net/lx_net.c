@@ -22,6 +22,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/dns.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
 #include "nvs.h"
@@ -203,12 +204,24 @@ static void start_sntp(void)
     esp_netif_sntp_init(&cfg);
 }
 
+/* Each interface keeps its own DNS servers (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF): when the cable comes
+ * out, the Wi-Fi's servers are used again instead of the router behind the cable. 1.1.1.1 = backup on each. */
+static void dns_add_backup(esp_netif_t *netif)
+{
+    esp_netif_dns_info_t dns = { 0 };
+    esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
+    ESP_LOGI(TAG, "DNS " IPSTR " (%s)", IP2STR(&dns.ip.u_addr.ip4), esp_netif_get_desc(netif));
+    esp_netif_dns_info_t backup = { .ip.type = ESP_IPADDR_TYPE_V4 };
+    backup.ip.u_addr.ip4.addr = ESP_IP4TOADDR(1, 1, 1, 1);
+    esp_netif_set_dns_info(netif, dns.ip.u_addr.ip4.addr ? ESP_NETIF_DNS_BACKUP : ESP_NETIF_DNS_MAIN, &backup);
+}
+
 static void on_ethernet_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     (void)base;
     (void)id;
-    (void)data;
+    dns_add_backup(((const ip_event_got_ip_t *)data)->esp_netif);
     start_sntp();
 }
 
@@ -259,12 +272,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             snprintf(s_ssid, sizeof(s_ssid), "%s", (char *)ap.ssid);
         ESP_LOGI(TAG, "connected to %s, %s", s_ssid, s_ip);
         app_event(LX_NET_EV_CONNECTED, 0);
-        esp_netif_dns_info_t dns = { 0 };
-        esp_netif_get_dns_info(ev->esp_netif, ESP_NETIF_DNS_MAIN, &dns);
-        ESP_LOGI(TAG, "DNS " IPSTR, IP2STR(&dns.ip.u_addr.ip4));
-        esp_netif_dns_info_t backup = { .ip.type = ESP_IPADDR_TYPE_V4 };
-        backup.ip.u_addr.ip4.addr = ESP_IP4TOADDR(1, 1, 1, 1);
-        esp_netif_set_dns_info(ev->esp_netif, dns.ip.u_addr.ip4.addr ? ESP_NETIF_DNS_BACKUP : ESP_NETIF_DNS_MAIN, &backup);
+        dns_add_backup(ev->esp_netif);
         if (s_save) {
             s_save = false;
             creds_save(true);
@@ -910,6 +918,13 @@ static void diag_task(void *arg)
         esp_netif_get_dns_info(sta, ESP_NETIF_DNS_BACKUP, &d2);
         diag("mask " IPSTR ", gateway " IPSTR ", dns " IPSTR " + " IPSTR "\n", IP2STR(&ip.netmask), IP2STR(&ip.gw),
              IP2STR(&d1.ip.u_addr.ip4), IP2STR(&d2.ip.u_addr.ip4));
+    }
+    {
+        char in_use[2][IPADDR_STRLEN_MAX];  /* the servers lookups go to: those of the default interface */
+        ipaddr_ntoa_r(dns_getserver(0), in_use[0], sizeof(in_use[0]));
+        ipaddr_ntoa_r(dns_getserver(1), in_use[1], sizeof(in_use[1]));
+        esp_netif_t *def = esp_netif_get_default_netif();
+        diag("dns in use %s + %s (%s)\n", in_use[0], in_use[1], def ? esp_netif_get_desc(def) : "no interface");
     }
     int8_t power = 0;
     wifi_bandwidth_t bw = 0;

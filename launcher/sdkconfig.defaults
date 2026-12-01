@@ -94,3 +94,6 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # ~300 KB/s DevLink over TCP, 7 KB more internal RAM for apps)
 CONFIG_ETH_DMA_RX_BUFFER_NUM=10
 CONFIG_ETH_DMA_TX_BUFFER_NUM=6
+# DNS servers per interface: a board that loses its Ethernet cable goes back to the Wi-Fi's DNS servers
+# (otherwise the router behind the cable stays the first one)
+CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF=y
