@@ -2956,6 +2956,46 @@ static void poll_keys(void)
     }
 }
 
+/* The left stick moves the focus like the D-pad, on every connected pad. A pad without a hat already
+ * gets its stick as D-pad buttons from lx_input (past 16000), which poll_keys handles: the same
+ * threshold here, and a pad whose D-pad bits are set is left to poll_keys, so a push moves once. */
+static void poll_stick_navigation(void)
+{
+    enum { DEADZONE = 16000 };
+    const uint32_t DPAD = PAPP_BTN_UP | PAPP_BTN_DOWN | PAPP_BTN_LEFT | PAPP_BTN_RIGHT;
+    static int last_dir;
+    static int64_t repeat_at;
+    int dir = 0;
+    for (int i = 0; i < PAPP_MAX_PLAYERS && !dir; i++) {
+        papp_gamepad_t g = { 0 };
+        if (!lx_input_gamepad(i, &g) || (g.buttons & DPAD)) continue;
+        int ax = abs((int)g.lx), ay = abs((int)g.ly);
+        if (ax < DEADZONE && ay < DEADZONE) continue;
+        if (ax > ay) dir = g.lx < 0 ? 1 : 2;    /* left, right */
+        else         dir = g.ly < 0 ? 3 : 4;    /* up, down */
+    }
+    int64_t now = esp_timer_get_time();
+    if (!dir) {
+        last_dir = 0;
+        return;
+    }
+    if (dir != last_dir) {
+        last_dir = dir;
+        repeat_at = now + 350000;
+    } else if (now < repeat_at) {
+        return;
+    } else {
+        repeat_at = now + 150000;
+    }
+    s_last_input = now;
+    switch (dir) {
+    case 1: focus_move(-1, 0); break;
+    case 2: focus_move(1, 0); break;
+    case 3: focus_move(0, -1); break;
+    case 4: focus_move(0, 1); break;
+    }
+}
+
 /* Select + Y anywhere: the visible picture, landscape, as a BMP on the card */
 static void screenshot(void)
 {
@@ -3271,7 +3311,10 @@ static void home_task(void *arg)
         if (s_auto_state == 1) autostart_tick();
         else if (s_touch_wait_lift && esp_timer_get_time() < s_touch_quiet_until) lx_input_flush();
         else if (s_map_step >= 0) map_tick();
-        else poll_keys();
+        else {
+            poll_keys();
+            poll_stick_navigation();
+        }
         wifi_tick();
         bt_tick();
         store_tick();
