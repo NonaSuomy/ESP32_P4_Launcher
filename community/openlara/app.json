@@ -1,7 +1,8 @@
 {
   "author": "XProger / alexkid77 / PAX port",
-  "description": "OpenLara Tomb Raider 1 engine. Requires the user's original Tomb Raider 1 PC DATA files on SD.",
+  "description": "OpenLara Tomb Raider 1 engine. Original game data is not included. Place the DATA directory and LEVEL1.PHD under /sd/roms/openlara/; the app shows setup instructions when data is missing.",
   "category": "games",
   "license": "BSD-2-Clause",
-  "source": "https://github.com/alexkid77/openlara_esp32p4/tree/da3d43138f3a9eae6778c96adbdd7a6579e42979"
+  "source": "https://github.com/alexkid77/openlara_esp32p4/tree/da3d43138f3a9eae6778c96adbdd7a6579e42979",
+  "version": "0.3.1"
 }
