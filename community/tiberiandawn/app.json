@@ -1,7 +1,8 @@
 {
   "author": "Westwood / EA; Vanilla Conquer",
-  "description": "Command & Conquer: Tiberian Dawn RTS. Requires original game data on SD; movies and game assets are not included.",
+  "description": "Command & Conquer: Tiberian Dawn RTS. Original game data is not included; copy the required CONQUER.MIX, CCLOCAL.MIX, and GDI/NOD GENERAL.MIX files to /sd/roms/tiberiandawn/. The app shows setup instructions when data is missing.",
   "category": "games",
   "license": "GPL-3.0-or-later",
-  "source": "https://github.com/NonaSuomy/Vanilla-Conquer"
+  "source": "https://github.com/NonaSuomy/Vanilla-Conquer",
+  "version": "0.2.11"
 }
