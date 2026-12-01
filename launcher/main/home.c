@@ -2956,6 +2956,50 @@ static void poll_keys(void)
     }
 }
 
+/* Let the left stick move the home-screen focus like the D-pad. */
+static void poll_home_stick(void)
+{
+    enum { DEADZONE = 12000 };
+    static int last_dir;
+    static int64_t repeat_at;
+    papp_gamepad_t gamepad = { 0 };
+    if (lv_screen_active() != s_home || s_menu || s_crash_box ||
+        lv_obj_get_child_count(lv_layer_top()) != 0 || !lx_input_gamepad(0, &gamepad)) {
+        last_dir = 0;
+        return;
+    }
+
+    int ax = abs((int)gamepad.lx);
+    int ay = abs((int)gamepad.ly);
+    int dir = 0;
+    if (ax >= DEADZONE || ay >= DEADZONE) {
+        if (ax > ay) dir = gamepad.lx < 0 ? 1 : 2; /* left, right */
+        else         dir = gamepad.ly < 0 ? 3 : 4; /* up, down */
+    }
+
+    int64_t now = esp_timer_get_time();
+    if (!dir) {
+        last_dir = 0;
+        return;
+    }
+    if (dir != last_dir) {
+        last_dir = dir;
+        repeat_at = now + 350000;
+    } else if (now < repeat_at) {
+        return;
+    } else {
+        repeat_at = now + 150000;
+    }
+
+    s_last_input = now;
+    switch (dir) {
+    case 1: focus_move(-1, 0); break;
+    case 2: focus_move(1, 0); break;
+    case 3: focus_move(0, -1); break;
+    case 4: focus_move(0, 1); break;
+    }
+}
+
 /* Select + Y anywhere: the visible picture, landscape, as a BMP on the card */
 static void screenshot(void)
 {
@@ -3271,7 +3315,10 @@ static void home_task(void *arg)
         if (s_auto_state == 1) autostart_tick();
         else if (s_touch_wait_lift && esp_timer_get_time() < s_touch_quiet_until) lx_input_flush();
         else if (s_map_step >= 0) map_tick();
-        else poll_keys();
+        else {
+            poll_keys();
+            poll_home_stick();
+        }
         wifi_tick();
         bt_tick();
         store_tick();
