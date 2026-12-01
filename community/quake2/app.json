@@ -1,8 +1,8 @@
 {
   "author": "id Software / PAX port",
-  "description": "Quake II software-rendered engine with D-pad or left-stick movement, right-stick mouselook, trigger fire, keyboard, audio, and music. Shows the current asset and read progress during map loads. Bring your own baseq2 data.",
+  "description": "Quake II software-rendered engine with D-pad or left-stick movement, B jump/use, A or trigger fire, right-stick mouselook, keyboard, audio, and music. Shows the current asset and read progress during map loads. Bring your own baseq2 data.",
   "license": "GPL-2.0",
   "source": "https://github.com/alexkid77/ESP32_QUAKE2/tree/0c37920e0af6c01bb88d1e8c4a0fcf148be5e57e",
   "category": "games",
-  "version": "0.2.2"
+  "version": "0.2.4"
 }
