@@ -92,8 +92,8 @@ components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1
                           ff_sdmmc_bus_width() / ff_sdmmc_bus_fell_back() = home SD panel "SD Card (4-bit)" (orange
                           "(1-bit)" after a fallback), Settings "(1-bit, 4-bit failed)", DevLink info sd_bits / sd_1bit;
                           README_LAUNCHER.md = the changes, to redo when moving to another IDF version
-components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h); CONFIG_LX_DEVLINK_TCP (off by default, on for
-                          the Elecrow) = the same over the network on port 3234: 6-digit PIN in NVS (`papp_dev.py pin` reads it over USB),
+components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h); CONFIG_LX_DEVLINK_TCP (built in) = the same over
+                          the network on port 3234, only while Settings -> Wi-Fi -> DevLink is on (off by default, /sd/config/devlink.txt): 6-digit PIN in NVS (`papp_dev.py pin` reads it over USB),
                           `papp_dev.py --host IP [--token PIN | PAPP_DEVLINK_TOKEN]`; 10 s to send the PIN, lockouts after 5 wrong ones
                           double from 1 min to 1 h; keeps Wi-Fi up while apps run
 components/lx_common/     crc32, launcher version; lx_zip = zipped ROMs (central directory + the chip ROM's miniz tinfl):

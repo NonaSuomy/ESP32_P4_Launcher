@@ -1109,7 +1109,7 @@ static void on_dev_switch(lv_event_t *ev)
 static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_tz, *s_wifi_chip;
 static lv_obj_t *s_wifi_scan, *s_wifi_forget, *s_wifi_back, *s_pw_scr, *s_pw_title, *s_pw_text;
 static lv_obj_t *s_pw_kb, *s_find_kb;   /* the on-screen keyboards (onscreen_keyboards) */
-static lv_obj_t *s_web_btn, *s_web_info;
+static lv_obj_t *s_web_btn, *s_web_info, *s_dl_btn, *s_dl_info;
 static bool s_wifi_scanning;
 enum { PW_WIFI, PW_NEW_FOLDER, PW_RENAME };     /* s_pw_scr also asks for folder names */
 static int s_pw_mode;
@@ -1122,12 +1122,13 @@ static void wifi_focus(void)
     /* Keep the focus on a button across a scan; list rows are rebuilt by it */
     lv_obj_t *keep = s_focused;
     bool fixed = keep == s_wifi_back || keep == s_wifi_scan || keep == s_wifi_forget || keep == s_web_btn ||
-                 keep == s_wifi_tz;
+                 keep == s_wifi_tz || (keep && keep == s_dl_btn);
     if (fixed) lv_obj_remove_state(keep, LV_STATE_FOCUSED);
     focus_clear_list();
     focus_add(s_wifi_back);
     focus_add(s_wifi_scan);
     focus_add(s_wifi_forget);
+    if (s_dl_btn) focus_add(s_dl_btn);
     focus_add(s_web_btn);
     focus_add(s_wifi_tz);
     for (uint32_t i = 0; i < lv_obj_get_child_count(s_wifi_list); i++)
@@ -1164,6 +1165,23 @@ static void web_refresh(void)
     if (lx_web_running()) snprintf(buf, sizeof(buf), "http://%s   PIN %s", lx_net_ip(), lx_web_pin());
     lv_label_set_text(s_web_info, buf);
     lv_label_set_text(lv_obj_get_child(s_web_btn, 0), lx_web_running() ? "Stop file manager" : "File manager");
+    if (s_dl_btn) {                  /* DevLink over the network: papp_dev.py --host <ip> --token <PIN> */
+        bool on = lx_devlink_network_enabled();
+        if (!on) buf[0] = 0;
+        else if (lx_net_ip()[0])
+            snprintf(buf, sizeof(buf), "DevLink %s:%u   PIN %s", lx_net_ip(), lx_devlink_network_port(),
+                     lx_devlink_network_pin());
+        else snprintf(buf, sizeof(buf), "DevLink on, no network yet   PIN %s", lx_devlink_network_pin());
+        lv_label_set_text(s_dl_info, buf);
+        lv_label_set_text(lv_obj_get_child(s_dl_btn, 0), on ? "DevLink: on" : "DevLink: off");
+        lv_obj_set_style_bg_color(s_dl_btn, on ? lv_color_hex(0x1E8E4E) : C_BLUE, 0);   /* green while on */
+    }
+}
+
+static void on_dl_toggle(lv_event_t *ev)
+{
+    lx_devlink_network_set(!lx_devlink_network_enabled());
+    web_refresh();
 }
 
 static void on_web_toggle(lv_event_t *ev)
@@ -1257,6 +1275,11 @@ static void build_wifi_screens(void)
     s_web_btn = wifi_button(s_wifi_scr, 500 + s_dx, 14, 276, "File manager", on_web_toggle);
     s_web_info = label(s_wifi_scr, &lv_font_montserrat_16, C_ACCENT, "");
     lv_obj_set_pos(s_web_info, 500 + s_dx, 72);
+    if (lx_devlink_network_available()) {      /* papp_dev.py over the network, off until switched on */
+        s_dl_btn = wifi_button(s_wifi_scr, 330 + s_dx, 14, 156, "DevLink: off", on_dl_toggle);
+        s_dl_info = label(s_wifi_scr, &lv_font_montserrat_16, C_ACCENT, "");
+        lv_obj_set_pos(s_dl_info, 360 + s_dx, 450 + s_dy);
+    }
     lv_obj_t *z = label(s_wifi_scr, &lv_font_montserrat_16, C_TEXT, "Time zone");
     lv_obj_set_pos(z, 390 + s_dx, 116);
     s_wifi_tz = lv_dropdown_create(s_wifi_scr);

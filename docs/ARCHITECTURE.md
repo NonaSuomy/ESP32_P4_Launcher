@@ -420,9 +420,11 @@ reports, iterate. It replaces and extends the reference `PAPU`/`RUNR` serial pro
 in development builds and can be switched off in release builds.
 
 **Transport**: USB-Serial-JTAG on most boards, UART0 for the Elecrow AIO's CH340 bridge, or
-authenticated TCP on the configured Wi-Fi interface (port 3234 by default). TCP uses a device
-pairing PIN stored in NVS and printed to the local serial console at boot. Network DevLink keeps
-Wi-Fi available while an app runs, so a host can continue to monitor or control it. Only enable it
+authenticated TCP on the network (Wi-Fi or Ethernet, port 3234 by default). TCP listens only while
+Settings → Wi-Fi → DevLink is on (off by default, kept in `/sd/config/devlink.txt`). It uses a device
+pairing PIN stored in NVS, shown on that screen and printed to the local serial console at boot. A new
+connection has 10 s to send the PIN; after five wrong ones it is refused for a minute, each next lockout
+doubling up to an hour. While it is on, network DevLink keeps Wi-Fi available while an app runs, so a host can continue to monitor or control it. Only enable it
 on trusted networks; the TCP stream is not encrypted, so the PIN and device traffic can be observed
 by a peer able to capture traffic on that network. Do not expose the port to the public internet.
 The existing serial transports remain available.

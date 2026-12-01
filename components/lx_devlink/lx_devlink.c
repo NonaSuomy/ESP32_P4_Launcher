@@ -80,6 +80,10 @@ static unsigned s_tcp_auth_failures;
 static unsigned s_tcp_lockouts;                            /* in a row, since the last right PIN */
 static int64_t s_tcp_auth_block_until;
 static int64_t s_tcp_connected_us;
+/* Settings -> Wi-Fi -> DevLink: the listener runs only while this is on (off by default), kept in
+ * /sd/config/devlink.txt ("network=on") */
+#define TCP_CONFIG "/sd/config/devlink.txt"
+static volatile bool s_tcp_on;
 #endif
 
 /* PUT state */
@@ -990,7 +994,7 @@ static void tcp_disconnect(int fd)
 static void tcp_client_task(int fd, uint8_t *payload)
 {
     uint8_t hdr[DL_HDR_SIZE];
-    while (s_tcp_fd == fd) {
+    while (s_tcp_fd == fd && s_tcp_on) {
         uint8_t c;
         if (!tcp_read_exact(fd, &c, 1)) break;
         if (!s_tcp_authenticated && esp_timer_get_time() - s_tcp_connected_us > TCP_AUTH_DEADLINE_US) break;
@@ -1039,27 +1043,37 @@ static void devlink_tcp_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    int server = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
-    if (server < 0) {
-        ESP_LOGE(TAG, "TCP DevLink socket failed: errno %d", errno);
-        heap_caps_free(payload);
-        vTaskDelete(NULL);
-        return;
-    }
-    int reuse = 1;
-    setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(DEVLINK_TCP_PORT),
-                                .sin_addr.s_addr = htonl(INADDR_ANY) };
-    if (bind(server, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(server, 1) != 0) {
-        ESP_LOGE(TAG, "TCP DevLink bind/listen on %u failed: errno %d", DEVLINK_TCP_PORT, errno);
-        close(server);
-        heap_caps_free(payload);
-        vTaskDelete(NULL);
-        return;
-    }
-    ESP_LOGI(TAG, "DevLink TCP listening on port %u", DEVLINK_TCP_PORT);
-
+    int server = -1;
     for (;;) {
+        if (!s_tcp_on) {
+            if (server >= 0) {
+                close(server);
+                server = -1;
+                ESP_LOGI(TAG, "DevLink TCP stopped");
+            }
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);       /* lx_devlink_network_set */
+            continue;
+        }
+        if (server < 0) {
+            server = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+            int reuse = 1;
+            struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(DEVLINK_TCP_PORT),
+                                        .sin_addr.s_addr = htonl(INADDR_ANY) };
+            if (server >= 0) setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            if (server < 0 || bind(server, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(server, 1) != 0) {
+                ESP_LOGE(TAG, "TCP DevLink listen on %u failed: errno %d", DEVLINK_TCP_PORT, errno);
+                if (server >= 0) close(server);
+                server = -1;
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+                continue;
+            }
+            ESP_LOGI(TAG, "DevLink TCP listening on port %u", DEVLINK_TCP_PORT);
+        }
+        fd_set rd;                                         /* accept, looking at the switch twice a second */
+        FD_ZERO(&rd);
+        FD_SET(server, &rd);
+        struct timeval wait = { .tv_sec = 0, .tv_usec = 500000 };
+        if (select(server + 1, &rd, NULL, NULL, &wait) <= 0) continue;
         struct sockaddr_in peer;
         socklen_t peer_len = sizeof(peer);
         int fd = accept(server, (struct sockaddr *)&peer, &peer_len);
@@ -1135,12 +1149,79 @@ void lx_devlink_pause(bool pause)
 #endif
 }
 
+static TaskHandle_t s_tcp_task;
+static bool s_tcp_ready;             /* the PIN loaded: the task starts the first time it is switched on */
+
+#if CONFIG_LX_DEVLINK_TCP
+static bool tcp_task_start(void)
+{
+    if (s_tcp_task) return true;
+    if (xTaskCreatePinnedToCore(devlink_tcp_task, "devlink_tcp", 6144, NULL, 4, &s_tcp_task, 1) != pdPASS) {
+        ESP_LOGE(TAG, "TCP DevLink task creation failed");
+        s_tcp_task = NULL;
+    }
+    return s_tcp_task != NULL;
+}
+#endif
+
+bool lx_devlink_network_available(void)
+{
+#if CONFIG_LX_DEVLINK_TCP
+    return s_tcp_ready;
+#else
+    return false;
+#endif
+}
+
 bool lx_devlink_network_enabled(void)
 {
 #if CONFIG_LX_DEVLINK_TCP
-    return true;
+    return s_tcp_on;
 #else
     return false;
+#endif
+}
+
+void lx_devlink_network_set(bool on)
+{
+#if CONFIG_LX_DEVLINK_TCP
+    if (!s_tcp_ready || on == s_tcp_on) return;
+    if (on && !tcp_task_start()) return;
+    s_tcp_on = on;
+    if (!on) {                       /* a connected host goes too */
+        xSemaphoreTake(s_tcp_tx_lock, portMAX_DELAY);
+        if (s_tcp_fd >= 0) shutdown(s_tcp_fd, SHUT_RDWR);
+        xSemaphoreGive(s_tcp_tx_lock);
+    }
+    if (s_tcp_task) xTaskNotifyGive(s_tcp_task);
+    FILE *f = fopen(TCP_CONFIG, "w");
+    if (f) {
+        fprintf(f, "# DevLink over the network (Settings -> Wi-Fi -> DevLink): papp_dev.py --host <ip>\n"
+                   "network=%s\n", on ? "on" : "off");
+        fclose(f);
+    }
+#else
+    (void)on;
+#endif
+}
+
+const char *lx_devlink_network_pin(void)
+{
+#if CONFIG_LX_DEVLINK_TCP
+    static char pin[7];
+    snprintf(pin, sizeof(pin), "%06lu", (unsigned long)s_tcp_pin);
+    return pin;
+#else
+    return "";
+#endif
+}
+
+uint16_t lx_devlink_network_port(void)
+{
+#if CONFIG_LX_DEVLINK_TCP
+    return DEVLINK_TCP_PORT;
+#else
+    return 0;
 #endif
 }
 
@@ -1201,8 +1282,18 @@ esp_err_t lx_devlink_start(void)
     if (pin_err != ESP_OK) {
         ESP_LOGE(TAG, "TCP DevLink disabled: cannot load pairing PIN from NVS: %s",
                  esp_err_to_name(pin_err));
-    } else if (xTaskCreatePinnedToCore(devlink_tcp_task, "devlink_tcp", 6144, NULL, 4, NULL, 1) != pdPASS) {
-        ESP_LOGE(TAG, "TCP DevLink task creation failed");
+    } else {
+        s_tcp_ready = true;
+        FILE *f = fopen(TCP_CONFIG, "r");
+        char line[64];
+        bool on = false;
+        while (f && fgets(line, sizeof(line), f))
+            if (!strncmp(line, "network=on", 10)) on = true;
+        if (f) fclose(f);
+        if (on && tcp_task_start()) {
+            s_tcp_on = true;
+            xTaskNotifyGive(s_tcp_task);
+        } else if (!on) ESP_LOGI(TAG, "DevLink over the network is off (Settings -> Wi-Fi -> DevLink)");
     }
 #endif
 #if CONFIG_LX_DEVLINK_UART

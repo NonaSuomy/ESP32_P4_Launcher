@@ -745,10 +745,11 @@ and fast. `tests/host/test_reloc.py` checks that a relocated image matches a rea
 ## Developing without touching the board
 
 `tools/papp_dev.py` talks to the launcher over USB serial or authenticated Wi-Fi, so you can run the
-whole edit-build-test loop from the PC. Wi-Fi DevLink uses port 3234 and a device PIN stored in NVS.
-Read the PIN through serial with `pin`, or from the local serial boot log. The TCP stream is not
-encrypted: use it only on trusted networks and never expose port 3234 to the public internet. After
-five failed attempts, the listener locks out new connections for one minute.
+whole edit-build-test loop from the PC. Network DevLink (Wi-Fi or Ethernet) is off until you switch it on in
+Settings → Wi-Fi → DevLink, which then shows the board's address and its PIN (also read over USB with `pin`).
+It uses port 3234. The TCP stream is not encrypted: use it only on trusted networks and never expose port 3234
+to the public internet. After five wrong PINs the listener refuses connections for a minute, and each
+next lockout doubles, up to an hour.
 
 ```powershell
 python tools/papp_dev.py --port COM9 deploy build/apps/hello/hello.papp --timeout 20 -- arg1
