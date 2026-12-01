@@ -104,6 +104,11 @@ int             papp_disp_touch(papp_surface_t *s, papp_touch_point_t *pts, int 
  * launcher 0.29.1 (DISP v4): draw it yourself then. */
 int             papp_disp_blit(papp_surface_t *s, const papp_blit_t *b);
 int             papp_disp_fill(papp_surface_t *s, int x, int y, int w, int h, uint16_t color);
+/* A decoded video frame (planar YUV 4:2:0, FFmpeg's yuv420p) turned into RGB565 and scaled by the PPA into
+ * the buffer from papp_disp_lock: see papp_yuv_t. PAPP_E_UNSUPPORTED before launcher 0.37 (DISP v5).
+ * For video, make the surface the frame's size and blit at scale 1: present() then scales it to the screen
+ * in the background while the next frame decodes. A 640x360 frame takes ~18 ms here (most of it PSRAM). */
+int             papp_disp_blit_yuv(papp_surface_t *s, const papp_yuv_t *f);
 
 /* ── Audio ──────────────────────────────────────────────────────────────────
  * Open a stream at the rate/format your engine produces; the launcher
@@ -143,6 +148,40 @@ int      papp_input_analog(int ch);
 /* Whether a keyboard is attached now (a USB keyboard, or one the board has of its own): an app can lay out
  * on-screen keys only when there is none. False on a launcher too old to say. */
 bool     papp_input_keyboard(void);
+/* Every control of a pad, flight stick, throttle or wheel (launcher >= 0.38, INPT v4): its kind, up to 8 axes
+ * each with its role (PAPP_AXIS_THROTTLE ...), 32 buttons by number, 2 hats. On an older launcher it is
+ * made from papp_input_gamepad. papp_input_gamepad keeps working for every device: a flight stick there has
+ * X/Y = left stick, twist = right stick X, throttle = right stick Y and RT, trigger = A.
+ *   papp_joystick_t j;
+ *   if (papp_input_joystick(0, &j)) for (int i = 0; i < j.naxes; i++)
+ *       if (j.role[i] == PAPP_AXIS_THROTTLE || j.role[i] == PAPP_AXIS_SLIDER) throttle = j.axis[i];   */
+bool     papp_input_joystick(int player, papp_joystick_t *out);
+/* Accelerometer / gyro of pads that have them (DualShock 4, DualSense, Wii Remote); false otherwise */
+bool     papp_input_motion(int player, papp_motion_t *out);
+/* Vibration: strong = the heavy motor, weak = the light one, 0..65535, for ms (0 = until the next call).
+ * Stops when the app ends. False if the pad has no motors or the launcher predates INPT v4.
+ *   papp_input_rumble(0, 40000, 20000, 200);      // a short hit */
+bool     papp_input_rumble(int player, uint16_t strong, uint16_t weak, uint32_t ms);
+/* Force-feedback wheels (the joystick's flags have PAPP_JOY_FORCE; launcher >= 0.38, INPT v5). Each returns false
+ * when the player's device can't, or the launcher is older. Everything goes back to the user's own settings
+ * (Settings -> Map controller: rotation, strength) when the app ends; the user's strength scales what the app asks
+ * for (Light = as asked, up to 2x; Off = none), so tune for Light. rumble() shakes such a wheel.
+ *   papp_input_wheel_range(0, 270);           // lock to lock, 40..900 degrees; 0 = the user's setting
+ *   papp_input_force(0, -12000);              // a steady push to the left (-32768..32767), 0 = none
+ *   papp_input_spring(0, 30000);              // centring spring 0..65535, 0 = off, -1 = the user's        */
+bool     papp_input_wheel_range(int player, uint16_t degrees);
+bool     papp_input_force(int player, int16_t force);
+bool     papp_input_spring(int player, int32_t strength);
+/* A USB mouse, trackball, or the mouse part of a touchpad / keyboard / wireless receiver (launcher >= 0.40,
+ * INPT v6; several are merged). Each call returns the movement, wheel steps and clicks since the previous call.
+ * False (and *out all 0) with no mouse, or on an older launcher.
+ *   papp_mouse_t m;
+ *   if (papp_input_mouse(&m)) {
+ *       x += m.dx; y += m.dy;                           // counts, +y = down
+ *       if (m.clicks & PAPP_MOUSE_LEFT) click(x, y);    // pressed since the last call, even if already let go
+ *       scroll -= m.wheel;                              // + = wheel turned away from you
+ *   }                                                                                                      */
+bool     papp_input_mouse(papp_mouse_t *out);
 
 /* ── Threads ────────────────────────────────────────────────────────────────
  * NULL / false when the launcher has no THRD. cfg may be NULL (8 KB internal
@@ -247,6 +286,24 @@ const papp_if_hidd_t *papp_hidd(void);
  *   if (irq->gpio_attach(5, PAPP_IRQ_FALLING, &c, &h) == PAPP_E_OK)
  *       papp_irq_thread(h, on_press, NULL, PAPP_PRIO_HIGH); */
 const papp_if_irq_t *papp_irq(void);
+/* The hardware JPEG engine (papp_abi.h has the calls): decode and encode RGB565 pictures, MJPEG frames.
+ * NULL on launchers before 0.37. */
+const papp_if_codc_t *papp_codc(void);
+/* The camera (papp_abi.h has the calls): preview onto a surface, frames, JPEG photos, MP4 recordings.
+ * NULL on launchers before 0.39; on a board without one, info() says present = 0.
+ *   const papp_if_cam_t *cam = papp_cam();  papp_cam_info_t ci;
+ *   if (cam && cam->info(&ci) == PAPP_E_OK && ci.present && cam->open(NULL) == PAPP_E_OK)
+ *       for (;;) { cam->blit(surf, 0, 0, w, h, 0); papp_disp_present(surf); }  */
+const papp_if_cam_t *papp_cam(void);
+/* ESP-NOW (papp_abi.h has the calls): packets by MAC address between Espressif chips, no access point:
+ * IoT nodes, remotes, games between boards. NULL on launchers before 0.39; info() says present = 0 when
+ * the board's Wi-Fi chip lacks the launcher's firmware (Settings > Update). All boards on one channel.
+ *   const papp_if_espn_t *en = papp_espn();  papp_espn_info_t ei;  papp_espn_rx_t rx;  uint8_t b[250];
+ *   if (en && en->info(&ei) == PAPP_E_OK && ei.present && en->start(1) == PAPP_E_OK) {
+ *       en->send(NULL, "hello", 5);                          // broadcast
+ *       int n = en->recv(&rx, b, sizeof(b), 1000);           // n bytes from rx.mac
+ *   } */
+const papp_if_espn_t *papp_espn(void);
 typedef void (*papp_irq_fn_t)(void *arg, const papp_irq_event_t *ev);
 papp_thread_t *papp_irq_thread(papp_irq_t *h, papp_irq_fn_t fn, void *arg, uint8_t prio);
 

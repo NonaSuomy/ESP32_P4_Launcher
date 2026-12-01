@@ -62,6 +62,7 @@ static int s_retries, s_tz, s_drops, s_last_reason;
 static volatile int64_t s_joined_us;   /* when the link came up without an address yet, 0 = not waiting */
 static volatile int s_sta_chan;        /* channel of the network joined (0: none), for lx_net_channel */
 static char s_ssid[33], s_pass[65], s_ip[16];
+static bsp_ethernet_info_t s_eth_info;
 static lx_net_ap_t s_aps[LX_NET_MAX_APS];
 static volatile int s_ap_count = -1;
 static char s_c6_path[96];
@@ -193,6 +194,24 @@ static void on_sntp_sync(struct timeval *tv)
     if (bsp_rtc_set(tv->tv_sec) == ESP_OK) ESP_LOGI(TAG, "time from NTP, saved to the RTC");
 }
 
+static void start_sntp(void)
+{
+    if (s_sntp) return;
+    s_sntp = true;
+    esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    cfg.sync_cb = on_sntp_sync;
+    esp_netif_sntp_init(&cfg);
+}
+
+static void on_ethernet_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    start_sntp();
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
@@ -250,12 +269,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_save = false;
             creds_save(true);
         }
-        if (!s_sntp) {
-            s_sntp = true;
-            esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-            cfg.sync_cb = on_sntp_sync;
-            esp_netif_sntp_init(&cfg);
-        }
+        start_sntp();
     }
 }
 
@@ -283,8 +297,6 @@ static void join(void);
 static bool radio_start(void)
 {
     if (s_started) return true;
-    esp_netif_init();
-    esp_event_loop_create_default();
     /* A failed start (no answer from the C6) is retried by the next scan or join: the interface and
      * the driver are made only once, esp_netif_create_default_wifi_sta asserts on a second STA. */
     static bool s_wifi_inited;
@@ -588,6 +600,24 @@ static void net_task(void *arg)
 
 esp_err_t lx_net_init(void)
 {
+    /* The TCP DevLink listener may create a socket before Wi-Fi is enabled. Initialize lwIP and
+     * the default event loop synchronously so socket() never reaches an unstarted tcpip thread. */
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "network stack init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "default event loop init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ethernet_got_ip, NULL);
+    if (err != ESP_OK) ESP_LOGW(TAG, "could not register Ethernet IP handler: %s", esp_err_to_name(err));
+    err = bsp_ethernet_init();
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED)
+        ESP_LOGW(TAG, "wired Ethernet unavailable; hosted Wi-Fi remains available: %s", esp_err_to_name(err));
+
     creds_load();
     if (k_zones[s_tz].posix) {
         setenv("TZ", k_zones[s_tz].posix, 1);
@@ -605,9 +635,20 @@ esp_err_t lx_net_init(void)
     return ESP_OK;
 }
 
-lx_net_state_t lx_net_state(void) { return s_state; }
-const char *lx_net_ssid(void)     { return s_ssid; }
-const char *lx_net_ip(void)       { return s_ip; }
+lx_net_state_t lx_net_state(void)
+{
+    return bsp_ethernet_info(&s_eth_info) ? LX_NET_CONNECTED : s_state;
+}
+
+const char *lx_net_ssid(void)
+{
+    return bsp_ethernet_info(&s_eth_info) ? "Ethernet" : s_ssid;
+}
+
+const char *lx_net_ip(void)
+{
+    return bsp_ethernet_info(&s_eth_info) ? s_eth_info.ip : s_ip;
+}
 
 void lx_net_scan(void)
 {
@@ -714,25 +755,36 @@ int lx_net_channel(void)
 void lx_net_info(lx_net_info_t *o)
 {
     memset(o, 0, sizeof(*o));
-    o->state = s_state;
-    memcpy(o->ssid, s_ssid, sizeof(o->ssid));
+    bool ethernet = bsp_ethernet_info(&s_eth_info);
+    o->state = ethernet ? LX_NET_CONNECTED : s_state;
+    if (ethernet) {
+        snprintf(o->ssid, sizeof(o->ssid), "Ethernet");
+        o->ip = s_eth_info.address;
+        o->mask = s_eth_info.netmask;
+        o->gw = s_eth_info.gateway;
+        o->dns = s_eth_info.dns;
+    } else {
+        memcpy(o->ssid, s_ssid, sizeof(o->ssid));
+    }
     o->ap_running = s_ap_on;
     o->ap_clients = (uint8_t)s_ap_clients;
-    if (!s_started || s_paused) return;
-    wifi_ap_record_t ap;
-    if (s_state == LX_NET_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-        o->rssi = ap.rssi;
-        o->channel = ap.primary;
+    if (!ethernet && s_started && !s_paused) {
+        wifi_ap_record_t ap;
+        if (s_state == LX_NET_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            o->rssi = ap.rssi;
+            o->channel = ap.primary;
+        }
+        esp_wifi_get_mac(WIFI_IF_STA, o->mac);
+        esp_netif_ip_info_t ip;
+        if (s_sta && esp_netif_get_ip_info(s_sta, &ip) == ESP_OK) {
+            o->ip = ip.ip.addr;
+            o->mask = ip.netmask.addr;
+            o->gw = ip.gw.addr;
+            esp_netif_dns_info_t d;
+            if (esp_netif_get_dns_info(s_sta, ESP_NETIF_DNS_MAIN, &d) == ESP_OK) o->dns = d.ip.u_addr.ip4.addr;
+        }
     }
-    esp_wifi_get_mac(WIFI_IF_STA, o->mac);
     esp_netif_ip_info_t ip;
-    if (s_sta && esp_netif_get_ip_info(s_sta, &ip) == ESP_OK) {
-        o->ip = ip.ip.addr;
-        o->mask = ip.netmask.addr;
-        o->gw = ip.gw.addr;
-        esp_netif_dns_info_t d;
-        if (esp_netif_get_dns_info(s_sta, ESP_NETIF_DNS_MAIN, &d) == ESP_OK) o->dns = d.ip.u_addr.ip4.addr;
-    }
     if (s_ap_on && s_ap_netif && esp_netif_get_ip_info(s_ap_netif, &ip) == ESP_OK) o->ap_ip = ip.ip.addr;
 }
 

@@ -8,4 +8,20 @@ config LX_DEVLINK_UART
 	  on boards whose USB-UART bridge (for example, CH340) is wired to UART0.
 	  The UART console remains available until a DevLink host connects.
 
+config LX_DEVLINK_TCP
+	bool "DevLink over the network (switched on in Settings)"
+	default y
+	depends on LWIP_ENABLE
+	help
+	  Builds in DevLink on TCP port LX_DEVLINK_TCP_PORT. It listens only while
+	  Settings -> Wi-Fi -> DevLink is on (off by default). The service uses a
+	  device-specific PIN stored in NVS, shown on that screen and readable over
+	  USB (papp_dev.py pin). Use it only on trusted networks.
+
+config LX_DEVLINK_TCP_PORT
+	int "DevLink TCP port"
+	default 3234
+	range 1024 65535
+	depends on LX_DEVLINK_TCP
+
 endmenu

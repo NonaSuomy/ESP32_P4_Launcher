@@ -27,6 +27,7 @@ typedef struct adpcm_cache {
     FILE     *file;         /* Backing file on SD card */
     uint32_t  file_size;    /* Total ROM size */
     int       active;       /* 1 = cache is active, 0 = direct PSRAM pointer */
+    int       alias;        /* 1 = another cache's data, tags and file (ADPCM-B on A's samples): not freed here */
 } adpcm_cache_t;
 
 /* Initialize the ADPCM cache.

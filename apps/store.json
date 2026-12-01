@@ -1,7 +1,8 @@
 {
- "_about": "Store category and one-line description of each app (tools/make_apps_release.py adds them to apps.json). category: emulators, games, tools, productivity or education. description: at most 120 characters.",
+ "_about": "Store category and one-line description of each app (tools/make_apps_release.py adds them to apps.json). category: emulators, games, tools, productivity or education. description: at most 120 characters. needs (optional): the codec modules it uses, e.g. [\"h264\"], installed with it.",
  "edu.bleremote":   {"category": "education", "description": "Control the board from a phone over Bluetooth LE: mode, level, LED, messages and a UART console"},
  "edu.dashboard":   {"category": "education", "description": "Live tiles and charts: Wi-Fi signal, nearby networks and BLE devices, free memory; records CSV logs"},
+ "edu.espnowremote": {"category": "education", "description": "Boards and ESP32 nodes share a remote over ESP-NOW without a router; lists every device heard (0.39+)"},
  "edu.life":        {"category": "education", "description": "Conway's Game of Life: draw cells with your finger, load patterns, watch them evolve"},
  "edu.lvgl":        {"category": "education", "description": "LVGL widgets, charts and an on-screen keyboard, with the app's own LVGL 9 library"},
  "edu.mandel":      {"category": "education", "description": "Mandelbrot timed on 1 core, 2 cores, fast internal RAM and fixed point: see what makes code fast"},
@@ -30,8 +31,10 @@
  "game.duke3d":     {"category": "games", "description": "Duke Nukem 3D (Chocolate Duke3D). Needs DUKE3D.GRP in /sd/roms/duke3d"},
  "game.opentyrian": {"category": "games", "description": "Vertical shoot 'em up. Needs the free Tyrian 2.1 data in /sd/tyrian/data"},
  "game.quake":      {"category": "games", "description": "id Software's Quake. Needs id1/pak0.pak in /sd/roms/quake (shareware works)"},
+ "test.codec":      {"category": "tools", "description": "Checks the launcher's MP3, AAC, H.264 and JPEG decoders; results in the DevLink log", "needs": ["h264"]},
+ "tool.controller_test": {"category": "tools", "description": "Shows every axis, hat and button of a gamepad, flight stick, throttle or wheel; motion and rumble"},
  "tool.calc":       {"category": "tools", "description": "Scientific calculator with function graphs and currency conversion (live rates)"},
  "tool.clock":      {"category": "tools", "description": "Clock, alarms, stopwatch, timer and world clock; touch or pad"},
- "tool.files":      {"category": "tools", "description": "File manager for the SD card: browse, copy, move, rename and delete"},
- "netsurf.browser":    {"category": "tools", "description": "NetSurf browser with basic CSS, JavaScript and inline audio/video"}
+ "tool.camera":     {"category": "tools", "description": "Camera: live preview, photos and videos into /sd/DCIM (launcher 0.39+, Guition 7\" camera)"},
+ "tool.files":      {"category": "tools", "description": "File manager for the SD card: browse, copy, move, rename and delete"}
 }
