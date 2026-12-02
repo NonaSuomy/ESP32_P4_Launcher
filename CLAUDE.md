@@ -80,7 +80,8 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           built in (esp_audio_codec 2.5.0, ~200 KB), H.264 = codec module /sd/launcher/codecs/h264.papp (apps/codecs/h264:
                           FFmpeg 7.1.1, LGPL; papp_build --module, module_crt0.c, libc_glue -DPAPP_MODULE = own reent per thread),
                           loaded by lx_module_load (lx_app.c) on the first open, unloaded at teardown; + hardware JPEG info/decode/
-                          encode in RGB565 (bounce buffers, engines per run; decode needs sizes that are multiples of 8); CODC v2 demux_* = lx_demux.c
+                          encode in RGB565 (bounce buffers, engines per run; decode needs sizes that are multiples of 8); CODC v2 demux_* = lx_demux.c,
+                          set_speed = less deblocking (module table caps PAPP_CODEC_MOD_SPEED; the player raises it when frames come out late)
                           (MP4/MOV/M4A, MP3, ADTS -> packets for the decoders, seek, tags + cover; 4 per app, closed at teardown); DISP v5 blit_yuv = I420 frame -> PPA YUV420 (packed
                           "U Y Y / V Y Y" lines, repacked by the CPU) -> RGB565 scaled into the surface (lx_comp_blit_yuv); §7.11;
                           ESPN (lx_svc_espn.c) = ESP-NOW in the C6: needs the launcher's own C6 firmware ("2.12.13-lx1" =

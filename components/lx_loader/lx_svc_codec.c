@@ -572,6 +572,14 @@ static void codc_close(papp_dec_t *d)
     xSemaphoreGive(s_dec_lock);
 }
 
+static int codc_set_speed(papp_dec_t *d, int level)
+{
+    if (!dec_valid(d)) return PAPP_E_ARG;
+    if (level < PAPP_DEC_SPEED_FULL || level > PAPP_DEC_SPEED_NO_DEBLOCK) return PAPP_E_ARG;
+    if (d->builtin || !(d->ops->caps & PAPP_CODEC_MOD_SPEED) || !d->ops->set_speed) return PAPP_E_UNSUPPORTED;
+    return d->ops->set_speed(d->ctx, level);     /* the module's code: the app's own */
+}
+
 /* ── Demuxer (v2) ──────────────────────────────────────────────────────────
  * lx_demux.c does the work; a slot per open file, closed at teardown. Each call runs inside the service (a
  * forced stop waits for the read in progress). */
@@ -653,6 +661,7 @@ const papp_if_codc_t lx_if_codc = {
     .demux_seek = codc_demux_seek,
     .demux_cover = codc_demux_cover,
     .demux_close = codc_demux_close,
+    .set_speed = codc_set_speed,
 };
 
 /* No app thread is left in a call: the engines, buffers, decoders and modules go with the app. A module's

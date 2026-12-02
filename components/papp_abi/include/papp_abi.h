@@ -1261,7 +1261,7 @@ typedef struct {
  * DMA buffers of its own). One picture at a time across the app's threads (a second caller waits). */
 
 #define PAPP_IF_CODC      PAPP_FOURCC('C', 'O', 'D', 'C')
-#define PAPP_IF_CODC_VER  2      /* v2 (0.40): demuxer (demux_open / read / seek / cover / close) */
+#define PAPP_IF_CODC_VER  2      /* v2 (0.40): demuxer (demux_open / read / seek / cover / close), set_speed */
 
 #define PAPP_E_EOF        (-15)          /* receive: the stream has ended (after send(NULL)), all output given */
 #define PAPP_PTS_NONE     INT64_MIN      /* an output with no pts of its own (see receive_audio)               */
@@ -1307,6 +1307,14 @@ typedef struct {
 } papp_dec_audio_t;
 
 #define PAPP_DEC_AUDIO_MAX  4608         /* samples per channel one receive_audio can give: room for this */
+
+enum {                                   /* set_speed levels: picture quality traded for decoding speed      */
+    PAPP_DEC_SPEED_FULL       = 0,       /* the stream as coded (the default)                             */
+    PAPP_DEC_SPEED_DEBLOCK_REF = 1,      /* no deblocking filter on frames no other frame is predicted from:
+                                            ~7% faster (H.264), their block edges may show, no error spreads */
+    PAPP_DEC_SPEED_NO_DEBLOCK = 2,       /* no deblocking at all: ~15% faster, blocky; the errors add up
+                                            until the next keyframe                                       */
+};
 
 typedef struct {
     uint8_t     available;               /* open would work now                                           */
@@ -1424,6 +1432,10 @@ typedef struct {
      * small), PAPP_E_IO. */
     int  (*demux_cover)(papp_demux_t *d, void *buf, size_t len);
     void (*demux_close)(papp_demux_t *d);
+    /* v2: picture quality for speed, PAPP_DEC_SPEED_* (a player falling behind), from the next frame on; any
+     * time, by the thread that uses the decoder. PAPP_E_OK, PAPP_E_ARG (level), PAPP_E_UNSUPPORTED (an audio
+     * decoder, or a codec module from before it). Check hdr.size: early 0.40 test builds lack it. */
+    int  (*set_speed)(papp_dec_t *d, int level);
 } papp_if_codc_t;
 
 /* ── CAM: the board's camera ────────────────────────────────────────────────
@@ -1684,7 +1696,7 @@ typedef struct {
     uint32_t    magic;                   /* PAPP_CODEC_MODULE_MAGIC                                      */
     uint16_t    version;                 /* PAPP_CODEC_MODULE_VER                                        */
     uint8_t     max_cores;
-    uint8_t     reserved;
+    uint8_t     caps;                    /* PAPP_CODEC_MOD_* (was 0: launchers before 0.40 ignore it)     */
     const char *name;
     bool (*supports)(int codec);
     int  (*open)(const papp_dec_cfg_t *cfg, void **ctx);
@@ -1693,7 +1705,9 @@ typedef struct {
     int  (*receive_audio)(void *ctx, int16_t *pcm, size_t max, papp_dec_audio_t *info);
     void (*flush)(void *ctx);
     void (*close)(void *ctx);
+    int  (*set_speed)(void *ctx, int level);    /* only with PAPP_CODEC_MOD_SPEED in caps                */
 } papp_codec_module_t;
+#define PAPP_CODEC_MOD_SPEED     (1u << 0)      /* the table has set_speed (an older module's ends at close) */
 /* The launcher calls a module's entry as _papp_start(PAPP_MODULE_ARGC, argv) with argv[0] pointing at a
  * `const papp_codec_module_t *` for it to fill; it returns 0. */
 #define PAPP_MODULE_ARGC  (-0x4D4F44)

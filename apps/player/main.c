@@ -6,7 +6,8 @@
  * the main thread (H.264 decoder -> blit_yuv when the frame is due, controls, input). The clock is the system
  * time, pulled to the audio's position while the audio plays, so a stalled audio stream can't stop the video.
  * Video that falls behind: late frames are decoded but not drawn (one a quarter second at least), and a
- * second behind it skips to the next keyframe.
+ * second behind it skips to the next keyframe. While more than 1 frame in 5 comes out late the decoder drops
+ * deblocking (set_speed: first on frames nothing is predicted from, then on all), back after 3 s on time.
  *
  * Controls: touch the screen = controls on / off (they hide after 3 s while playing); A / START / space /
  * Enter = pause; LEFT / RIGHT / arrows = -10 / +10 s; L1 / R1 = -60 / +60 s; UP / DOWN = volume; Y = the
@@ -17,6 +18,7 @@
 #include "papp/papp.h"
 #include "edu_ui.h"                  /* built with UI_W=1024 UI_H=600 (build.py) */
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -414,6 +416,7 @@ static void controls_over_video(void)
 
 typedef struct {
     int shown, dropped, skips, decoded;
+    int speed, speed_max, speed_changes;   /* the decoder's PAPP_DEC_SPEED_* level */
     int64_t late_max;
     int64_t draw_us, draw_max;         /* drawing a frame (blit + present) */
     int64_t drop_pts[4];               /* the first drops, for the log */
@@ -609,6 +612,41 @@ static void render_slot(void)
     papp_mutex_unlock(s_draw_lock);
 }
 
+/* Decoder speed: each second, more than 1 frame in 5 late = a level up (less deblocking); 3 s with none late =
+ * a level down. Frames over 50 ms late count (as dropped frames do). */
+#define SPEED_WINDOW_US 1000000
+static bool s_has_speed;             /* the launcher has set_speed */
+static int s_win_dec, s_win_late, s_win_ok;
+static int64_t s_win_t0;
+
+static void speed_set(int level)
+{
+    if (!s_has_speed || level == s_vs.speed) return;
+    if (c->set_speed(s_vd, level) != PAPP_E_OK) { s_has_speed = false; return; }   /* an older module */
+    papp_log("player: decoder speed %d -> %d at %.1f s\n", s_vs.speed, level, clock_now() / 1e6);
+    s_vs.speed = level;
+    s_vs.speed_changes++;
+    if (level > s_vs.speed_max) s_vs.speed_max = level;
+}
+
+static void speed_count(int64_t late)
+{
+    int64_t now = papp_time_us();
+    if (!s_win_t0) s_win_t0 = now;
+    s_win_dec++;
+    if (late > 50000) s_win_late++;
+    if (now - s_win_t0 < SPEED_WINDOW_US) return;
+    if (s_win_late * 5 > s_win_dec) {
+        s_win_ok = 0;
+        if (s_vs.speed < PAPP_DEC_SPEED_NO_DEBLOCK) speed_set(s_vs.speed + 1);
+    } else if (s_win_late == 0 && ++s_win_ok >= 3) {
+        s_win_ok = 0;
+        if (s_vs.speed > PAPP_DEC_SPEED_FULL) speed_set(s_vs.speed - 1);
+    }
+    s_win_dec = s_win_late = 0;
+    s_win_t0 = now;
+}
+
 static int vdec_thread(void *arg)
 {
     (void)arg;
@@ -637,6 +675,7 @@ static int vdec_thread(void *arg)
                 s_vs.decoded++;
                 int64_t late = clock_now() - s_df.pts, now = papp_time_us();
                 if (!s_paused && !s_prime) {
+                    speed_count(late);
                     if (late > 1000000) {      /* far behind: on to the next keyframe */
                         skipping = true;
                         s_vs.skips++;
@@ -754,9 +793,10 @@ static bool video_step(void)
 static void log_stats(const char *when)
 {
     papp_log("player: %s at %.1f s: %d decoded, %d shown, %d dropped, %d skips, latest %lld ms, a-v %lld ms, "
-             "draw %lld ms avg / %lld max\n",
+             "draw %lld ms avg / %lld max, speed %d (max %d, %d changes)\n",
              when, clock_now() / 1e6, s_vs.decoded, s_vs.shown, s_vs.dropped, s_vs.skips, s_vs.late_max / 1000,
-             s_av_diff / 1000, s_vs.shown ? s_vs.draw_us / s_vs.shown / 1000 : 0, s_vs.draw_max / 1000);
+             s_av_diff / 1000, s_vs.shown ? s_vs.draw_us / s_vs.shown / 1000 : 0, s_vs.draw_max / 1000,
+             s_vs.speed, s_vs.speed_max, s_vs.speed_changes);
     if (s_vs.shown)
         papp_log("player:   draw: blit_yuv %lld ms, bars %lld ms, present %lld ms a frame\n", s_t_yuv / s_vs.shown / 1000,
                  s_t_bars / s_vs.shown / 1000, s_t_pres / s_vs.shown / 1000);
@@ -833,6 +873,8 @@ static int play(const char *path, int secs, int64_t seek_s, int64_t pause_at)
     surf_ui();
     touch_reset();
     memset(&s_vs, 0, sizeof(s_vs));
+    s_win_dec = s_win_late = s_win_ok = 0;
+    s_win_t0 = 0;
     s_t_yuv = s_t_bars = s_t_pres = 0;
     s_dmx_lock = papp_mutex_create(false);
     s_qv = papp_queue_create(48, sizeof(pkt_t));
@@ -935,10 +977,11 @@ static int play(const char *path, int secs, int64_t seek_s, int64_t pause_at)
 int main(int argc, char **argv)
 {
     c = papp_codc();
-    if (!c || c->hdr.version < 2 || c->hdr.size < sizeof(papp_if_codc_t)) {
+    if (!c || c->hdr.version < 2 || c->hdr.size < offsetof(papp_if_codc_t, set_speed)) {
         papp_ui_message("Media Player", "This player needs launcher 0.40 or newer: update it in Settings.");
         return 2;
     }
+    s_has_speed = c->hdr.size >= offsetof(papp_if_codc_t, set_speed) + sizeof(c->set_speed);
     s_surf = ui_open();
     if (!s_surf) return 5;
     s_top = papp_alloc((size_t)SW * TOP_H * 2, PAPP_MEM_LARGE | PAPP_MEM_DMA, 64);

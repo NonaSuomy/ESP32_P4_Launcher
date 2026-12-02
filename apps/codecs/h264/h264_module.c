@@ -294,6 +294,14 @@ static void do_flush(void *ctx)
     d->eos = d->eos_sent = false;
 }
 
+/* skip_loop_filter is read at each slice header (frame threads get it from this context at their next frame) */
+static int do_set_speed(dec_t *d, int level)
+{
+    d->ctx->skip_loop_filter = level == PAPP_DEC_SPEED_NO_DEBLOCK ? AVDISCARD_ALL
+                             : level == PAPP_DEC_SPEED_DEBLOCK_REF ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+    return PAPP_E_OK;
+}
+
 static void do_close(void *ctx)
 {
     dec_t *d = ctx;
@@ -312,6 +320,7 @@ static int j_send(job_t *j)    { return do_send(j->d, j->data, j->len, j->pts); 
 static int j_receive(job_t *j) { return do_receive_frame(j->d, j->f); }
 static int j_flush(job_t *j)   { do_flush(j->d); return 0; }
 static int j_close(job_t *j)   { do_close(j->d); return 0; }
+static int j_speed(job_t *j)   { return do_set_speed(j->d, (int)j->len); }
 
 static int h264_open(const papp_dec_cfg_t *cfg, void **out)
 {
@@ -359,11 +368,20 @@ static void h264_close(void *ctx)
     runner_end(r);
 }
 
+static int h264_set_speed(void *ctx, int level)
+{
+    dec_t *d = ctx;
+    job_t j = { .fn = j_speed, .d = d, .len = (size_t)level };
+    return run(d->runner, &j);
+}
+
 static const papp_codec_module_t s_table = {
     .magic = PAPP_CODEC_MODULE_MAGIC, .version = PAPP_CODEC_MODULE_VER, .max_cores = 2,
+    .caps = PAPP_CODEC_MOD_SPEED,
     .name = "FFmpeg " FFMPEG_VERSION_STR " h264",
     .supports = h264_supports, .open = h264_open, .send = h264_send, .receive_frame = h264_receive_frame,
     .receive_audio = h264_receive_audio, .flush = h264_flush, .close = h264_close,
+    .set_speed = h264_set_speed,
 };
 
 const void *papp_module_table(void)
