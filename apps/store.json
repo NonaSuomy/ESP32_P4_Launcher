@@ -31,10 +31,12 @@
  "game.duke3d":     {"category": "games", "description": "Duke Nukem 3D (Chocolate Duke3D). Needs DUKE3D.GRP in /sd/roms/duke3d"},
  "game.opentyrian": {"category": "games", "description": "Vertical shoot 'em up. Needs the free Tyrian 2.1 data in /sd/tyrian/data"},
  "game.quake":      {"category": "games", "description": "id Software's Quake. Needs id1/pak0.pak in /sd/roms/quake (shareware works)"},
+ "netsurf.browser": {"category": "tools", "description": "NetSurf web browser: HTML, CSS, modern JavaScript (QuickJS); plays video and sound links full screen", "needs": ["h264"]},
  "test.codec":      {"category": "tools", "description": "Checks the launcher's MP3, AAC, H.264 and JPEG decoders; results in the DevLink log", "needs": ["h264"]},
  "tool.controller_test": {"category": "tools", "description": "Shows every axis, hat and button of a gamepad, flight stick, throttle or wheel; motion and rumble"},
  "tool.calc":       {"category": "tools", "description": "Scientific calculator with function graphs and currency conversion (live rates)"},
  "tool.clock":      {"category": "tools", "description": "Clock, alarms, stopwatch, timer and world clock; touch or pad"},
  "tool.camera":     {"category": "tools", "description": "Camera: live preview, photos and videos into /sd/DCIM (launcher 0.39+, Guition 7\" camera)"},
+ "tool.player":     {"category": "tools", "description": "Media Player: videos, music and photos from the SD card (MP4, MOV, M4A, MP3, AAC, JPEG; launcher 0.40+)", "needs": ["h264"]},
  "tool.files":      {"category": "tools", "description": "File manager for the SD card: browse, copy, move, rename and delete"}
 }
