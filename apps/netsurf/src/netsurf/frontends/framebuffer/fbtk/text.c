@@ -146,6 +146,18 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 			x +=  scroll;
 		}
 
+#ifdef NETSURF_PAPP
+		if (widget->u.text.all && widget->u.text.len > 0) {
+			nsfb_bbox_t sel = {
+				x, bbox.y0 + padding,
+				x + widget->u.text.width, bbox.y1 - padding
+			};
+			if (sel.x1 > bbox.x1 - padding)
+				sel.x1 = bbox.x1 - padding;
+			nsfb_plot_rectangle_fill(root->u.root.fb, &sel, 0xFFF0D2A8);
+			font_style.background = 0xF0D2A8;
+		}
+#endif
 		/* Call the fb text plotting, baseline is 3/4 down the font */
 		ctx.plot->text(&ctx,
 			       &font_style,
@@ -345,6 +357,59 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		return 0;
 	}
 
+#ifdef NETSURF_PAPP
+	if (widget->u.text.all) {
+		switch (value) {
+		case NSFB_KEY_RSHIFT:
+		case NSFB_KEY_LSHIFT:
+		case NSFB_KEY_RCTRL:
+		case NSFB_KEY_LCTRL:
+		case NSFB_KEY_RETURN:
+			break;			/* keep the selection */
+
+		case NSFB_KEY_BACKSPACE:
+		case NSFB_KEY_DELETE:
+			widget->u.text.all = false;
+			widget->u.text.idx = 0;
+			widget->u.text.len = 0;
+			widget->u.text.text[0] = '\0';
+			widget->u.text.width = 0;
+			fb_font_width(&font_style, widget->u.text.text, 0,
+					&widget->u.text.idx_offset);
+			fbtk_set_caret(widget, true,
+					widget->u.text.idx_offset + border,
+					border,
+					widget->height - border - border,
+					fb_text_input_remove_caret_cb);
+			fbtk_request_redraw(widget);
+			return 0;
+
+		case NSFB_KEY_LEFT:
+		case NSFB_KEY_RIGHT:
+		case NSFB_KEY_HOME:
+		case NSFB_KEY_END:
+		case NSFB_KEY_UP:
+		case NSFB_KEY_DOWN:
+		case NSFB_KEY_PAGEUP:
+		case NSFB_KEY_PAGEDOWN:
+			widget->u.text.all = false;	/* edit the address */
+			fbtk_request_redraw(widget);
+			break;
+
+		default:
+			if (modifier & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL))
+				break;
+			/* a typed character replaces the selected text */
+			widget->u.text.all = false;
+			widget->u.text.idx = 0;
+			widget->u.text.len = 0;
+			widget->u.text.text[0] = '\0';
+			widget->u.text.width = 0;
+			break;
+		}
+	}
+#endif
+
 	switch (value) {
 	case NSFB_KEY_BACKSPACE:
 		if (widget->u.text.idx <= 0)
@@ -492,6 +557,18 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	int fh;
 	int border;
 	size_t idx;
+#ifdef NETSURF_PAPP
+	int had_x, had_y, had_h;
+
+	if (!fbtk_get_caret(widget, &had_x, &had_y, &had_h)) {
+		/* first tap (touch screen, like a phone's browser): select the
+		 * whole address so typing replaces it, and bring the keyboard */
+		fbtk_text_select_all(widget);
+		map_osk();
+		return 0;
+	}
+	widget->u.text.all = false;
+#endif
 
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
@@ -510,6 +587,10 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	fbtk_request_redraw(widget);
 
+#ifdef NETSURF_PAPP
+	map_osk();		/* touch screen: a tapped text field brings the keyboard */
+#endif
+
 	return 0;
 }
 
@@ -522,6 +603,9 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 static int
 text_input_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
+#ifdef NETSURF_PAPP
+	widget->u.text.all = false;
+#endif
 	fbtk_set_caret(widget, false, 0, 0, 0, NULL);
 
 	return 0;
@@ -536,6 +620,35 @@ fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw)
 
 	fbtk_set_handler(widget, FBTK_CBT_INPUT, text_input, widget);
 }
+
+#ifdef NETSURF_PAPP
+/* exported function documented in fbtk.h */
+void
+fbtk_text_select_all(fbtk_widget_t *widget)
+{
+	plot_font_style_t font_style;
+	int fh;
+	int border;
+
+	if ((widget == NULL) || (widget->type != FB_WIDGET_TYPE_TEXT))
+		return;
+	if (widget->u.text.text == NULL)
+		widget->u.text.text = calloc(1, 1);
+	if (widget->u.text.text == NULL)
+		return;
+	fb_text_font_style(widget, &fh, &border, &font_style);
+	widget->u.text.idx = widget->u.text.len;
+	fb_font_width(&font_style, widget->u.text.text,
+			widget->u.text.idx, &widget->u.text.idx_offset);
+	widget->u.text.all = widget->u.text.len > 0;
+	fbtk_set_caret(widget, true,
+			widget->u.text.idx_offset + border,
+			border,
+			widget->height - border - border,
+			fb_text_input_remove_caret_cb);
+	fbtk_request_redraw(widget);
+}
+#endif
 
 /* exported function documented in fbtk.h */
 void
@@ -556,6 +669,9 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 	widget->u.text.text = strdup(text);
 	widget->u.text.len = strlen(text);
 	widget->u.text.idx = widget->u.text.len;
+#ifdef NETSURF_PAPP
+	widget->u.text.all = false;
+#endif
 
 
 	fb_text_font_style(widget, &fh, &border, &font_style);

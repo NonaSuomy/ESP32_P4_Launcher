@@ -593,6 +593,17 @@ html_process_script(void *ctx, dom_node *node)
 		mimetype = dom_string_ref(corestring_dom_text_javascript);
 	}
 
+#ifdef NETSURF_PAPP
+	/* no ES modules (no loader for their imports): skip them all, as a browser without
+	 * modules does, so the page's <script nomodule> fallbacks run instead (an external
+	 * module was fetched and run as a classic script: "unsupported keyword: export") */
+	if (dom_string_length(mimetype) == 6 &&
+	    strncasecmp(dom_string_data(mimetype), "module", 6) == 0) {
+		dom_string_unref(mimetype);
+		return DOM_HUBBUB_OK;
+	}
+#endif
+
 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
 	if (exc != DOM_NO_ERR || src == NULL) {
 		err = exec_inline_script(c, node, mimetype);

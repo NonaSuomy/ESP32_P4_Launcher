@@ -2458,7 +2458,13 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	ntargets = 0;
 
 	/* Add interested event listeners to array */
+#ifdef NETSURF_PAPP
+	/* the ancestors only: the target itself has the AT_TARGET phase (with it here, its
+	 * listeners ran twice: an onclick handler counted 2 a click) */
+	for (target = target->parent; target != NULL; target = target->parent) {
+#else
 	for (; target != NULL; target = target->parent) {
+#endif
 		struct listener_entry *le = target->eti.listeners;
 		bool target_has_listener = false;
 

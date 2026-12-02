@@ -416,6 +416,149 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
  * \param length length of string, in bytes
  * \return NSERROR_OK on success else error code.
  */
+#ifdef NETSURF_PAPP
+/* Right-to-left text (Hebrew, Arabic): NetSurf lays text out in logical order and
+ * has no bidi; a reduced Unicode bidi algorithm puts each plotted string in visual
+ * order: the base direction = the one most of its letters have, digits and Latin
+ * words inside right-to-left text keep their order, neutrals between two runs of
+ * one direction take it, others the base's; brackets mirror. */
+#define BIDI_MAX 1024
+
+static bool
+bidi_rtl(uint32_t c)
+{
+	return (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) ||
+	       (c >= 0xFE70 && c <= 0xFEFF);
+}
+
+/* 1 = right-to-left letter, 2 = left-to-right letter or digit, 0 = neutral */
+static int
+bidi_class(uint32_t c)
+{
+	if (bidi_rtl(c))
+		return (c >= 0x0660 && c <= 0x0669) || (c >= 0x06F0 && c <= 0x06F9) ? 2 : 1;
+	if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+		return 2;
+	if (c >= 0xC0 && c != 0xD7 && c != 0xF7 && !(c >= 0x2000 && c <= 0x2BFF) &&
+	    !(c >= 0x3000 && c <= 0x303F) && !(c >= 0xFE00 && c <= 0xFE6F) && c < 0xFF00)
+		return 2;
+	return 0;
+}
+
+static uint32_t
+bidi_mirror(uint32_t c)
+{
+	switch (c) {
+	case '(': return ')';
+	case ')': return '(';
+	case '[': return ']';
+	case ']': return '[';
+	case '{': return '}';
+	case '}': return '{';
+	case '<': return '>';
+	case '>': return '<';
+	case 0xAB: return 0xBB;
+	case 0xBB: return 0xAB;
+	}
+	return c;
+}
+
+/* text in visual order into out[] (n characters); false: nothing right-to-left
+ * (or too long), plot it as it is */
+static bool
+bidi_visual(const char *text, size_t length, uint32_t *out, int *n_out)
+{
+	static uint8_t level[BIDI_MAX];
+	int n = 0, nr = 0, nl = 0, base, i, k, top;
+	size_t p = 0;
+
+	for (p = 0; p < length; p++)
+		if ((uint8_t)text[p] >= 0xD6)
+			break;
+	if (p == length)
+		return false;	/* ASCII, Latin, Greek, Cyrillic: no right-to-left */
+
+	for (p = 0; p < length && n < BIDI_MAX; n++) {
+		out[n] = utf8_to_ucs4(text + p, length - p);
+		p = utf8_next(text, length, p);
+		level[n] = bidi_class(out[n]);
+		if (level[n] == 1)
+			nr++;
+		else if (level[n] == 2)
+			nl++;
+	}
+	if (nr == 0 || p < length)
+		return false;
+	base = (nr >= nl) ? 1 : 0;
+
+	/* strong characters: right-to-left = 1, left-to-right = 0 in a left-to-right
+	 * line, 2 (embedded) in a right-to-left one */
+	for (i = 0; i < n; i++) {
+		if (level[i] == 1)
+			level[i] = 1 | 0x80;
+		else if (level[i] == 2)
+			level[i] = (base ? 2 : 0) | 0x80;
+		else
+			level[i] = 0x40;	/* neutral, below */
+	}
+	for (i = 0; i < n; i++) {
+		int prev = base, next = base, j;
+
+		if (level[i] != 0x40)
+			continue;
+		for (j = i - 1; j >= 0; j--)
+			if (level[j] & 0x80) {
+				prev = level[j] & 3;
+				break;
+			}
+		for (j = i + 1; j < n; j++)
+			if (level[j] & 0x80) {
+				next = level[j] & 3;
+				break;
+			}
+		if (j == n)
+			next = base;
+		/* a neutral at either end of the line goes with the line */
+		if (i == 0 || j == n)
+			level[i] = base;
+		else
+			level[i] = (prev == next) ? prev : base;
+	}
+	for (i = 0; i < n; i++)
+		level[i] &= 3;
+
+	/* reverse every run at level >= k, from the highest level down to 1 */
+	top = base ? 2 : 1;
+	for (k = top; k >= 1; k--) {
+		for (i = 0; i < n; ) {
+			int j;
+
+			if (level[i] < k) {
+				i++;
+				continue;
+			}
+			for (j = i; j < n && level[j] >= k; j++)
+				;
+			for (int a = i, b = j - 1; a < b; a++, b--) {
+				uint32_t t = out[a];
+				uint8_t l = level[a];
+
+				out[a] = out[b];
+				out[b] = t;
+				level[a] = level[b];
+				level[b] = l;
+			}
+			i = j;
+		}
+	}
+	for (i = 0; i < n; i++)
+		if (level[i] & 1)
+			out[i] = bidi_mirror(out[i]);
+	*n_out = n;
+	return true;
+}
+#endif
+
 static nserror
 framebuffer_plot_text(const struct redraw_context *ctx,
 		const struct plot_font_style *fstyle,
@@ -429,10 +572,24 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 	FT_Glyph glyph;
 	FT_BitmapGlyph bglyph;
 	nsfb_bbox_t loc;
+#ifdef NETSURF_PAPP
+	static uint32_t vis[BIDI_MAX];
+	int nvis = 0, ivis = 0;
+	bool rtl = bidi_visual(text, length, vis, &nvis);
+#endif
 
 	while (nxtchr < length) {
+#ifdef NETSURF_PAPP
+		if (rtl) {
+			if (ivis >= nvis)
+				break;
+			ucs4 = vis[ivis++];
+		} else
+#endif
+		{
 		ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
 		nxtchr = utf8_next(text, length, nxtchr);
+		}
 
 		glyph = fb_getglyph(fstyle, ucs4);
 		if (glyph == NULL)

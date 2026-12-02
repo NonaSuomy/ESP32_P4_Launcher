@@ -35,6 +35,11 @@
 
 #include "widget.h"
 
+#ifdef NETSURF_PAPP
+/* the launcher's touch screens: a phone-style keyboard */
+#include "osk_papp.c"
+#else
+
 struct kbd_button_s {
 	int x;
 	int y;
@@ -108,9 +113,6 @@ static struct kbd_button_s kbdbase[KEYCOUNT] = {
 };
 
 static fbtk_widget_t *osk;
-#ifdef NETSURF_PAPP
-static bool osk_shown;		/* fbtk has no getter for the mapping */
-#endif
 
 static int
 osk_close(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -119,9 +121,6 @@ osk_close(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		return 0;
 
 	fbtk_set_mapping(osk, false);
-#ifdef NETSURF_PAPP
-	osk_shown = false;
-#endif
 
 	return 0;
 }
@@ -196,28 +195,10 @@ map_osk(void)
 {
 	fbtk_set_zorder(osk, INT_MIN);
 	fbtk_set_mapping(osk, true);
-#ifdef NETSURF_PAPP
-	osk_shown = true;
-#endif
 }
 
-#ifdef NETSURF_PAPP
-/* hide it (an address was entered with a real keyboard, or the pad's keyboard button
- * toggles it): an unmapped keyboard no longer takes clicks where its keys were */
-void
-unmap_osk(void)
-{
-	if (osk != NULL)
-		fbtk_set_mapping(osk, false);
-	osk_shown = false;
-}
 
-bool
-osk_mapped(void)
-{
-	return osk_shown;
-}
-#endif
+#endif /* NETSURF_PAPP */
 
 /*
  * Local Variables:

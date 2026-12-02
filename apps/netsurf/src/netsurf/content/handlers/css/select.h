@@ -59,4 +59,13 @@ css_error named_ancestor_node(void *pw, void *node,
 
 css_error node_is_visited(void *pw, void *node, bool *match);
 
+#ifdef NETSURF_PAPP
+struct dom_node;
+/**
+ * Drops libcss's data on node and its descendants (bloom filters, styles kept for sharing): it is never
+ * told about changed classes or attributes, so a rebuild after a script's change selects afresh.
+ */
+void nscss_forget_node_data(struct dom_node *node);
+#endif
+
 #endif

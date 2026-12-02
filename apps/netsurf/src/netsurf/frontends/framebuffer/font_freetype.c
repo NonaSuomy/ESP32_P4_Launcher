@@ -18,6 +18,8 @@
  */
 
 #include <assert.h>
+#include <stdio.h>
+#include <string.h>
 
 #include <ft2build.h>
 #include FT_CACHE_H
@@ -51,6 +53,10 @@ int ft_load_type;
 /* cache manager faceID data to create freetype faceid on demand */
 typedef struct fb_faceid_s {
         char *fontfile; /* path to font */
+#ifdef NETSURF_PAPP
+        const unsigned char *mem; /* or the font built into the app */
+        size_t memlen;
+#endif
         int index; /* index of font */
         int cidx; /* character map index for unicode */
 } fb_faceid_t;
@@ -75,6 +81,16 @@ enum fb_face_e {
 
 static fb_faceid_t *fb_faces[FB_FACE_COUNT];
 
+#ifdef NETSURF_PAPP
+/* fonts built into the app (fonts/, fontdata.c made by build.py): the browser works
+ * with nothing on the card; /sd/netsurf/fonts/<name>.ttf replaces one, adds the
+ * others (serif, italics ...) and fallback.ttf = glyphs no other face has (CJK ...) */
+extern const unsigned char ns_font_sans[], ns_font_sans_bold[], ns_font_mono[];
+extern const unsigned int ns_font_sans_len, ns_font_sans_bold_len, ns_font_mono_len;
+
+static fb_faceid_t *fb_fallback_face;
+#endif
+
 /**
  * map cache manager handle to face id
  */
@@ -88,6 +104,12 @@ ft_face_requester(FTC_FaceID face_id,
         fb_faceid_t *fb_face = (fb_faceid_t *)face_id;
         int cidx;
 
+#ifdef NETSURF_PAPP
+        if (fb_face->mem != NULL)
+                error = FT_New_Memory_Face(library, fb_face->mem,
+                                (FT_Long)fb_face->memlen, fb_face->index, face);
+        else
+#endif
         error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face); 
         if (error) {
                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
@@ -127,7 +149,30 @@ fb_new_face(const char *option, const char *resname, const char *fontname)
         if (option != NULL) {
                 newf->fontfile = strdup(option);
         } else {
+#ifdef NETSURF_PAPP
+		if (filepath_sfind(respaths, buf, fontname) == NULL) {
+			/* not on the card: the built-in one, if any */
+			const unsigned char *mem = NULL;
+			size_t len = 0;
+
+			if (strcmp(resname, "sans_serif.ttf") == 0) {
+				mem = ns_font_sans; len = ns_font_sans_len;
+			} else if (strcmp(resname, "sans_serif_bold.ttf") == 0) {
+				mem = ns_font_sans_bold; len = ns_font_sans_bold_len;
+			} else if (strcmp(resname, "monospace.ttf") == 0) {
+				mem = ns_font_mono; len = ns_font_mono_len;
+			}
+			if (mem == NULL) {
+				free(newf);
+				return NULL;
+			}
+			newf->mem = mem;
+			newf->memlen = len;
+			snprintf(buf, sizeof buf, "built-in %s", resname);
+		}
+#else
 		filepath_sfind(respaths, buf, fontname);
+#endif
                 newf->fontfile = strdup(buf);
         }
 
@@ -148,7 +193,14 @@ bool fb_font_init(void)
 {
         FT_Error error;
         FT_ULong max_cache_size;
-        FT_UInt max_faces = 6;
+#ifdef NETSURF_PAPP
+        /* every face + the fallback open at once, and the sizes of a page: a size
+         * pushed out of the cache is set up again (autohinter metrics) on its
+         * next glyph */
+        FT_UInt max_faces = FB_FACE_COUNT + 2, max_sizes = 24;
+#else
+        FT_UInt max_faces = 6, max_sizes = 0;
+#endif
 	fb_faceid_t *fb_face;
 
         /* freetype library initialise */
@@ -169,7 +221,7 @@ bool fb_font_init(void)
         /* cache manager initialise */
         error = FTC_Manager_New(library, 
                                 max_faces, 
-                                0, 
+                                max_sizes, 
                                 max_cache_size, 
                                 ft_face_requester, 
                                 NULL, 
@@ -303,6 +355,10 @@ bool fb_font_init(void)
 	}
 
         
+#ifdef NETSURF_PAPP
+	fb_fallback_face = fb_new_face(NULL, "fallback.ttf", "fallback.ttf");
+#endif
+
         /* set the default render mode */
         if (nsoption_bool(fb_font_monochrome) == true)
                 ft_load_type = FT_LOAD_MONOCHROME; /* faster but less pretty */
@@ -320,6 +376,13 @@ bool fb_font_finalise(void)
         FTC_Manager_Done(ft_cmanager);
         FT_Done_FreeType(library);
 
+#ifdef NETSURF_PAPP
+	if (fb_fallback_face != NULL) {
+		free(fb_fallback_face->fontfile);
+		free(fb_fallback_face);
+		fb_fallback_face = NULL;
+	}
+#endif
 	for (i = 0; i < FB_FACE_COUNT; i++) {
 		if (fb_faces[i] == NULL)
 			continue;
@@ -413,6 +476,22 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 
         glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
 			fb_face->cidx, ucs4);
+#ifdef NETSURF_PAPP
+	/* a character this face lacks (DejaVu Serif has no Hebrew ...): the sans
+	 * face, then the card's fallback.ttf */
+	if (glyph_index == 0 && ucs4 > 0x20) {
+		fb_faceid_t *alt[2] = { fb_faces[FB_FACE_SANS_SERIF], fb_fallback_face };
+
+		for (int i = 0; i < 2 && glyph_index == 0; i++) {
+			if (alt[i] == NULL || alt[i] == fb_face)
+				continue;
+			glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache,
+					(FTC_FaceID)alt[i], alt[i]->cidx, ucs4);
+			if (glyph_index != 0)
+				srec.face_id = (FTC_FaceID)alt[i];
+		}
+	}
+#endif
 
         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
                                             &srec, 
@@ -470,8 +549,12 @@ fb_font_position(const plot_font_style_t *fstyle,
                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
                 glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
+                if (glyph == NULL) {
+#ifdef NETSURF_PAPP
+                        nxtchr = utf8_next(string, length, nxtchr);
+#endif
                         continue;
+                }
 
                 *actual_x += glyph->advance.x >> 16;
                 if (*actual_x > x)
@@ -528,8 +611,12 @@ fb_font_split(const plot_font_style_t *fstyle,
                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
                 glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
+                if (glyph == NULL) {
+#ifdef NETSURF_PAPP
+                        nxtchr = utf8_next(string, length, nxtchr);
+#endif
                         continue;
+                }
 
                 if (ucs4 == 0x20) {
                         last_space_x = *actual_x;

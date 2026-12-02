@@ -61,6 +61,9 @@
 #include "html/private.h"
 #include "html/dom_event.h"
 #include "html/css.h"
+#ifdef NETSURF_PAPP
+#include "css/select.h"
+#endif
 #include "html/object.h"
 #include "html/html_save.h"
 #include "html/interaction.h"
@@ -363,6 +366,10 @@ void html_finish_conversion(html_content *htmlc)
 	 * would break badly.
 	 */
 	if (htmlc->select_ctx != NULL) {
+#ifdef NETSURF_PAPP
+		/* a style sheet a script added: the selection context is made again by html_css; lay out */
+		html_schedule_rebuild(htmlc);
+#endif
 		NSLOG(netsurf, INFO,
 				"Ignoring style change: NS layout is static.");
 		return;
@@ -1138,6 +1145,137 @@ void html__redraw_a_box(struct html_content *html, struct box *box)
 			box->padding[TOP] + box->height + box->padding[BOTTOM]);
 }
 
+#ifdef NETSURF_PAPP
+/*
+ * NETSURF_PAPP: dynamic pages. NetSurf 3.11 makes its box tree once, when parsing ends, so what a script
+ * changed later (timers, events, clicks) never showed. A change in the DOM after that schedules a rebuild:
+ * the whole box tree made again from the DOM (dom_to_box_sync, styles selected again), then laid out at
+ * the current size. The old tree and its objects are freed only once the new one is ready. Form controls
+ * belong to their DOM nodes and are kept (a text field keeps its text widget, caret and all).
+ */
+#define HTML_REBUILD_DELAY_MS 30
+
+static void html_rebuild(void *p);
+
+static void html_free_object_list(html_content *c, struct content_html_object *list)
+{
+	struct content_html_object *keep = c->object_list;
+
+	c->object_list = list;
+	html_object_free_objects(c);
+	c->object_list = keep;
+}
+
+static void html_rebuild_done(html_content *c, bool success)
+{
+	int *old_bctx = c->rebuild_old_bctx;
+	struct content_html_object *old_objects = c->rebuild_old_objects;
+	dom_node *focus_node = NULL;
+	struct box *box;
+
+	c->box_conversion_context = NULL;
+	c->rebuild_old_bctx = NULL;
+	c->rebuild_old_objects = NULL;
+
+	if (!success) {
+		/* out of memory: the old tree stays (the half-made one is left allocated, nodes point into it) */
+		NSLOG(netsurf, WARNING, "rebuild of the box tree failed");
+		c->bctx = old_bctx;
+		c->object_list = old_objects;
+		return;
+	}
+
+	/* what pointed into the old tree */
+	if (c->focus_type == HTML_FOCUS_TEXTAREA && c->focus_owner.textarea != NULL) {
+		focus_node = c->focus_owner.textarea->node;
+	}
+	if (c->selection_type == HTML_SELECTION_SELF) {
+		selection_clear(c->sel, false);
+	}
+	c->selection_type = HTML_SELECTION_NONE;
+	c->selection_owner.none = true;
+	c->drag_type = HTML_DRAG_NONE;
+	c->drag_owner.no_owner = true;
+	c->focus_type = HTML_FOCUS_SELF;
+	c->focus_owner.self = true;
+	if (focus_node != NULL) {
+		box = box_for_node(focus_node);
+		if (box != NULL && box->gadget != NULL && box->gadget->data.text.ta != NULL) {
+			c->focus_type = HTML_FOCUS_TEXTAREA;
+			c->focus_owner.textarea = box;
+			c->selection_type = HTML_SELECTION_TEXTAREA;
+			c->selection_owner.textarea = box;
+		} else {
+			union content_msg_data msg_data;
+			msg_data.caret.type = CONTENT_CARET_REMOVE;
+			content_broadcast(&c->base, CONTENT_MSG_CARET, &msg_data);
+		}
+	}
+
+	talloc_free(old_bctx);
+	html_free_object_list(c, old_objects);
+	imagemap_destroy(c);
+	imagemap_extract(c);
+
+	c->rebuilding = false;
+	if (content__get_status(&c->base) == CONTENT_STATUS_READY ||
+	    content__get_status(&c->base) == CONTENT_STATUS_DONE) {
+		content__reformat(&c->base, false, c->base.available_width, c->base.available_height);
+	}
+}
+
+static void html_rebuild(void *p)
+{
+	html_content *c = p;
+	dom_node *html = NULL;
+	content_status status = content__get_status(&c->base);
+	nserror err;
+
+	if (c->aborted || c->layout == NULL ||
+	    (status != CONTENT_STATUS_READY && status != CONTENT_STATUS_DONE)) {
+		return;
+	}
+	if (c->box_conversion_context != NULL || c->reflowing || c->base.locked ||
+	    c->visible_select_menu != NULL) {
+		/* busy, or a select menu is open: later */
+		guit->misc->schedule(100, html_rebuild, c);
+		return;
+	}
+	if (dom_document_get_document_element(c->document, (void *) &html) != DOM_NO_ERR || html == NULL) {
+		return;
+	}
+
+	nscss_forget_node_data(html);
+	c->rebuilding = true;
+	c->rebuild_old_bctx = c->bctx;
+	c->rebuild_old_objects = c->object_list;
+	c->bctx = NULL;
+	c->object_list = NULL;
+	c->num_objects = 0;
+
+	err = dom_to_box_sync(html, c, html_rebuild_done, &c->box_conversion_context);
+	dom_node_unref(html);
+	if (err != NSERROR_OK) {
+		c->bctx = c->rebuild_old_bctx;
+		c->object_list = c->rebuild_old_objects;
+		c->rebuild_old_bctx = NULL;
+		c->rebuild_old_objects = NULL;
+	}
+	c->rebuilding = false;
+}
+
+/* exported function documented in html/private.h */
+void html_schedule_rebuild(html_content *c)
+{
+	if (c->rebuilding || c->layout == NULL || c->aborted ||
+	    c->iframe != NULL || c->frameset != NULL) {
+		/* during the first conversion (it sees the change), or a page with frames (made once) */
+		return;
+	}
+	guit->misc->schedule(HTML_REBUILD_DELAY_MS, html_rebuild, c);
+}
+#endif
+
 static void html_destroy_frameset(struct content_html_frames *frameset)
 {
 	int i;
@@ -1203,6 +1341,10 @@ static void html_destroy(struct content *c)
 {
 	html_content *html = (html_content *) c;
 	struct form *f, *g;
+
+#ifdef NETSURF_PAPP
+	guit->misc->schedule(-1, html_rebuild, html);
+#endif
 
 	NSLOG(netsurf, INFO, "content %p", c);
 

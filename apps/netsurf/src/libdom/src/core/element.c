@@ -1676,6 +1676,16 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 		if (err != DOM_NO_ERR)
 			return err;
 
+#ifdef NETSURF_PAPP
+		/* the class list is cached: made again for the new value (it was kept from the first one, so a
+		 * script's className = .. never changed what CSS saw) */
+		if (namespace == NULL && dom_string_isequal(name, doc->class_string)) {
+			err = _dom_element_create_classes(element, dom_string_data(value));
+			if (err != DOM_NO_ERR)
+				return err;
+		}
+#endif
+
 		success = true;
 		err = _dom_dispatch_subtree_modified_event(doc,
 				(dom_event_target *) e, &success);

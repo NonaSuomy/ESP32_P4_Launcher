@@ -1228,6 +1228,13 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
  * Convert an ELEMENT node to a box tree fragment,
  * then schedule conversion of the next ELEMENT node
  */
+#ifdef NETSURF_PAPP
+static bool s_box_sync;		/* dom_to_box_sync: no yielding */
+#define BOX_SYNC s_box_sync
+#else
+#define BOX_SYNC false
+#endif
+
 static void convert_xml_to_box(struct box_construct_ctx *ctx)
 {
 	dom_node *next;
@@ -1305,7 +1312,7 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 			free(ctx);
 			return;
 		}
-	} while (++num_processed < max_processed_before_yield);
+	} while (BOX_SYNC || ++num_processed < max_processed_before_yield);
 
 	/* More work to do: schedule a continuation */
 	guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
@@ -1347,6 +1354,40 @@ dom_to_box(dom_node *n,
 	return guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
 }
 
+
+#ifdef NETSURF_PAPP
+/* exported function documented in html/box_construct.h */
+nserror
+dom_to_box_sync(dom_node *n,
+		html_content *c,
+		box_construct_complete_cb cb,
+		void **box_conversion_context)
+{
+	struct box_construct_ctx *ctx;
+
+	if (c->bctx == NULL) {
+		c->bctx = talloc_zero(0, int);
+		if (c->bctx == NULL) {
+			return NSERROR_NOMEM;
+		}
+	}
+	ctx = malloc(sizeof(*ctx));
+	if (ctx == NULL) {
+		return NSERROR_NOMEM;
+	}
+	ctx->content = c;
+	ctx->n = dom_node_ref(n);
+	ctx->root_box = NULL;
+	ctx->cb = cb;
+	ctx->bctx = c->bctx;
+	*box_conversion_context = ctx;
+
+	s_box_sync = true;
+	convert_xml_to_box(ctx);	/* calls cb and frees ctx */
+	s_box_sync = false;
+	return NSERROR_OK;
+}
+#endif
 
 /* exported function documented in html/box_construct.h */
 nserror cancel_dom_to_box(void *box_conversion_context)

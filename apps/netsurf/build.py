@@ -4,12 +4,18 @@
 
 src/  = upstream NetSurf + its libraries from netsurf-all-3.11.tar.gz (download.netsurf-browser.org),
         only what this build uses, with small patches marked NETSURF_PAPP (README.md lists them);
-        stb_image.h (public domain) for PNG and JPEG; libexpat 2.6.4 (MIT) for SVG.
-gen/  = files NetSurf makes at build time with host tools (gperf, perl, a host compiler):
-        committed, remade by tools/regen.sh after updating src/.
+        stb_image.h (public domain) for PNG and JPEG; libexpat 2.6.4 (MIT) for SVG;
+        FreeType 2.13.3 (FTL) for text: TrueType + autohinter + cache only (ftmodule.h, ftoption.h).
+fonts/ = DejaVu Sans, Sans Bold, Sans Mono, built into the app (fontdata.S, .incbin); the card's
+        /sd/netsurf/fonts adds the others.
+gen/  = files NetSurf makes at build time with host tools (gperf, perl, a host compiler, nsgenbind):
+        committed, remade by tools/regen.sh after updating src/. gen/netsurf/duktape = the JavaScript
+        bindings (nsgenbind from the WebIDL + .bnd files).
 frontend/ = the launcher side: libnsfb surface on DISP + input (nsfb_papp.c), http(s) fetcher on
         NET (fetch_papp.c), PNG/JPEG handler (stbimage.c), built-in resources, app entry.
-No JavaScript (NetSurf's duktape engine is left out)."""
+JavaScript: NetSurf's DOM bindings (nsgenbind's Duktape output) on QuickJS (quickjs-ng 0.18, src/quickjs,
+ES2023) through qjs/duk_qjs.c, the part of Duktape's C API they use; on by default (enable_javascript:0
+in /sd/netsurf/Choices turns it off). --duktape = NetSurf's own Duktape 2 (ES5) instead."""
 import glob
 import os
 import sys
@@ -53,6 +59,12 @@ LIBS += files(S, "libnsutils/src/*.c", "libnsbmp/src/libnsbmp.c", "libnsgif/src/
 LIBS += files(S, "libnsfb/src/libnsfb.c", "libnsfb/src/dump.c", "libnsfb/src/cursor.c",
               "libnsfb/src/palette.c", "libnsfb/src/surface/surface.c",
               "libnsfb/src/surface/ram.c")   # ram = bitmaps
+FT = os.path.join(S, "freetype")
+FREETYPE = [os.path.join(FT, "src", f) for f in
+            ("base/ftsystem.c", "base/ftinit.c", "base/ftdebug.c", "base/ftbase.c", "base/ftbitmap.c",
+             "base/ftglyph.c", "truetype/truetype.c", "sfnt/sfnt.c", "autofit/autofit.c", "smooth/smooth.c",
+             "raster/raster.c", "cache/ftcache.c")]
+LIBS += FREETYPE
 LIBS += [os.path.join(S, "libnsfb/src/plot", f) for f in
          ("api.c", "util.c", "generic.c", "32bpp-xrgb8888.c", "32bpp-xbgr8888.c", "16bpp.c", "8bpp.c")]
 
@@ -64,7 +76,18 @@ CORE += [os.path.join(N, "content", f) for f in
 CORE += files(N, "content/fetchers/data.c", "content/fetchers/resource.c", "content/fetchers/about/*.c",
               "content/fetchers/file/*.c")
 CORE += files(N, "content/handlers/css/*.c", "content/handlers/html/*.c", "content/handlers/text/*.c",
-              "content/handlers/javascript/fetcher.c", "content/handlers/javascript/none/none.c")
+              "content/handlers/javascript/fetcher.c", "content/handlers/javascript/content.c",
+              "content/handlers/javascript/duktape/dukky.c")
+CORE += files(G, "netsurf/duktape/*.c")
+JS_BINDINGS = [os.path.join(N, "content/handlers/javascript/duktape/dukky.c")] + files(G, "netsurf/duktape/*.c")
+DUKTAPE = "--duktape" in sys.argv
+Q = os.path.join(S, "quickjs")
+QJS = os.path.join(HERE, "qjs")
+QUICKJS = [os.path.join(Q, f) for f in ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")] +           [os.path.join(QJS, "duk_qjs.c")]
+if DUKTAPE:
+    CORE += [os.path.join(N, "content/handlers/javascript/duktape/duktape.c")]
+else:
+    CORE += QUICKJS
 CORE += [os.path.join(N, "content/handlers/image", f) for f in
          ("image.c", "image_cache.c", "bmp.c", "gif.c", "ico.c", "svg.c")]
 CORE += files(N, "desktop/*.c")
@@ -72,17 +95,18 @@ CORE += files(N, "utils/*.c", "utils/http/*.c", "utils/nsurl/*.c")
 FB = os.path.join(N, "frontends", "framebuffer")
 CORE += [os.path.join(FB, f) for f in
          ("gui.c", "framebuffer.c", "schedule.c", "bitmap.c", "fetch.c", "findfile.c", "corewindow.c",
-          "local_history.c", "clipboard.c", "font_internal.c")]
+          "local_history.c", "clipboard.c", "font_freetype.c")]
 CORE += [os.path.join(FB, "fbtk", f) for f in
          ("fbtk.c", "event.c", "fill.c", "bitmap.c", "user.c", "window.c", "text.c", "scroll.c", "osk.c")]
-CORE += files(G, "netsurf/image-*.c", "netsurf/font-ns-sans.c", "netsurf/resources.c")
+CORE += files(G, "netsurf/image-*.c", "netsurf/resources.c")
 
-OURS = files(F, "main_papp.c", "nsfb_papp.c", "fetch_papp.c", "stbimage.c", "posix_papp.c", "fb_path.c")
+OURS = files(F, "main_papp.c", "nsfb_papp.c", "fetch_papp.c", "stbimage.c", "posix_papp.c", "fb_path.c",
+             "media_net.c", "media_mp4.c", "media_play.c")
 
 # public headers of the libraries (namespaced: <libcss/..>, <dom/..>, ...): every file
 INCLUDES = [os.path.join(F, "compat"), os.path.join(S, "stb")] + [os.path.join(S, lib, "include") for lib in
             ("libwapcaplet", "libparserutils", "libhubbub", "libdom", "libcss", "libnsutils", "libnsbmp",
-             "libnsgif", "libnspsl", "libutf8proc", "libnsfb", "libsvgtiny")] + [os.path.join(S, "expat", "lib")] + [os.path.join(S, "libutf8proc", "src")]
+             "libnsgif", "libnspsl", "libutf8proc", "libnsfb", "libsvgtiny", "freetype")] + [os.path.join(S, "expat", "lib")] + [os.path.join(S, "libutf8proc", "src")]
 
 # NetSurf's own layout ("utils/..", "content/..", "desktop/.."): only for NetSurf's files, as the
 # libraries have headers of the same names under their src/
@@ -104,7 +128,7 @@ PER_LIB_INC = {
 }
 
 DEFS = [
-    "NETSURF_PAPP", "NDEBUG", 'NETSURF_PAPP_DIR="/sd/netsurf"',
+    "NETSURF_PAPP", "NDEBUG", "FB_USE_FREETYPE", 'NETSURF_PAPP_DIR="/sd/netsurf"',
     "nsframebuffer", "small", "_GNU_SOURCE", "_DEFAULT_SOURCE", "_POSIX_C_SOURCE=200809L",
     "WITH_BMP", "WITH_GIF", "WITH_NS_SVG", "HAVE_EXPAT_CONFIG_H", "WITH_NSPSL", "WITH_UTF8PROC",
     "WITHOUT_ICONV_FILTER", "UTF8PROC_STATIC",
@@ -118,9 +142,30 @@ DEFS = [
     'NETSURF_FB_FONT_SERIF="DejaVuSerif.ttf"', 'NETSURF_FB_FONT_SERIF_BOLD="DejaVuSerif-Bold.ttf"',
     'NETSURF_FB_FONT_MONOSPACE="DejaVuSansMono.ttf"', 'NETSURF_FB_FONT_MONOSPACE_BOLD="DejaVuSansMono-Bold.ttf"',
     'NETSURF_FB_FONT_CURSIVE="Comic_Sans_MS.ttf"', 'NETSURF_FB_FONT_FANTASY="Impact.ttf"',
-    "PAPP_HEAP_ARENA_MB=22",
+    "PAPP_HEAP_ARENA_MB=18", "PAPP_HEAP_ARENA_FIRST_MB=3", "PAPP_HEAP_ARENA_STEP_MB=1",
+    "DUK_OPT_HAVE_CUSTOM_H",                               # duktape/duk_custom.h: NetSurf's Duktape settings
     "_ALIGNED=__attribute__((aligned))", "STMTEXPR=1",     # NetSurf buildsystem Makefile.gcc
 ]
+
+
+FONTS = [("ns_font_sans", "DejaVuSans.ttf"), ("ns_font_sans_bold", "DejaVuSans-Bold.ttf"),
+         ("ns_font_mono", "DejaVuSansMono.ttf")]
+
+
+def font_data():
+    """fontdata.S: the built-in fonts as read-only data (.incbin, absolute paths)."""
+    out = os.path.join(ROOT, "build", "apps", "netsurf_gen")
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, "fontdata.S")
+    text = ["/* made by apps/netsurf/build.py */", '.section .rodata.ns_fonts, "a"']
+    for sym, ttf in FONTS:
+        f = os.path.join(HERE, "fonts", ttf).replace("\\", "/")
+        text += [f".global {sym}", ".balign 4", f"{sym}:", f'.incbin "{f}"', f"{sym}_end:",
+                 f".global {sym}_len", ".balign 4", f"{sym}_len:", f".word {sym}_end - {sym}"]
+    text = "\n".join(text) + "\n"
+    if not os.path.exists(path) or open(path).read() != text:
+        open(path, "w").write(text)
+    return path
 
 
 def main():
@@ -132,13 +177,21 @@ def main():
             per_file[src] = ["-I" + os.path.join(S, d) for d in PER_LIB_INC[lib]]
     for src in CORE + OURS:
         per_file[src] = ["-I" + d for d in NS_INC]
+    for src in FREETYPE:
+        per_file[src] = ["-DFT2_BUILD_LIBRARY"]
+    if not DUKTAPE:
+        for src in JS_BINDINGS:                 # the Duktape API from qjs/duk_qjs.h
+            per_file[src] += ["-include", os.path.join(QJS, "duk_qjs.h")]
+        for src in QUICKJS:
+            per_file[src] = ["-std=gnu11", "-I" + Q, "-I" + QJS, "-D_GNU_SOURCE",
+                             "-D__STDC_NO_ATOMICS__=1"]   # no Atomics (pthreads, 64-bit atomics)
     per_file[os.path.join(FB, "gui.c")] += ["-Dmain=netsurf_fb_main"]
     gen_css = os.path.join(G, "libcss")
     for src in LIBS:
         if src.startswith(gen_css):
             per_file[src] = ["-I" + os.path.join(S, d) for d in PER_LIB_INC["libcss"]]
     flags = ["-std=gnu99", "-O2", "-w", "-fno-strict-aliasing", "-Wno-error=incompatible-pointer-types"] + ["-D" + d for d in DEFS]
-    papp_build.build("netsurf", OURS + LIBS + CORE, includes=INCLUDES, libc=True,
+    papp_build.build("netsurf", OURS + LIBS + CORE + [font_data()], includes=INCLUDES, libc=True,
                      extra_cflags=flags, per_file_cflags=per_file, icon_dir=HERE, version_dir=HERE)
 
 

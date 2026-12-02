@@ -12,7 +12,7 @@
 
 #include <papp/papp.h>
 
-PAPP_MANIFEST(.id = "netsurf.browser", .name = "NetSurf", .version = PAPP_APP_VERSION, .main_stack = 65536);
+PAPP_MANIFEST(.id = "netsurf.browser", .name = "NetSurf", .version = PAPP_APP_VERSION, .main_stack = 262144);   /* QuickJS recurses on the C stack (duk_qjs.c: 192 KB for scripts) */
 
 int netsurf_fb_main(int argc, char **argv);    /* frontends/framebuffer/gui.c's main */
 

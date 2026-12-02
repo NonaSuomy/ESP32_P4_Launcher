@@ -53,7 +53,16 @@ static struct search_web_ctx_s {
 } search_web_ctx;
 
 
+#ifdef NETSURF_PAPP
+/* Google's results page needs JavaScript (since 2025), so do Mojeek's and DuckDuckGo
+ * html's bot checks; DuckDuckGo Lite and Bing (in English: the IP picks the language,
+ * the built-in font has Latin only) work without it */
+static const char *default_providers =
+	"DuckDuckGo|lite.duckduckgo.com|https://lite.duckduckgo.com/lite/?q=%s|https://duckduckgo.com/favicon.ico|\n"
+	"Bing|www.bing.com|https://www.bing.com/search?q=%s&setlang=en-US&mkt=en-US|https://www.bing.com/favicon.ico|\n";
+#else
 static const char *default_providers = "Google|www.google.com|https://www.google.com/search?q=%s|https://www.google.com/favicon.ico|\n";
+#endif
 
 static const char *default_search_icon_url = "resource:icons/search.png";
 

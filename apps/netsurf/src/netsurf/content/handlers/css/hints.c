@@ -1669,6 +1669,9 @@ css_error node_presentational_hint(void *pw, void *node,
 	case DOM_HTML_ELEMENT_TYPE_EMBED:
 	case DOM_HTML_ELEMENT_TYPE_IFRAME:
 	case DOM_HTML_ELEMENT_TYPE_OBJECT:
+#ifdef NETSURF_PAPP
+	case DOM_HTML_ELEMENT_TYPE_VIDEO:	/* width / height: the poster's size */
+#endif
 		css_hint_height(pw, node);
 		css_hint_width(pw, node);
 		css_hint_vertical_align_replaced(pw, node);

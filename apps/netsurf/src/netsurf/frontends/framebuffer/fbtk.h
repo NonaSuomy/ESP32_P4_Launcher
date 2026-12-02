@@ -611,6 +611,15 @@ void map_osk(void);
 #ifdef NETSURF_PAPP
 void unmap_osk(void);
 bool osk_mapped(void);
+/** the keyboard's height while it is shown, else 0 */
+int osk_height(void);
+/** the keyboard's top edge on the screen while it is shown, else INT_MAX */
+int osk_top(void);
+/** gui.c: the keyboard went away (pages scrolled past their end for it go back) */
+void fb_osk_unmapped(void);
+/** select a writable text's whole text (caret at the end): the next typed
+ * character replaces it, backspace clears it, an arrow key keeps it */
+void fbtk_text_select_all(fbtk_widget_t *widget);
 #endif
 
 #endif

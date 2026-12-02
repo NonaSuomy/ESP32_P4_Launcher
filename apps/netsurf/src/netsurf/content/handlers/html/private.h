@@ -124,6 +124,13 @@ typedef struct html_content {
 	/** Whether an initial layout has been done */
 	bool had_initial_layout;
 
+#ifdef NETSURF_PAPP
+	/** NETSURF_PAPP: the box tree is being made again (a script changed the document) */
+	bool rebuilding;
+	int *rebuild_old_bctx;
+	struct content_html_object *rebuild_old_objects;
+#endif
+
 	/** Whether scripts are enabled for this content */
 	bool enable_scripting;
 
@@ -227,6 +234,14 @@ extern bool html_redraw_debug;
  * \param box The box to redraw.
  */
 void html__redraw_a_box(html_content *htmlc, struct box *box);
+
+#ifdef NETSURF_PAPP
+/**
+ * A script changed the document after its layout was made: the box tree is made again from the DOM
+ * (styles selected again) and laid out, a moment later (changes close together make one rebuild).
+ */
+void html_schedule_rebuild(html_content *htmlc);
+#endif
 
 
 /**

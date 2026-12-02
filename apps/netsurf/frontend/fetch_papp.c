@@ -83,6 +83,7 @@ static volatile bool s_quit;
 static int s_registered;
 static const papp_if_net_t *s_net;
 static unsigned s_gen;              /* changes when s_active changes */
+static volatile bool s_paused;      /* the media player has the network: no new fetches, no idle connections */
 
 /* ── events (worker -> main) ── */
 static void ev_push(struct pf *f, int type, int err, int status, const void *data, size_t len)
@@ -133,7 +134,7 @@ static void conn_close(struct conn *c)
     c->have = c->pos = 0;
 }
 
-static int conn_open(struct conn *c, struct pf *f)
+static int conn_open_once(struct conn *c, struct pf *f)
 {
     int err = 0;
     conn_close(c);
@@ -159,6 +160,30 @@ static int conn_open(struct conn *c, struct pf *f)
     c->port = f->port;
     c->tls = f->https;
     return PAPP_E_OK;
+}
+
+/* A lookup or connect made while Wi-Fi is down (the access point dropped the link,
+ * the launcher rejoins in a few seconds) fails at once: wait for the network and
+ * try again instead of showing "Server name not found". */
+static int conn_open(struct conn *c, struct pf *f)
+{
+    int err = conn_open_once(c, f);
+    for (int tries = 0; tries < 2 && !f->abort; tries++) {
+        if (err != PAPP_E_DNS && err != PAPP_E_NOT_CONNECTED && err != PAPP_E_RESET &&
+            err != PAPP_E_REFUSED && err != PAPP_E_IO)
+            break;
+        papp_log("fetch: %s: error %d, waiting for the network\n", f->host, err);
+        bool up = false;
+        for (int i = 0; i < 10 && !f->abort && !up; i++)
+            up = s_net->up(1000) == PAPP_E_OK;
+        if (!up || f->abort)
+            break;
+        papp_delay_ms(1000);            /* link back: give DNS a moment */
+        if (f->abort)
+            break;
+        err = conn_open_once(c, f);
+    }
+    return err;
 }
 
 static int conn_send(struct conn *c, const void *p, size_t n)
@@ -330,8 +355,17 @@ static int worker(void *arg)
 {
     struct conn *c = arg;
     while (!s_quit) {
+        if (s_paused) {
+            conn_close(c);              /* the launcher allows an app two TLS sessions */
+            papp_delay_ms(50);
+            continue;
+        }
         if (!papp_sem_take(s_work, 500))
             continue;
+        if (s_paused) {
+            papp_sem_give(s_work);      /* leave the job for later */
+            continue;
+        }
         papp_mutex_lock(s_lock);
         struct pf *f = s_pending_h;
         if (f) {
@@ -387,6 +421,12 @@ static void pf_destroy(struct pf *f)
     free(f->location);
     free(f->realm);
     free(f);
+}
+
+/* the media player: no fetches while it streams, and the workers' idle connections closed */
+void fetch_papp_pause(bool pause)
+{
+    s_paused = pause;
 }
 
 static bool papp_fetch_initialise(lwc_string *scheme)

@@ -206,7 +206,9 @@ apps/<emu>/               Emulators, cores copied from RetroESP32_P4, each with 
                           `python apps/build_all.py [name ...]` builds every app with a build.py
 apps/netsurf/             NetSurf 3.11 web browser from upstream source (README.md: sources, patches marked NETSURF_PAPP,
                           controls); libnsfb surface on DISP, http(s) fetcher on NET (2 workers), stb_image PNG/JPEG, SVG via
-                          libsvgtiny + expat + own path plotter; no JavaScript; gen/ = host-tool output (tools/regen.sh);
+                          libsvgtiny + expat + own path plotter; JavaScript = QuickJS (src/quickjs, quickjs-ng 0.18) under NetSurf's
+                          Duktape DOM bindings through qjs/duk_qjs.c (Duktape's C API on QuickJS; build.py --duktape = the old engine),
+                          module scripts skipped; gen/ = host-tool output (tools/regen.sh);
                           heap = -DPAPP_HEAP_ARENA_MB (SDK libc_glue: TLSF in PSRAM, runtime/tlsf; newlib's nano malloc went quadratic)
 apps/common/odroid/       RetroESP32 odroid_* / app_common / FreeRTOS / ESP-IDF shims on the SDK, so the cores
                           and their *_run.c build unchanged; emu_main.c (browser → EMU_RUN; Exit game → PAPP_EXIT_RELAUNCH = back to the browser), emubuild.py;

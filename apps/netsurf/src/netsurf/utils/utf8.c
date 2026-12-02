@@ -152,6 +152,92 @@ static inline void utf8_clear_cd_cache(void)
 	last_cd.cd = 0;
 }
 
+#ifdef NETSURF_PAPP
+/* newlib's iconv here opens no encoding at all, so a form sent from a UTF-8 page failed
+ * ("UTF-8//TRANSLIT" from "UTF-8" = "no memory": Google's search did nothing). UTF-8 and
+ * Latin-1 (+ US-ASCII, windows-1252 as Latin-1) are converted here; a character Latin-1
+ * lacks becomes '?' with //TRANSLIT, else the conversion fails. */
+static int papp_cs_class(const char *enc, bool *translit)
+{
+	char name[32];
+	size_t n = 0, i = 0;
+	const char *sl = strstr(enc, "//");
+	size_t len = sl ? (size_t)(sl - enc) : strlen(enc);
+	*translit = sl != NULL && strcasecmp(sl, "//TRANSLIT") == 0;
+	for (; i < len && n < sizeof(name) - 1; i++)
+		if (enc[i] != '-' && enc[i] != '_')
+			name[n++] = (enc[i] >= 'A' && enc[i] <= 'Z') ? enc[i] + 32 : enc[i];
+	name[n] = 0;
+	if (strcmp(name, "utf8") == 0)
+		return 1;
+	if (strcmp(name, "iso88591") == 0 || strcmp(name, "latin1") == 0 ||
+	    strcmp(name, "l1") == 0 || strcmp(name, "usascii") == 0 ||
+	    strcmp(name, "ascii") == 0 || strcmp(name, "windows1252") == 0 ||
+	    strcmp(name, "cp1252") == 0)
+		return 2;
+	return 0;
+}
+
+/* NSERROR_NOT_FOUND = not an encoding pair this handles (iconv is tried) */
+static nserror papp_convert(const char *s, size_t slen, const char *from, const char *to,
+			    char **result_out, size_t *result_len_out)
+{
+	bool tr_from, tr_to;
+	int cf = papp_cs_class(from, &tr_from), ct = papp_cs_class(to, &tr_to);
+	char *out, *o;
+	size_t i;
+
+	if (cf == 0 || ct == 0)
+		return NSERROR_NOT_FOUND;
+	out = o = malloc(slen * 2 + 4);
+	if (out == NULL)
+		return NSERROR_NOMEM;
+	if (cf == ct) {
+		memcpy(out, s, slen);
+		o += slen;
+	} else if (cf == 2) {                   /* Latin-1 -> UTF-8 */
+		for (i = 0; i < slen; i++) {
+			unsigned char c = s[i];
+			if (c < 0x80) {
+				*o++ = c;
+			} else {
+				*o++ = 0xc0 | (c >> 6);
+				*o++ = 0x80 | (c & 0x3f);
+			}
+		}
+	} else {                                /* UTF-8 -> Latin-1 */
+		for (i = 0; i < slen; ) {
+			unsigned char c = s[i];
+			uint32_t u;
+			int n;
+			if (c < 0x80) { u = c; n = 1; }
+			else if ((c & 0xe0) == 0xc0) { u = c & 0x1f; n = 2; }
+			else if ((c & 0xf0) == 0xe0) { u = c & 0x0f; n = 3; }
+			else if ((c & 0xf8) == 0xf0) { u = c & 0x07; n = 4; }
+			else { u = 0xfffd; n = 1; }
+			for (int k = 1; k < n; k++) {
+				if (i + k >= slen || (s[i + k] & 0xc0) != 0x80) { u = 0xfffd; n = k; break; }
+				u = (u << 6) | (s[i + k] & 0x3f);
+			}
+			i += n;
+			if (u < 0x100) {
+				*o++ = (char)u;
+			} else if (tr_to) {
+				*o++ = '?';
+			} else {
+				free(out);
+				return NSERROR_BAD_ENCODING;
+			}
+		}
+	}
+	memset(o, 0, 4);
+	*result_out = out;
+	if (result_len_out != NULL)
+		*result_len_out = o - out;
+	return NSERROR_OK;
+}
+#endif
+
 /**
  * obtain a cached conversion descriptor
  *
@@ -173,6 +259,11 @@ get_cached_cd(const char *enc_from, const char *enc_to, iconv_t *cd_out)
 	/* no match, so create a new cd */
 	cd = iconv_open(enc_to, enc_from);
 	if (cd == (iconv_t) -1) {
+#ifdef NETSURF_PAPP
+		/* newlib's iconv knows no encodings here: an unknown one, not "no memory"
+		 * (callers then try their fallback encodings) */
+		return NSERROR_BAD_ENCODING;
+#endif
 		if (errno == EINVAL) {
 			return NSERROR_BAD_ENCODING;
 		}
@@ -257,6 +348,13 @@ utf8_convert(const char *string,
 	}
 
 	in = (char *)string;
+
+#ifdef NETSURF_PAPP
+	res = papp_convert(string, slen, from, to, result_out, result_len_out);
+	if (res != NSERROR_NOT_FOUND) {
+		return res;
+	}
+#endif
 
 	res = get_cached_cd(from, to, &cd);
 	if (res != NSERROR_OK) {

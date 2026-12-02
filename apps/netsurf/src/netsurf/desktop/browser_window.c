@@ -53,6 +53,10 @@
 #include "javascript/js.h"
 
 #include "desktop/browser_private.h"
+#ifdef NETSURF_PAPP
+bool papp_media_wanted(const char *mime, const char *url);
+void papp_media_play_later(const char *url);
+#endif
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
 #include "desktop/download.h"
@@ -678,10 +682,22 @@ browser_window_convert_to_download(struct browser_window *bw,
 
 	assert(root != NULL);
 
+#ifdef NETSURF_PAPP
+	/* video and sound: the frontend's player streams it itself */
+	if (papp_media_wanted(llcache_handle_get_header(stream, "Content-Type"),
+			      nsurl_access(llcache_handle_get_url(stream)))) {
+		papp_media_play_later(nsurl_access(llcache_handle_get_url(stream)));
+		llcache_handle_abort(stream);
+		llcache_handle_release(stream);
+		browser_window_set_status(bw, "");	/* not "Loading" */
+	} else
+#endif
+	{
 	error = download_context_create(stream, root->window);
 	if (error != NSERROR_OK) {
 		llcache_handle_abort(stream);
 		llcache_handle_release(stream);
+	}
 	}
 
 	/* remove content from browser window */

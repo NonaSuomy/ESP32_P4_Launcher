@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include <strings.h> /* NETSURF_PAPP: strncasecmp */
 
 #include "treebuilder/modes.h"
 #include "treebuilder/internal.h"
@@ -250,6 +251,16 @@ hubbub_error process_start_tag(hubbub_treebuilder *treebuilder,
 	hubbub_error err = HUBBUB_OK;
 	element_type type = element_type_from_name(treebuilder,
 			&token->data.tag.name);
+#ifdef NETSURF_PAPP
+	/* HTML5 void elements this tree builder doesn't know: <source> and <track>
+	 * (inside <video>/<audio>) would otherwise swallow the rest of the page */
+	const hubbub_string *tn = &token->data.tag.name;
+	bool void5 = type == UNKNOWN &&
+			((tn->len == 6 && strncasecmp((const char *) tn->ptr, "source", 6) == 0) ||
+			 (tn->len == 5 && strncasecmp((const char *) tn->ptr, "track", 5) == 0));
+#else
+	bool void5 = false;
+#endif
 
 	if (type == HTML) {
 		err = process_html_in_body(treebuilder, token);
@@ -325,7 +336,7 @@ hubbub_error process_start_tag(hubbub_treebuilder *treebuilder,
 	} else if (type == AREA || type == BASEFONT || 
 			type == BGSOUND || type == BR || 
 			type == EMBED || type == IMG || type == INPUT ||
-			type == PARAM || type == SPACER || type == WBR) {
+			type == PARAM || type == SPACER || type == WBR || void5) {
 		err = reconstruct_active_formatting_list(treebuilder);
 		if (err != HUBBUB_OK)
 			return err;

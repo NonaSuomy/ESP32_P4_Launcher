@@ -191,6 +191,35 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 	return sheet;
 }
 
+#ifdef NETSURF_PAPP
+/* exported function documented in css/select.h */
+void nscss_forget_node_data(struct dom_node *node)
+{
+	dom_node *child, *next;
+	dom_node_type type;
+	void *data = NULL;
+
+	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR || type != DOM_ELEMENT_NODE) {
+		return;
+	}
+	if (dom_node_get_user_data(node, corestring_dom___ns_key_libcss_node_data, &data) == DOM_NO_ERR &&
+	    data != NULL) {
+		css_libcss_node_data_handler(&selection_handler, CSS_NODE_MODIFIED, NULL, node, NULL, data);
+	}
+	if (dom_node_get_first_child(node, &child) != DOM_NO_ERR) {
+		return;
+	}
+	while (child != NULL) {
+		nscss_forget_node_data(child);
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(child);
+		child = next;
+	}
+}
+#endif
+
 /* Handler for libcss_node_data, stored as libdom node user data */
 static void nscss_dom_user_data_handler(dom_node_operation operation,
 		dom_string *key, void *data, struct dom_node *src,

@@ -740,10 +740,38 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 			case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 			case DOM_HTML_ELEMENT_TYPE_INPUT:
 				html_texty_element_update(htmlc, (dom_node *)node);
+#ifdef NETSURF_PAPP
+				/* typing in a field (its value): not a layout change */
+				dom_node_unref(node);
+				return;
+#endif
 			default:
 				break;
 			}
 		}
+#ifdef NETSURF_PAPP
+		/* a script changed the document after it was laid out: lay it out again (the head's
+		 * elements have no boxes: not those) */
+		if (htmlc->layout != NULL && !htmlc->rebuilding) {
+			dom_node *n = dom_node_ref(node), *parent;
+			bool shown = false;
+			while (n != NULL) {
+				if (box_for_node(n) != NULL) {
+					shown = true;
+					dom_node_unref(n);
+					break;
+				}
+				if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR) {
+					parent = NULL;
+				}
+				dom_node_unref(n);
+				n = parent;
+			}
+			if (shown) {
+				html_schedule_rebuild(htmlc);
+			}
+		}
+#endif
 		dom_node_unref(node);
 	}
 }

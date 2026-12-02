@@ -49,6 +49,9 @@ static int64_t s_t0;
 
 /* pad */
 static uint32_t s_pad_prev;
+static bool s_wake;             /* a pad/mouse action ran: return so NetSurf redraws */
+static void papp_hook(int action);
+static uint32_t s_btn_down;     /* player 1 presses from the event queue since the last pad poll */
 static int64_t s_pad_last;
 static int s_pad_speed;
 static int s_scroll_acc;
@@ -229,12 +232,16 @@ static void poll_touch(nsfb_t *nsfb)
     }
 }
 
+static uint8_t s_mouse_held;       /* buttons down, as NetSurf was told */
+static uint8_t s_mouse_ignore;     /* down when the media player closed: ignored until let go */
+
 static void poll_mouse(nsfb_t *nsfb)
 {
     papp_mouse_t m;
     if (!papp_input_mouse(&m) || !m.connected)
         return;
-    static uint8_t held;
+    uint8_t btn = m.buttons & ~s_mouse_ignore, clk = m.clicks & ~s_mouse_ignore;
+    s_mouse_ignore &= m.buttons;
     if (m.dx || m.dy) {
         cursor_show(nsfb, true);
         int x = s_px + m.dx, y = s_py + m.dy;
@@ -248,8 +255,8 @@ static void poll_mouse(nsfb_t *nsfb)
         { PAPP_MOUSE_LEFT, NSFB_KEY_MOUSE_1 }, { PAPP_MOUSE_RIGHT, NSFB_KEY_MOUSE_3 },
         { PAPP_MOUSE_MIDDLE, NSFB_KEY_MOUSE_2 } };
     for (unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-        bool now = m.buttons & map[i].bit, was = held & map[i].bit;
-        if ((m.clicks & map[i].bit) && was == now && !now) {   /* short click between two polls */
+        bool now = btn & map[i].bit, was = s_mouse_held & map[i].bit;
+        if ((clk & map[i].bit) && was == now && !now) {   /* short click between two polls */
             key(map[i].code);
         } else if (now && !was) {
             push(NSFB_EVENT_KEY_DOWN, map[i].code, 0);
@@ -257,11 +264,20 @@ static void poll_mouse(nsfb_t *nsfb)
             push(NSFB_EVENT_KEY_UP, map[i].code, 0);
         }
     }
-    held = m.buttons;
-    if ((m.clicks & PAPP_MOUSE_BACK) && nsfb_papp_hook) nsfb_papp_hook(NSFB_PAPP_BACK);
-    if ((m.clicks & PAPP_MOUSE_FORWARD) && nsfb_papp_hook) nsfb_papp_hook(NSFB_PAPP_FORWARD);
+    s_mouse_held = btn;
+    if ((clk & PAPP_MOUSE_BACK) && nsfb_papp_hook) papp_hook(NSFB_PAPP_BACK);
+    if ((clk & PAPP_MOUSE_FORWARD) && nsfb_papp_hook) papp_hook(NSFB_PAPP_FORWARD);
     if (m.wheel) wheel(-m.wheel * 60, false);
     if (m.hwheel) wheel(m.hwheel * 60, true);
+}
+
+/* a pad or mouse button's browser action (back, keyboard, address bar ...): it runs
+ * here, inside the input poll, so make the poll return at once: NetSurf redraws only
+ * after an event (the keyboard took seconds to appear or hide) */
+static void papp_hook(int action)
+{
+    nsfb_papp_hook(action);
+    s_wake = true;
 }
 
 static void poll_keys(void)
@@ -269,6 +285,8 @@ static void poll_keys(void)
     papp_input_event_t ev;
     static uint16_t mods;
     while (papp_input_poll_event(&ev)) {
+        if (ev.type == PAPP_EV_BUTTON_DOWN && ev.device == 0 && ev.code < 32)
+            s_btn_down |= 1u << ev.code;
         if (ev.type == PAPP_EV_KEY_DOWN || ev.type == PAPP_EV_KEY_UP) {
             /* Shift / Ctrl come as the event's modifier bits (not always as key events of
              * their own, e.g. typed text): NetSurf's frontend tracks them by key events */
@@ -299,7 +317,11 @@ static void poll_pad(nsfb_t *nsfb)
         ax = g.lx;
         ay = g.ly;
     }
-    uint32_t pressed = b & ~s_pad_prev, released = s_pad_prev & ~b;
+    /* a press released again while the browser was busy (page layout, a big redraw)
+     * never shows in the sampled state: the event queue still has it */
+    uint32_t pressed = (b | s_btn_down) & ~s_pad_prev;
+    uint32_t released = (s_pad_prev | pressed) & ~b;
+    s_btn_down = 0;
     int64_t now = papp_time_us() / 1000;
     int dt = (int)(now - s_pad_last);
     s_pad_last = now;
@@ -346,16 +368,40 @@ static void poll_pad(nsfb_t *nsfb)
     if (pressed & PAPP_BTN_L1) wheel(-(nsfb->height * 3 / 4), false);
     if (pressed & PAPP_BTN_R1) wheel(nsfb->height * 3 / 4, false);
     if (nsfb_papp_hook) {
-        if (pressed & PAPP_BTN_B) nsfb_papp_hook(NSFB_PAPP_BACK);
-        if (pressed & PAPP_BTN_X) nsfb_papp_hook(NSFB_PAPP_RELOAD);
-        if (pressed & PAPP_BTN_Y) nsfb_papp_hook(NSFB_PAPP_KEYBOARD);
-        if (pressed & PAPP_BTN_START) nsfb_papp_hook(NSFB_PAPP_ADDRESS);
-        if (pressed & PAPP_BTN_SELECT) nsfb_papp_hook(NSFB_PAPP_MENU);
+        if (pressed & PAPP_BTN_B) papp_hook(NSFB_PAPP_BACK);
+        if (pressed & PAPP_BTN_X) papp_hook(NSFB_PAPP_RELOAD);
+        if (pressed & PAPP_BTN_Y) papp_hook(NSFB_PAPP_KEYBOARD);
+        if (pressed & PAPP_BTN_START) papp_hook(NSFB_PAPP_ADDRESS);
+        if (pressed & PAPP_BTN_SELECT) papp_hook(NSFB_PAPP_MENU);
     }
     s_pad_prev = b;
 }
 
 /* ── surface routines ── */
+/* the media player (media_play.c): the browser's surface for its messages, and the
+ * input state set to what is held now, so a button still down when it closes does
+ * nothing in the browser */
+papp_surface_t *nsfb_papp_surface(void)
+{
+    return s_surf;
+}
+
+void nsfb_papp_input_reset(void)
+{
+    papp_input_event_t ev;
+    papp_gamepad_t g;
+    papp_touch_point_t pt[2];
+    while (papp_input_poll_event(&ev)) {}
+    s_btn_down = 0;
+    s_pad_prev = papp_input_gamepad(0, &g) ? g.buttons : 0;
+    s_touching = papp_disp_touch(s_surf, pt, 2) > 0;
+    s_dragging = s_long_done = true;    /* a touch held now is not a tap */
+    papp_mouse_t m;                     /* the same for mouse buttons; clicks dropped */
+    s_mouse_ignore = papp_input_mouse(&m) ? m.buttons : 0;
+    s_mouse_held = 0;
+    s_qhead = s_qtail = 0;
+}
+
 static int papp_defaults(nsfb_t *nsfb)
 {
     papp_disp_info_t di;
@@ -428,6 +474,12 @@ static bool papp_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
         if (s_qhead != s_qtail) {
             *event = s_q[s_qhead];
             s_qhead = (s_qhead + 1) % EVQ;
+            return true;
+        }
+        if (s_wake) {
+            s_wake = false;
+            event->type = NSFB_EVENT_CONTROL;
+            event->value.controlcode = NSFB_CONTROL_TIMEOUT;
             return true;
         }
         int64_t now = papp_time_us() / 1000;

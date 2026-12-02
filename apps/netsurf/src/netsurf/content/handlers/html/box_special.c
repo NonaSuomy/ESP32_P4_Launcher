@@ -27,6 +27,8 @@
  */
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <dom/dom.h>
 
@@ -1228,6 +1230,126 @@ box_image(dom_node *n,
 }
 
 
+#ifdef NETSURF_PAPP
+/* a media URL the player can take: not WebM / Ogg */
+static bool media_playable(const char *src, const char *type)
+{
+	if (type != NULL && type[0] != ' ')
+		return strstr(type, "mp4") || strstr(type, "mpeg") || strstr(type, "aac") ||
+		       strstr(type, "quicktime") || strstr(type, "mp3") || strstr(type, "m4a");
+	return strstr(src, ".webm") == NULL && strstr(src, ".ogg") == NULL &&
+	       strstr(src, ".ogv") == NULL && strstr(src, ".m3u8") == NULL;
+}
+
+/**
+ * Video and audio [HTML 4.8.9]: no scripts and no inline playback, so the element becomes
+ * a link to its media (the frontend's player opens it full screen), shown as the poster
+ * image or as a play button drawn by an SVG of the element's size.
+ */
+static bool
+box_media(dom_node *n,
+	  html_content *content,
+	  struct box *box,
+	  bool *convert_children,
+	  bool video)
+{
+	char *src = NULL, *poster = NULL, *w = NULL, *h = NULL, *controls = NULL;
+	nsurl *url = NULL, *img = NULL;
+	int width, height;
+	char svg[1024];
+
+	if (box->style && ns_computed_display(box->style,
+			box_is_root(n)) == CSS_DISPLAY_NONE)
+		return true;
+	*convert_children = false;		/* the fallback text */
+
+	if (!box_get_attribute(n, "src", content->bctx, &src) ||
+	    !box_get_attribute(n, "poster", content->bctx, &poster) ||
+	    !box_get_attribute(n, "width", content->bctx, &w) ||
+	    !box_get_attribute(n, "height", content->bctx, &h) ||
+	    !box_get_attribute(n, "controls", content->bctx, &controls))
+		return false;
+	if (src != NULL && !media_playable(src, NULL))
+		src = NULL;
+	if (src == NULL) {
+		/* the first <source> the player can take */
+		dom_node *c = NULL, *next;
+		if (dom_node_get_first_child(n, &c) != DOM_NO_ERR)
+			c = NULL;
+		while (c != NULL && src == NULL) {
+			dom_node_type nt;
+			dom_html_element_type tt;
+			if (dom_node_get_node_type(c, &nt) == DOM_NO_ERR &&
+			    nt == DOM_ELEMENT_NODE &&
+			    dom_html_element_get_tag_type(c, &tt) == DOM_NO_ERR &&
+			    tt == DOM_HTML_ELEMENT_TYPE_SOURCE) {
+				char *s = NULL, *t = NULL;
+				if (box_get_attribute(c, "src", content->bctx, &s) &&
+				    box_get_attribute(c, "type", content->bctx, &t) &&
+				    s != NULL && media_playable(s, t))
+					src = s;
+			}
+			if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+				next = NULL;
+			dom_node_unref(c);
+			c = next;
+		}
+		if (c != NULL)
+			dom_node_unref(c);
+	}
+	if (!video && controls == NULL)
+		return true;			/* <audio> without controls shows nothing */
+	if (src == NULL || nsurl_join(content->base_url, src, &url) != NSERROR_OK)
+		return true;
+	if (box->href != NULL)
+		nsurl_unref(box->href);
+	box->href = url;
+
+	if (nsoption_bool(foreground_images) == false)
+		return true;
+	if (video && poster != NULL &&
+	    nsurl_join(content->base_url, poster, &img) == NSERROR_OK) {
+		/* the poster */
+	} else {
+		width = w ? atoi(w) : 0;
+		height = h ? atoi(h) : 0;
+		if (width <= 0 || width > 4000)
+			width = video ? 320 : 300;
+		if (height <= 0 || height > 4000)
+			height = video ? (width * 9 / 16) : 40;
+		if (video) {
+			int r = (width < height ? width : height) / 5;
+			int cx = width / 2, cy = height / 2;
+			snprintf(svg, sizeof svg,
+				"data:image/svg+xml,%%3Csvg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d'%%3E"
+				"%%3Crect width='%d' height='%d' fill='%%23202024'/%%3E"
+				"%%3Ccircle cx='%d' cy='%d' r='%d' fill='%%23e8e8e8'/%%3E"
+				"%%3Cpath d='M%d %d L%d %d L%d %d Z' fill='%%23202024'/%%3E%%3C/svg%%3E",
+				width, height, width, height, cx, cy, r,
+				cx - r * 2 / 5, cy - r / 2, cx + r * 3 / 5, cy, cx - r * 2 / 5, cy + r / 2);
+		} else {
+			int r = height / 3;
+			snprintf(svg, sizeof svg,
+				"data:image/svg+xml,%%3Csvg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d'%%3E"
+				"%%3Crect width='%d' height='%d' rx='%d' fill='%%23e4e4e8'/%%3E"
+				"%%3Cpath d='M%d %d L%d %d L%d %d Z' fill='%%23303034'/%%3E"
+				"%%3Crect x='%d' y='%d' width='%d' height='%d' fill='%%23a0a0a8'/%%3E%%3C/svg%%3E",
+				width, height, width, height, height / 2,
+				height / 2 - r / 2, height / 2 - r, height / 2 + r, height / 2,
+				height / 2 - r / 2, height / 2 + r,
+				height + 4, height / 2 - 2, width - height - 16, 4);
+		}
+		if (nsurl_create(svg, &img) != NSERROR_OK)
+			return true;
+	}
+	box->flags |= IS_REPLACED;
+	bool ok = html_fetch_object(content, img, box, image_types, false);
+	nsurl_unref(img);
+	return ok;
+}
+#endif
+
+
 /**
  * Form control [17.4].
  */
@@ -1676,6 +1798,25 @@ box_select(dom_node *n,
 	if (gadget == NULL)
 		return false;
 
+#ifdef NETSURF_PAPP
+	/* the box tree made again (html.c rebuild): the options are read again from the DOM */
+	if (gadget->data.select.items != NULL) {
+		struct form_option *o, *next;
+		for (o = gadget->data.select.items; o != NULL; o = next) {
+			next = o->next;
+			free(o->text);
+			free(o->value);
+			free(o);
+		}
+		if (gadget->data.select.menu != NULL)
+			form_free_select_menu(gadget);
+		gadget->data.select.items = gadget->data.select.last_item = NULL;
+		gadget->data.select.current = NULL;
+		gadget->data.select.num_items = 0;
+		gadget->data.select.num_selected = 0;
+	}
+#endif
+
 	gadget->html = content;
 	err = dom_node_get_first_child(n, &c);
 	if (err != DOM_NO_ERR) {
@@ -1926,6 +2067,14 @@ convert_special_elements(dom_node *node,
 	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 		res = box_textarea(node, content, box, convert_children);
 		break;
+
+#ifdef NETSURF_PAPP
+	case DOM_HTML_ELEMENT_TYPE_VIDEO:
+	case DOM_HTML_ELEMENT_TYPE_AUDIO:
+		res = box_media(node, content, box, convert_children,
+				tag_type == DOM_HTML_ELEMENT_TYPE_VIDEO);
+		break;
+#endif
 
 	default:
 		res = true;

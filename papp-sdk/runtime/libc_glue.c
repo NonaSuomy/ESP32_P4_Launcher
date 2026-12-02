@@ -125,7 +125,10 @@ void papp_rt_thread_end(void)
  * under 1 KB in internal RAM). -DPAPP_HEAP_ARENA_MB=n (big ports with many small
  * blocks, e.g. a browser): a TLSF heap of up to n MB of PSRAM, taken at the first
  * allocation as the largest free block(s) and grown by more blocks when it runs out, so
- * internal RAM stays free and the launcher tracks a few blocks. */
+ * internal RAM stays free and the launcher tracks a few blocks. -DPAPP_HEAP_ARENA_FIRST_MB=m:
+ * take only m MB at first and grow by at least PAPP_HEAP_ARENA_STEP_MB (default 1) at a
+ * time: PSRAM the app's heap doesn't need yet stays free for what allocates outside it
+ * (codec modules, surfaces). */
 #ifdef PAPP_HEAP_ARENA_MB
 /* TLSF (two-level segregated fit, runtime/tlsf/, BSD): constant-time malloc and free in the arena.
  * (newlib's own malloc is the nano one, a single first-fit free list: with the tens of thousands
@@ -145,7 +148,11 @@ static bool arena_grow(size_t want)
     size_t limit = (size_t)PAPP_HEAP_ARENA_MB << 20;
     if (s_arena_size + (1u << 20) > limit)
         return false;
-    size_t size = want < (1u << 20) ? (1u << 20) : (want + 0xFFFFF) & ~(size_t)0xFFFFF;
+#ifndef PAPP_HEAP_ARENA_STEP_MB
+#define PAPP_HEAP_ARENA_STEP_MB 1
+#endif
+    size_t step = (size_t)PAPP_HEAP_ARENA_STEP_MB << 20;
+    size_t size = want < step ? step : (want + 0xFFFFF) & ~(size_t)0xFFFFF;
     if (size > limit - s_arena_size)
         size = limit - s_arena_size;
     void *mem;
@@ -167,7 +174,11 @@ static bool arena_grow(size_t want)
 
 static bool arena_init(void)
 {
+#ifdef PAPP_HEAP_ARENA_FIRST_MB
+    return arena_grow((size_t)PAPP_HEAP_ARENA_FIRST_MB << 20);
+#else
     return arena_grow((size_t)PAPP_HEAP_ARENA_MB << 20);
+#endif
 }
 
 static void arena_full(size_t n)

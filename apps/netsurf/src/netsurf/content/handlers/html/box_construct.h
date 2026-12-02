@@ -89,6 +89,14 @@ nserror dom_to_box(struct dom_node *n, struct html_content *c, box_construct_com
  */
 nserror cancel_dom_to_box(void *box_conversion_context);
 
+#ifdef NETSURF_PAPP
+/**
+ * dom_to_box, all of it before returning (cb is called inside): the rebuild after a script changed the
+ * document (html.c), so nothing draws a half-made tree.
+ */
+nserror dom_to_box_sync(struct dom_node *n, struct html_content *c, box_construct_complete_cb cb, void **box_conversion_context);
+#endif
+
 
 /**
  * Retrieve the box for a dom node, if there is one

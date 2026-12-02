@@ -2,7 +2,9 @@
 # Regenerates apps/netsurf/gen/ from the upstream sources in apps/netsurf/src.
 # Only needed after updating src/: the generated files are committed, so a normal
 # build (python apps/netsurf/build.py) needs no host compiler.
-# Needs a host gcc, gperf and perl: MSYS2 (C:\msys64\usr\bin) or any Linux.
+# Needs a host gcc, gperf, perl, bison and flex: MSYS2 (C:\msys64\usr\bin) or any Linux; and for the
+# JavaScript bindings nsgenbind's source from the netsurf-all-3.11 tarball (NSGENBIND=<its nsgenbind folder>,
+# default ../ns_src/netsurf-all-3.11/nsgenbind beside the repository).
 #   sh apps/netsurf/tools/regen.sh
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,6 +51,37 @@ perl "$SRC/netsurf/tools/split-messages.pl" -l en -p fb -f messages -o "$GEN/net
 # resources served from memory (resource: URLs and the messages): nothing to install on the card
 R=$FB/res
 ${PYTHON:-python} "$HERE/tools/embed.py" "$GEN/netsurf/resources.c"     Messages="$GEN/netsurf/Messages" welcome.html="$R/welcome.html" default.css="$R/default.css"     quirks.css="$R/quirks.css" adblock.css="$R/adblock.css" internal.css="$R/internal.css"     credits.html="$R/credits.html" licence.html="$R/licence.html" netsurf.png="$R/netsurf.png"     favicon.png="$R/favicon.png"
+
+# JavaScript: the DOM bindings from the WebIDL + .bnd files (nsgenbind, built here with bison + flex: its
+# source is in the netsurf-all-3.11 tarball, not in src/; NSGENBIND = that nsgenbind folder) and the two
+# scripts Duktape runs at start-up as C arrays (as the upstream Makefile's xxd -i)
+JS=$SRC/netsurf/content/handlers/javascript
+NSGENBIND=${NSGENBIND:-$HERE/../../../ns_src/netsurf-all-3.11/nsgenbind}
+if [ -d "$NSGENBIND/src" ]; then
+    for p in nsgenbind webidl; do
+        bison -d -t --define=api.prefix={${p}_} --output="$TMP/$p-parser.c" --defines="$TMP/$p-parser.h" "$NSGENBIND/src/$p-parser.y"
+        flex --outfile="$TMP/$p-lexer.c" --header-file="$TMP/$p-lexer.h" "$NSGENBIND/src/$p-lexer.l"
+    done
+    S=$NSGENBIND/src
+    $HOSTCC -O1 -w -I"$TMP" -I"$S" -DYYENABLE_NLS=0 -o "$TMP/nsgenbind" "$S/nsgenbind.c" "$S/utils.c" "$S/output.c" \
+        "$S/webidl-ast.c" "$S/nsgenbind-ast.c" "$S/ir.c" "$S/duk-libdom.c" "$S/duk-libdom-interface.c" \
+        "$S/duk-libdom-dictionary.c" "$S/duk-libdom-common.c" "$S/duk-libdom-generated.c" "$TMP"/*-parser.c "$TMP"/*-lexer.c
+    mkdir -p "$GEN/netsurf/duktape"
+    # relative paths, run in src/netsurf: nsgenbind puts the output folder into the #includes and the
+    # .bnd path into the #line lines ("duktape/binding.h", "content/handlers/...")
+    rm -rf "$GEN/netsurf/duktape" "$SRC/netsurf/duktape"
+    mkdir -p "$SRC/netsurf/duktape"
+    (cd "$SRC/netsurf" && "$TMP/nsgenbind" -I content/handlers/javascript/WebIDL \
+        content/handlers/javascript/duktape/netsurf.bnd duktape)
+    mv "$SRC/netsurf/duktape" "$GEN/netsurf/duktape"
+    rm -f "$GEN/netsurf/duktape/Makefile"
+else
+    echo "regen: no nsgenbind source at $NSGENBIND (set NSGENBIND): gen/netsurf/duktape not made" >&2
+fi
+mkdir -p "$GEN/netsurf/duktape"
+for n in generics polyfill; do
+    ${PYTHON:-python} "$HERE/tools/js_inc.py" "$JS/duktape/$n.js" "$GEN/netsurf/duktape/$n.js.inc" "${n}_js"
+done
 
 # build testament (about:testament); the port is built outside NetSurf's git tree
 cat > "$GEN/netsurf/testament.h" <<'TEOF'

@@ -58,6 +58,7 @@
 #ifdef NETSURF_PAPP
 #include "desktop/searchweb.h"
 #include "nsfb_papp.h"
+#include "netsurf/console.h"
 #include "resources_papp.h"
 #endif
 
@@ -150,6 +151,26 @@ fb_queue_redraw(struct fbtk_widget_s *widget, int x0, int y0, int x1, int y1)
 	}
 }
 
+#ifdef NETSURF_PAPP
+/* the browser's height above the on-screen keyboard (fbtk does not clip
+ * overlapping windows: the page drew over the keyboard) */
+static int
+browser_visible_height(fbtk_widget_t *browser)
+{
+	int h = fbtk_get_height(browser);
+	int top = osk_top();
+
+	if (top != INT_MAX && top - fbtk_get_absy(browser) < h) {
+		h = top - fbtk_get_absy(browser);
+		if (h < 0)
+			h = 0;
+	}
+	return h;
+}
+#else
+#define browser_visible_height(browser) fbtk_get_height(browser)
+#endif
+
 /* queue a window scroll */
 static void
 widget_scroll_y(struct gui_window *gw, int y, bool abs)
@@ -168,7 +189,7 @@ widget_scroll_y(struct gui_window *gw, int y, bool abs)
 	browser_window_get_extents(gw->bw, true,
 			&content_width, &content_height);
 
-	height = fbtk_get_height(gw->browser);
+	height = browser_visible_height(gw->browser);
 
 	/* dont pan off the top */
 	if ((bwidget->scrolly + bwidget->pany) < 0)
@@ -187,6 +208,29 @@ widget_scroll_y(struct gui_window *gw, int y, bool abs)
 
 	fbtk_set_scroll_position(gw->vscroll, bwidget->scrolly + bwidget->pany);
 }
+
+#ifdef NETSURF_PAPP
+/* the keyboard went away: a page scrolled past its end to show a field above
+ * the keyboard goes back within its length */
+void
+fb_osk_unmapped(void)
+{
+	for (struct gui_window *gw = window_list; gw != NULL; gw = gw->next) {
+		struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
+
+		widget_scroll_y(gw, 0, false);
+		if (bwidget->pan_required) {
+			/* no pan: it copies the screen, keyboard and all */
+			bwidget->scrolly += bwidget->pany;
+			bwidget->scrollx += bwidget->panx;
+			bwidget->panx = bwidget->pany = 0;
+			bwidget->pan_required = false;
+		}
+		fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser),
+				fbtk_get_height(gw->browser));
+	}
+}
+#endif
 
 /* queue a window scroll */
 static void
@@ -239,7 +283,7 @@ fb_pan(fbtk_widget_t *widget,
 
 	nsfb_t *nsfb = fbtk_get_nsfb(widget);
 
-	height = fbtk_get_height(widget);
+	height = browser_visible_height(widget);
 	width = fbtk_get_width(widget);
 
 	NSLOG(netsurf, DEEPDEBUG, "panning %d, %d",
@@ -372,6 +416,17 @@ fb_redraw(fbtk_widget_t *widget,
 	bwidget->redraw_box.y1 += y;
 	bwidget->redraw_box.x0 += x;
 	bwidget->redraw_box.x1 += x;
+#ifdef NETSURF_PAPP
+	if (bwidget->redraw_box.y1 > y + browser_visible_height(widget))
+		bwidget->redraw_box.y1 = y + browser_visible_height(widget);
+	if (bwidget->redraw_box.y1 <= bwidget->redraw_box.y0) {
+		/* all of it under the keyboard */
+		bwidget->redraw_box.y0 = bwidget->redraw_box.x0 = INT_MAX;
+		bwidget->redraw_box.y1 = bwidget->redraw_box.x1 = INT_MIN;
+		bwidget->redraw_required = false;
+		return;
+	}
+#endif
 
 	nsfb_claim(nsfb, &bwidget->redraw_box);
 
@@ -386,7 +441,11 @@ fb_redraw(fbtk_widget_t *widget,
 			y - bwidget->scrolly,
 			&clip, &ctx);
 
-	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
+	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)
+#ifdef NETSURF_PAPP
+	    && caret_y - bwidget->scrolly + caret_h <= browser_visible_height(widget)
+#endif
+	    ) {
 		/* This widget has caret, so render it */
 		nsfb_bbox_t line;
 		nsfb_plot_pen_t pen;
@@ -567,7 +626,7 @@ static nserror set_defaults(struct nsoption_s *defaults)
 	nsoption_setnull_charp(cookie_jar, strdup(NETSURF_PAPP_DIR "/Cookies"));
 	nsoption_set_int(fb_toolbar_size, 36);		/* touch friendly */
 	nsoption_set_int(fb_furniture_size, 16);
-	nsoption_set_bool(enable_javascript, false);
+	nsoption_set_bool(enable_javascript, true);	/* Duktape */
 	nsoption_set_int(memory_cache_size, 3 * 1024 * 1024);
 	nsoption_set_int(max_fetchers_per_host, 2);	/* two network workers */
 #endif
@@ -1193,6 +1252,33 @@ fb_scroll_callback(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+#ifdef NETSURF_PAPP
+/** Address bar text: an address ("example.com", "https://..", "about:..",
+ * "host:8080/x", "localhost") or words to search for, as other browsers decide.
+ * NetSurf's own test (does it parse as a URL?) takes "esp32 p4" or "netsurf"
+ * for host names. */
+static bool
+papp_looks_like_address(const char *t)
+{
+	const char *c;
+
+	if (strstr(t, "://") != NULL ||
+	    strncmp(t, "about:", 6) == 0 || strncmp(t, "resource:", 9) == 0 ||
+	    strncmp(t, "file:", 5) == 0 || strncmp(t, "data:", 5) == 0)
+		return true;
+	if (strpbrk(t, " \t") != NULL)
+		return false;			/* words */
+	if (strncmp(t, "localhost", 9) == 0)
+		return true;
+	/* a dot or a port in the host part */
+	for (c = t; *c != '\0' && *c != '/' && *c != '?' && *c != '#'; c++) {
+		if (*c == '.' || *c == ':')
+			return true;
+	}
+	return false;
+}
+#endif
+
 static int
 fb_url_enter(void *pw, char *text)
 {
@@ -1202,8 +1288,42 @@ fb_url_enter(void *pw, char *text)
 
 #ifdef NETSURF_PAPP
 	unmap_osk();
-	/* "example.com" or search words, like other browsers' address bars */
-	error = search_web_omni(text, SEARCH_WEB_OMNI_NONE, &url);
+	{
+		/* "example.com" or search words, like other browsers' address bars */
+		char *t = strdup(text != NULL ? text : "");
+		char *s = t, *e;
+
+		if (t == NULL)
+			return 0;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		e = s + strlen(s);
+		while (e > s && (e[-1] == ' ' || e[-1] == '\t'))
+			*--e = '\0';
+		if (*s == '\0') {
+			free(t);
+			return 0;
+		}
+		if (!papp_looks_like_address(s)) {
+			error = search_web_omni(s, SEARCH_WEB_OMNI_SEARCHONLY, &url);
+		} else if (strchr(s, ':') == NULL) {
+			/* "example.com/x": https (NetSurf's parser would make it
+			 * http://); with a port (a local server) it stays http */
+			char *h = malloc(strlen(s) + 9);
+			if (h == NULL) {
+				free(t);
+				return 0;
+			}
+			sprintf(h, "https://%s", s);
+			error = nsurl_create(h, &url);
+			free(h);
+			if (error != NSERROR_OK)
+				error = search_web_omni(s, SEARCH_WEB_OMNI_NONE, &url);
+		} else {
+			error = search_web_omni(s, SEARCH_WEB_OMNI_NONE, &url);
+		}
+		free(t);
+	}
 #else
 	error = nsurl_create(text, &url);
 #endif
@@ -2124,15 +2244,46 @@ gui_window_remove_caret_cb(fbtk_widget_t *widget)
 	}
 }
 
+#ifdef NETSURF_PAPP
+/* the keyboard covers the bottom of the page: scroll a page field with the
+ * caret into the part still visible */
+static void
+papp_caret_into_view(struct gui_window *g)
+{
+	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+	int x, y, height, vis;
+
+	if (!fbtk_get_caret(g->browser, &x, &y, &height))
+		return;
+	vis = browser_visible_height(g->browser);
+	if (vis > height + 16 &&
+	    (y - bwidget->scrolly + height > vis - 8 ||
+	     y - bwidget->scrolly < 0))
+		widget_scroll_y(g, y - vis / 3, true);
+}
+#endif
+
 static void
 gui_window_place_caret(struct gui_window *g, int x, int y, int height,
 		const struct rect *clip)
 {
 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+#ifdef NETSURF_PAPP
+	/* a form field on the page got the caret (not just moved it while typing):
+	 * bring the on-screen keyboard, as for the address bar */
+	int had_x, had_y, had_h;
+	bool had = fbtk_get_caret(g->browser, &had_x, &had_y, &had_h);
+#endif
 
 	/* set new pos */
 	fbtk_set_caret(g->browser, true, x, y, height,
 			gui_window_remove_caret_cb);
+#ifdef NETSURF_PAPP
+	if (!had) {
+		map_osk();
+		papp_caret_into_view(g);
+	}
+#endif
 
 	/* redraw new caret pos */
 	fb_queue_redraw(g->browser,
@@ -2186,6 +2337,17 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 	return NSERROR_OK;
 }
 
+#ifdef NETSURF_PAPP
+/* the page's console and its script errors: to the app log ("js: ..."), as NSLOG is off */
+void papp_log(const char *fmt, ...);
+static void
+gui_window_console_log(struct gui_window *gw, browser_window_console_source src, const char *msg,
+		       size_t msglen, browser_window_console_flags flags)
+{
+	papp_log("js%s: %.*s\n", src == BW_CS_SCRIPT_ERROR ? " error" : "", (int)msglen, msg);
+}
+#endif
+
 static struct gui_window_table framebuffer_window_table = {
 	.create = gui_window_create,
 	.destroy = gui_window_destroy,
@@ -2199,6 +2361,9 @@ static struct gui_window_table framebuffer_window_table = {
 	.set_status = gui_window_set_status,
 	.set_pointer = gui_window_set_pointer,
 	.place_caret = gui_window_place_caret,
+#ifdef NETSURF_PAPP
+	.console_log = gui_window_console_log,
+#endif
 };
 
 
@@ -2231,13 +2396,16 @@ static void papp_action(enum nsfb_papp_action action)
 		break;
 	case NSFB_PAPP_ADDRESS:
 		fbtk_set_focus(gw->url);
+		fbtk_text_select_all(gw->url);	/* typing replaces the address */
 		map_osk();
 		break;
 	case NSFB_PAPP_KEYBOARD:
-		if (osk_mapped())
+		if (osk_mapped()) {
 			unmap_osk();
-		else
+		} else {
 			map_osk();
+			papp_caret_into_view(gw);
+		}
 		break;
 	case NSFB_PAPP_MENU:
 		fb_complete = true;	/* SELECT: leave the browser */
@@ -2336,6 +2504,9 @@ main(int argc, char** argv)
 	fbtk_enable_oskb(fbtk);
 #ifdef NETSURF_PAPP
 	nsfb_papp_hook = papp_action;
+	/* address bar searches (built-in provider list: Google) */
+	if (search_web_init(NULL) != NSERROR_OK)
+		NSLOG(netsurf, INFO, "web search unavailable");
 #endif
 
 	urldb_load_cookies(nsoption_charp(cookie_file));
