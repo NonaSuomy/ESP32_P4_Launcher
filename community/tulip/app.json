@@ -4,7 +4,7 @@
   "license": "MIT",
   "source": "https://github.com/NonaSuomy/tulipcc/tree/4469977fb87b6abfe8bc8ae7646e17d7eeb5c9fa/tulip/shared",
   "category": "tools",
-  "url": "https://raw.githubusercontent.com/NonaSuomy/ESP32_P4_Launcher/f6410f5/papp-assets/tulip.papp",
-  "sha256": "29dec8db501d14b78bb6173a833fdb3465f677cbe8c0ba13785cd92ccbcd776d",
-  "size": 4624828
+  "url": "https://github.com/NonaSuomy/ESP32_P4_Launcher/releases/download/tulip-papp2-v0.1.9/tulip.papp",
+  "sha256": "bf3ebc9dec45649db4c93cc01d79b28e34dc78e9d977bccc31898048457e7842",
+  "size": 4626508
 }
