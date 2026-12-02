@@ -528,8 +528,10 @@ static void button(int x, int y, int w, int h, const char *label, bool hot)
 /* Footer buttons (touch targets), right-aligned */
 typedef struct { const char *label; int act; int x, w; } fbtn_t;
 enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_FAV, A_SEARCH, A_TABP, A_TABN, A_RUN,
-       A_CHAR, A_DEL, A_CLEAR, A_PGUP, A_PGDN, A_TAP, A_SCROLL, A_ABORT };
-static fbtn_t s_fbtn[] = { { "Y Search", A_SEARCH, 0, 0 }, { "X Fav", A_FAV, 0, 0 }, { "B Back", A_BACK, 0, 0 } };
+       A_CHAR, A_DEL, A_CLEAR, A_PGUP, A_PGDN, A_TAP, A_SCROLL, A_ABORT, A_EXIT };
+/* Exit: leaves the browser from any folder (B Back climbs one folder at a time); touch only: SELECT is half of the HOME chord */
+static fbtn_t s_fbtn[] = { { "Y Search", A_SEARCH, 0, 0 }, { "X Fav", A_FAV, 0, 0 }, { "B Back", A_BACK, 0, 0 },
+                           { "Exit", A_EXIT, 0, 0 } };
 #define N_FBTN (sizeof(s_fbtn) / sizeof(s_fbtn[0]))
 
 static int list_top(void) { return HDR_H + (S.search[0] || S.kb ? BAR_H : 0); }
@@ -1437,6 +1439,7 @@ int lx_ui_pick_file(const papp_pick_cfg_t *cfg, papp_pick_result_t *out, volatil
 
         switch (act) {
         case A_ABORT:
+        case A_EXIT:
             goto done;
         case A_UP:    if (S.nview) S.sel = (S.sel + S.nview - 1) % S.nview; break;
         case A_DOWN:  if (S.nview) S.sel = (S.sel + 1) % S.nview; break;
