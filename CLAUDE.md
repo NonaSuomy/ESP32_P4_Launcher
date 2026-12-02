@@ -209,6 +209,12 @@ apps/<emu>/               Emulators, cores copied from RetroESP32_P4, each with 
                           showed 2 fps). The 5 s log line has fps, frames shown, ROM pages read and JIT flushes. Needs CONFIG_FATFS_USE_FASTSEEK (paging). In internal SRAM (PAPP_FAST_BSS, 128 KB): GBA iwram and the first 64 KB chunk of RAM JIT code (code chunks 64 KB; needs launcher >= 0.29.2, whose code_sync takes the FAST region; file nofastjit = off): Doom II 42 -> 47 fps; GBA_BENCH=1 or =JIT_DETAIL,INSTRET builds the profiler (5 s log lines). core/ patches: memalign'd
                           gamepak blocks, 32 KB aligned stdio buffer + seek return value in vfs_implementation.c
                           `python apps/build_all.py [name ...]` builds every app with a build.py
+apps/netsurf/             NetSurf 3.11 web browser from upstream source (README.md: sources, patches marked NETSURF_PAPP,
+                          controls); libnsfb surface on DISP, http(s) fetcher on NET (2 workers), stb_image PNG/JPEG, SVG via
+                          libsvgtiny + expat + own path plotter; JavaScript = QuickJS (src/quickjs, quickjs-ng 0.18) under NetSurf's
+                          Duktape DOM bindings through qjs/duk_qjs.c (Duktape's C API on QuickJS; build.py --duktape = the old engine),
+                          module scripts skipped; gen/ = host-tool output (tools/regen.sh);
+                          heap = -DPAPP_HEAP_ARENA_MB (SDK libc_glue: TLSF in PSRAM, runtime/tlsf; newlib's nano malloc went quadratic)
 apps/common/odroid/       RetroESP32 odroid_* / app_common / FreeRTOS / ESP-IDF shims on the SDK, so the cores
                           and their *_run.c build unchanged; emu_main.c (browser → EMU_RUN; Exit game → PAPP_EXIT_RELAUNCH = back to the browser), emubuild.py;
                           in-game menu = odroid_menu.h (odroid_emu_menu / odroid_emu_volume, drawn by the launcher like
