@@ -1051,7 +1051,7 @@ typedef struct {
  * the app leaves open are closed when it exits. The port runs at full speed (12 Mbit/s). */
 
 #define PAPP_IF_USBH      PAPP_FOURCC('U', 'S', 'B', 'H')
-#define PAPP_IF_USBH_VER  1
+#define PAPP_IF_USBH_VER  2      /* v2: selective endpoint claims */
 
 #define PAPP_USBH_MAX_DEVS 4             /* open at once                                */
 
@@ -1089,6 +1089,9 @@ typedef struct {
      * The device's halt is the app's to clear (CLEAR_FEATURE through control). */
     int   (*clear_halt)(papp_usb_dev_t *d, uint8_t ep);
     bool  (*gone)(papp_usb_dev_t *d);                      /* unplugged since it was opened  */
+    /* Claims one endpoint at a time, allowing channel-limited hosts to skip unused endpoints.
+     * May be called repeatedly for different endpoints on the same interface/alternate setting. */
+    int   (*claim_endpoint)(papp_usb_dev_t *d, uint8_t interface, uint8_t alt, uint8_t ep);
 } papp_if_usbh_t;
 
 /* ── PWR interface ──────────────────────────────────────────────────────── */

@@ -322,6 +322,27 @@ static int usbh_claim(papp_usb_dev_t *d, uint8_t intf, uint8_t alt)
     return r;
 }
 
+static int usbh_claim_endpoint(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uint8_t ep)
+{
+    if (!valid(d) || intf > 15 || !(ep & 0x0F)) return PAPP_E_ARG;
+    if (d->gone) return PAPP_E_RESET;
+    SVC_ENTER();
+    xSemaphoreTake(d->lock, portMAX_DELAY);
+    esp_err_t e = usb_host_interface_claim_endpoint(s_client, d->h, intf, alt, ep);
+    int r = PAPP_E_OK;
+    if (e == ESP_OK) {
+        d->claimed |= 1u << intf;
+        note_endpoints(d, intf, alt);
+    } else {
+        ESP_LOGW(TAG, "claiming endpoint 0x%02x of interface %u at address %u failed: %s",
+                 ep, intf, d->addr, esp_err_to_name(e));
+        r = e == ESP_ERR_NOT_FOUND ? PAPP_E_ARG : PAPP_E_IO;
+    }
+    xSemaphoreGive(d->lock);
+    SVC_LEAVE();
+    return r;
+}
+
 static int usbh_release(papp_usb_dev_t *d, uint8_t intf)
 {
     if (!valid(d) || intf > 15 || !(d->claimed & (1u << intf))) return PAPP_E_ARG;
@@ -501,6 +522,7 @@ const papp_if_usbh_t lx_if_usbh = {
     .transfer = usbh_transfer,
     .clear_halt = usbh_clear_halt,
     .gone = usbh_gone,
+    .claim_endpoint = usbh_claim_endpoint,
 };
 
 int lx_svc_usbh_end_run(void)

@@ -1,0 +1,124 @@
+diff --git a/components/usb/include/usb/usb_host.h b/components/usb/include/usb/usb_host.h
+index 992d783dea..9501413c73 100644
+--- a/components/usb/include/usb/usb_host.h
++++ b/components/usb/include/usb/usb_host.h
+@@ -503,0 +504,5 @@ esp_err_t usb_host_interface_claim(usb_host_client_handle_t client_hdl, usb_devi
++/** Claim one endpoint of an interface, reserving only its required HCD channel. */
++esp_err_t usb_host_interface_claim_endpoint(usb_host_client_handle_t client_hdl, usb_device_handle_t dev_hdl,
++                                            uint8_t bInterfaceNumber, uint8_t bAlternateSetting,
++                                            uint8_t bEndpointAddress);
++
+diff --git a/components/usb/usb_host.c b/components/usb/usb_host.c
+index 10adaacdba..da4d78e0a9 100644
+--- a/components/usb/usb_host.c
++++ b/components/usb/usb_host.c
+@@ -1314 +1314 @@ static void interface_free(interface_t *intf_obj)
+-static esp_err_t interface_claim(client_t *client_obj, usb_device_handle_t dev_hdl, const usb_config_desc_t *config_desc, uint8_t bInterfaceNumber, uint8_t bAlternateSetting, interface_t **intf_obj_ret)
++static esp_err_t interface_claim(client_t *client_obj, usb_device_handle_t dev_hdl, const usb_config_desc_t *config_desc, uint8_t bInterfaceNumber, uint8_t bAlternateSetting, uint8_t endpoint_filter, interface_t **intf_obj_ret)
+@@ -1332 +1332,3 @@ static esp_err_t interface_claim(client_t *client_obj, usb_device_handle_t dev_h
+-    // Find each endpoint descriptor in the interface by index, and allocate those endpoints
++    // Find each endpoint descriptor in the interface by index. A zero endpoint filter
++    // preserves the original behavior and allocates every endpoint in the interface.
++    bool endpoint_found = false;
+@@ -1340,0 +1343,4 @@ static esp_err_t interface_claim(client_t *client_obj, usb_device_handle_t dev_h
++        if (endpoint_filter && ep_desc->bEndpointAddress != endpoint_filter) {
++            continue;
++        }
++        endpoint_found = true;
+@@ -1349,0 +1356,5 @@ static esp_err_t interface_claim(client_t *client_obj, usb_device_handle_t dev_h
++    if (!endpoint_found) {
++        ESP_LOGE(USB_HOST_TAG, "Endpoint 0x%02x not found in interface %u", endpoint_filter, bInterfaceNumber);
++        ret = ESP_ERR_NOT_FOUND;
++        goto ep_alloc_err;
++    }
+@@ -1355 +1366,3 @@ static esp_err_t interface_claim(client_t *client_obj, usb_device_handle_t dev_h
+-        TAILQ_INSERT_TAIL(&client_obj->dynamic.idle_ep_tailq, intf_obj->constant.endpoints[i], dynamic.tailq_entry);
++        if (intf_obj->constant.endpoints[i] != NULL) {
++            TAILQ_INSERT_TAIL(&client_obj->dynamic.idle_ep_tailq, intf_obj->constant.endpoints[i], dynamic.tailq_entry);
++        }
+@@ -1395,0 +1409,3 @@ static esp_err_t interface_release(client_t *client_obj, usb_device_handle_t dev
++        if (ep_wrap == NULL) {
++            continue;
++        }
+@@ -1409 +1425,3 @@ static esp_err_t interface_release(client_t *client_obj, usb_device_handle_t dev
+-        TAILQ_REMOVE(&client_obj->dynamic.idle_ep_tailq, intf_obj->constant.endpoints[i], dynamic.tailq_entry);
++        if (intf_obj->constant.endpoints[i] != NULL) {
++            TAILQ_REMOVE(&client_obj->dynamic.idle_ep_tailq, intf_obj->constant.endpoints[i], dynamic.tailq_entry);
++        }
+@@ -1450 +1468 @@ esp_err_t usb_host_interface_claim(usb_host_client_handle_t client_hdl, usb_devi
+-    ret = interface_claim(client_obj, dev_hdl, config_desc, bInterfaceNumber, bAlternateSetting, &intf_obj);
++    ret = interface_claim(client_obj, dev_hdl, config_desc, bInterfaceNumber, bAlternateSetting, 0, &intf_obj);
+@@ -1467,0 +1486,73 @@ exit:
++esp_err_t usb_host_interface_claim_endpoint(usb_host_client_handle_t client_hdl, usb_device_handle_t dev_hdl,
++                                            uint8_t bInterfaceNumber, uint8_t bAlternateSetting,
++                                            uint8_t bEndpointAddress)
++{
++    HOST_CHECK(client_hdl != NULL && dev_hdl != NULL, ESP_ERR_INVALID_ARG);
++    HOST_CHECK((bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_NUM_MASK) != 0, ESP_ERR_INVALID_ARG);
++    client_t *client_obj = (client_t *)client_hdl;
++
++    HOST_ENTER_CRITICAL();
++    uint8_t dev_addr;
++    ESP_ERROR_CHECK(usbh_dev_get_addr(dev_hdl, &dev_addr));
++    HOST_CHECK_FROM_CRIT(_check_client_opened_device(client_obj, dev_addr), ESP_ERR_INVALID_STATE);
++    client_obj->dynamic.flags.taking_mux = 1;
++    HOST_EXIT_CRITICAL();
++
++    xSemaphoreTake(p_host_lib_obj->constant.mux_lock, portMAX_DELAY);
++    const usb_config_desc_t *config_desc;
++    esp_err_t ret = usbh_dev_get_config_desc(dev_hdl, &config_desc);
++    bool new_interface = true;
++    if (ret == ESP_OK) {
++        interface_t *intf_obj = NULL;
++        TAILQ_FOREACH(intf_obj, &client_obj->mux_protected.interface_tailq, mux_protected.tailq_entry) {
++            if (intf_obj->constant.dev_hdl == dev_hdl &&
++                intf_obj->constant.intf_desc->bInterfaceNumber == bInterfaceNumber) break;
++        }
++        if (intf_obj == NULL) {
++            ret = interface_claim(client_obj, dev_hdl, config_desc, bInterfaceNumber, bAlternateSetting,
++                                  bEndpointAddress, &intf_obj);
++        } else {
++            new_interface = false;
++            if (intf_obj->constant.intf_desc->bAlternateSetting != bAlternateSetting) {
++                ret = ESP_ERR_INVALID_STATE;
++            } else {
++                int offset_intf;
++                const usb_intf_desc_t *intf_desc = usb_parse_interface_descriptor(
++                    config_desc, bInterfaceNumber, bAlternateSetting, &offset_intf);
++                ret = ESP_ERR_NOT_FOUND;
++                if (intf_desc) {
++                    for (int i = 0; i < intf_desc->bNumEndpoints; i++) {
++                        int offset_ep = offset_intf;
++                        const usb_ep_desc_t *ep_desc = usb_parse_endpoint_descriptor_by_index(
++                            intf_desc, i, config_desc->wTotalLength, &offset_ep);
++                        if (ep_desc == NULL || ep_desc->bEndpointAddress != bEndpointAddress) continue;
++                        if (intf_obj->constant.endpoints[i] != NULL) {
++                            ret = ESP_ERR_INVALID_STATE;
++                            break;
++                        }
++                        ep_wrapper_t *ep_wrap = NULL;
++                        ret = ep_wrapper_alloc(dev_hdl, ep_desc, intf_obj, &ep_wrap);
++                        if (ret == ESP_OK) {
++                            intf_obj->constant.endpoints[i] = ep_wrap;
++                            HOST_ENTER_CRITICAL();
++                            TAILQ_INSERT_TAIL(&client_obj->dynamic.idle_ep_tailq, ep_wrap, dynamic.tailq_entry);
++                            HOST_EXIT_CRITICAL();
++                        }
++                        break;
++                    }
++                }
++            }
++        }
++    }
++    if (ret != ESP_OK) {
++        ESP_LOGE(USB_HOST_TAG, "Claiming endpoint 0x%02x error: %s", bEndpointAddress, esp_err_to_name(ret));
++    }
++    xSemaphoreGive(p_host_lib_obj->constant.mux_lock);
++
++    HOST_ENTER_CRITICAL();
++    if (ret == ESP_OK && new_interface) client_obj->dynamic.flags.num_intf_claimed++;
++    client_obj->dynamic.flags.taking_mux = 0;
++    HOST_EXIT_CRITICAL();
++    return ret;
++}
++
