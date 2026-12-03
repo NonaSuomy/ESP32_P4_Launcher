@@ -3,6 +3,6 @@
   "description": "Connects to a VNC server or SVP Relay on your local network. Requires a reachable server; Workspace does not host it.",
   "license": "Proprietary",
   "category": "tools",
-  "size": 127404,
-  "sha256": "6ec6dec8f723dee7ca906e389e23130e6dc91f0c6506deaf01c899544f8887c5"
+  "size": 127516,
+  "sha256": "90765c56d98618aa59a6d92279c8c3cad210aa63e567173ff93906c126b7bd32"
 }
