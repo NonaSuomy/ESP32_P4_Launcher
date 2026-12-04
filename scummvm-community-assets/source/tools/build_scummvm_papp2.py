@@ -71,7 +71,7 @@ def main() -> int:
 
     app_name = "scummvm_" + engine
     title = "ScummVM " + engine.upper()
-    app_id = "emu." + app_name
+    app_id = "nonasuomy.scummvm-" + engine
     engine_objects = [scummvm / "engines" / engine / filename for filename in (
         ("detection.o", "wagparser.o") if engine == "agi" else ("detection.o",)
     )]

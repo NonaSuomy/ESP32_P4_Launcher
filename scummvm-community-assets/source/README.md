@@ -5,9 +5,9 @@ This directory builds two independent native PAPP2 applications:
 - `scummvm_agi` enables the AGI engine for games such as King's Quest and Space Quest.
 - `scummvm_sci` enables SCI, including SCI32 games such as Quest for Glory IV.
 
-They share the ScummVM front end and P4 Launcher PAPP2 platform adapter. The IDs
-are `emu.scummvm_agi` and `emu.scummvm_sci`, which place them in the launcher's
-Emulators category. Each app has its own engine icon with the ScummVM wordmark.
+They share the ScummVM front end and P4 Launcher PAPP2 platform adapter. The community IDs are `nonasuomy.scummvm-agi` and
+`nonasuomy.scummvm-sci`; the Community catalog also categorizes them under
+Emulators. Each app has its own engine icon with the ScummVM wordmark.
 
 ## Build inputs
 
