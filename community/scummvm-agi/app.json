@@ -1,0 +1,10 @@
+{
+  "author": "NonaSuomy",
+  "description": "ScummVM AGI interpreter for King's Quest and Space Quest. Bring your own game files.",
+  "category": "emulators",
+  "license": "GPL-3.0-or-later",
+  "source": "https://github.com/NonaSuomy/ESP32_P4_Launcher/tree/7c8c814e7fb188de93faa9fc1dda9bdb0dcfae25/scummvm-community-assets/source",
+  "url": "https://raw.githubusercontent.com/NonaSuomy/ESP32_P4_Launcher/7c8c814e7fb188de93faa9fc1dda9bdb0dcfae25/scummvm-community-assets/scummvm_agi.papp",
+  "sha256": "3b7349041537bc17b0ee3213e721ab77b0146abb3d02a7bf39a1a9eee0850844",
+  "size": 4583432
+}
