@@ -1,0 +1,20 @@
+menu "LX input"
+
+    config LX_INPUT_GIP_DEADZONE
+        int "GIP stick deadzone"
+        range 0 16384
+        default 3000
+        help
+            Deadzone applied to both sticks of Xbox One / Series pads, in the pad's
+            own raw units (-32768..32767). The test pad's right stick drifts about
+            1400 at rest, so 3000 keeps a worn stick still without eating small
+            deliberate movements. Set to 0 to disable.
+
+    config LX_INPUT_GIP_VERBOSE
+        bool "Log every GIP packet"
+        default n
+        help
+            Log the command, sequence, length and first payload bytes of every packet
+            received from a GIP pad. Useful when bringing up a new pad; noisy in use.
+
+endmenu
