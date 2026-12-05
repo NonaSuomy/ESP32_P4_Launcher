@@ -38,7 +38,7 @@ def main() -> int:
     from papp_build import build
     elf, _ = build(
         "internet-archive", [str(p) for p in sources],
-        includes=[str(abi), str(pax_esphome / "components/pax_loader"),
+        includes=[str(abi), str(sdk / "include"), str(pax_esphome / "components/pax_loader"),
                   str(pax_modules / "esphome/components/pax_loader"), str(UI_DIR),
                   str(lvgl), str(lvgl / "src")],
         libc=True, out_dir=str(args.build_dir.resolve()), version_dir=str(APP_DIR / "native"),

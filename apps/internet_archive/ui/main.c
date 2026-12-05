@@ -60,6 +60,7 @@
 #define FAVORITES_FILE "/sd/roms/pax/.launcher_ui_favorites"
 #define BACKGROUND_PREF_FILE "/sd/roms/pax/.launcher_ui_background"
 #define ARCHIVE_COLLECTION_FILE "/sd/roms/pax/.launcher_ui_archive_collection"
+#define ARCHIVE_STARTUP_FILE "/sd/roms/pax/.launcher_ui_archive_startup"
 #define ARCHIVE_LOGIN_FILE "/sd/roms/pax/.launcher_ui_archive_login"
 #define ARCHIVE_S3_KEYS_FILE "/sd/roms/pax/.launcher_ui_archive_s3"
 #define APP_DETAILS_PREF_FILE "/sd/roms/pax/.launcher_ui_app_details"
@@ -68,7 +69,7 @@
 #define DISC_INSTALLER_PAX "/sd/roms/pax/recipe.pax"
 #define DEFAULT_ARCHIVE_COLLECTION "open_source_software"
 #define MAX_BACKGROUNDS 32
-#define SETTINGS_FOCUS_COUNT 40
+#define SETTINGS_FOCUS_COUNT 41
 #define TOOLTIPS_PREF_FILE "/sd/roms/pax/.launcher_ui_tooltips"
 #define LIST_PREF_FILE "/sd/roms/pax/.launcher_ui_list_view"
 #define LIST_LABEL_BYTES (NAME_BYTES + 120)
@@ -152,6 +153,7 @@ static int g_archive_level;
 static char g_archive_identifier[128];
 static char g_archive_title[NAME_BYTES];
 static char g_archive_collection[64] = DEFAULT_ARCHIVE_COLLECTION;
+static char g_archive_startup_url[PATH_BYTES];
 static char g_archive_email[96];
 static char g_archive_password[96];
 static char g_archive_s3_access[96];
@@ -160,6 +162,7 @@ static char g_archive_s3_status[96] = "Keys not configured";
 static bool g_archive_s3_access_revealed;
 static bool g_archive_s3_secret_revealed;
 static int g_archive_auth_edit_field = -1;
+static bool g_archive_startup_edit_active;
 static bool g_archive_authenticated;
 static char g_archive_auth_status[80] = "Not signed in";
 static char g_archive_zip_url[PATH_BYTES];
@@ -403,6 +406,7 @@ static lv_obj_t *g_background_value_label;
 static lv_obj_t *g_background_dropdown;
 static lv_obj_t *g_archive_collection_button;
 static lv_obj_t *g_archive_collection_value_label;
+static lv_obj_t *g_archive_startup_value_label;
 static lv_obj_t *g_settings_focus_widgets[SETTINGS_FOCUS_COUNT];
 static lv_obj_t *g_network_status_label;
 static lv_obj_t *g_network_value_labels[4];
@@ -1336,6 +1340,60 @@ static bool archive_collection_equal(const char *left, const char *right)
   return left[i] == '\0' && right[i] == '\0';
 }
 
+static bool archive_startup_url_valid(const char *url)
+{
+  static const char prefix[] = "https://archive.org/download/";
+  if (url == NULL || url[0] == '\0') return false;
+  const size_t length = strlen(url);
+  if (length >= sizeof(g_archive_startup_url) ||
+      !has_prefix_ascii_case_insensitive(url, prefix) ||
+      length <= sizeof(prefix) || url[length - 1] != '/' ||
+      contains_substring(url, "..") || contains_substring(url, "?") ||
+      contains_substring(url, "#"))
+    return false;
+  for (size_t i = 0; i < length; i++) {
+    const unsigned char c = (unsigned char)url[i];
+    if (c <= 0x20 || c == 0x7f) return false;
+  }
+  return true;
+}
+
+static bool save_archive_startup_url(void)
+{
+  if (g_svc == NULL || g_svc->file_open == NULL || g_svc->file_write == NULL ||
+      g_svc->file_close == NULL ||
+      (g_archive_startup_url[0] != '\0' &&
+       !archive_startup_url_valid(g_archive_startup_url)))
+    return false;
+  void *file = g_svc->file_open(ARCHIVE_STARTUP_FILE, "w");
+  if (file == NULL) return false;
+  const size_t length = strlen(g_archive_startup_url);
+  const bool saved = (length == 0 || g_svc->file_write(g_archive_startup_url, 1, length, file) == length) &&
+                     g_svc->file_write("\n", 1, 1, file) == 1;
+  const int close_result = g_svc->file_close(file);
+  return saved && close_result == 0;
+}
+
+static void load_archive_startup_url(void)
+{
+  if (g_svc == NULL || g_svc->file_open == NULL || g_svc->file_read == NULL ||
+      g_svc->file_close == NULL)
+    return;
+  void *file = g_svc->file_open(ARCHIVE_STARTUP_FILE, "r");
+  if (file == NULL) return;
+  char candidate[sizeof(g_archive_startup_url)];
+  size_t used = 0;
+  while (used + 1 < sizeof(candidate) &&
+         g_svc->file_read(&candidate[used], 1, 1, file) == 1) {
+    if (candidate[used] == '\n' || candidate[used] == '\r') break;
+    used++;
+  }
+  candidate[used] = '\0';
+  (void)g_svc->file_close(file);
+  if (archive_startup_url_valid(candidate))
+    copy_text(g_archive_startup_url, sizeof(g_archive_startup_url), candidate);
+}
+
 static void save_archive_collection(void)
 {
   if (!archive_collection_id_valid(g_archive_collection) || g_svc == NULL ||
@@ -1775,6 +1833,44 @@ static void begin_archive_auth_edit(int field)
   g_keyboard_focus = 0;
   g_keyboard_open = true;
   g_toolbar_focus = 7;
+}
+
+static void begin_archive_startup_edit(void)
+{
+  copy_text(g_search_before_settings_edit, sizeof(g_search_before_settings_edit), g_search_text);
+  copy_text(g_search_text, sizeof(g_search_text), g_archive_startup_url);
+  g_archive_startup_edit_active = true;
+  g_archive_auth_edit_field = -1;
+  g_network_edit_field = -1;
+  g_keyboard_focus = 0;
+  g_keyboard_open = true;
+  g_toolbar_focus = 7;
+}
+
+static bool commit_archive_startup_edit(void)
+{
+  char previous[sizeof(g_archive_startup_url)];
+  copy_text(previous, sizeof(previous), g_archive_startup_url);
+  const bool valid = g_search_text[0] == '\0' || archive_startup_url_valid(g_search_text);
+  if (valid) {
+    copy_text(g_archive_startup_url, sizeof(g_archive_startup_url), g_search_text);
+    if (!save_archive_startup_url()) {
+      copy_text(g_archive_startup_url, sizeof(g_archive_startup_url), previous);
+      copy_text(g_settings_message, sizeof(g_settings_message),
+                "Listing applied, but could not save it on SD");
+    } else
+      copy_text(g_settings_message, sizeof(g_settings_message), g_archive_startup_url[0] ?
+                "Startup listing saved; blank disables it" : "Startup listing cleared");
+  } else {
+    copy_text(g_settings_message, sizeof(g_settings_message),
+              "Use an https://archive.org/download/.../ folder URL, or leave blank");
+  }
+  secure_clear(g_search_text, sizeof(g_search_text));
+  copy_text(g_search_text, sizeof(g_search_text), g_search_before_settings_edit);
+  secure_clear(g_search_before_settings_edit, sizeof(g_search_before_settings_edit));
+  g_archive_startup_edit_active = false;
+  g_toolbar_focus = -1;
+  return valid;
 }
 
 static void commit_archive_auth_edit(void)
@@ -3079,6 +3175,11 @@ static void archive_search_load(void)
       g_archive_directory_parent_url[0] = '\0';
       g_archive_zip_parent_is_directory = false;
       g_archive_level = ARCHIVE_LEVEL_DIRECTORY;
+      /* The URL selects the folder; it must not remain as a text filter on
+       * the directory's ZIP and file rows. */
+      g_search_text[0] = '\0';
+      if (g_svc != NULL && g_svc->ui_call_sync != NULL)
+        (void)g_svc->ui_call_sync(sync_search_context_on_host, NULL, 1000);
       archive_directory_load();
       return;
     }
@@ -5790,7 +5891,8 @@ static void search_value_event(lv_event_t *event)
 {
   if (g_syncing_search || lv_event_get_code(event) != LV_EVENT_VALUE_CHANGED || g_search_area == NULL) return;
   copy_text(g_search_text, sizeof(g_search_text), lv_textarea_get_text(g_search_area));
-  if (g_settings_mode && (g_network_edit_field >= 0 || g_archive_auth_edit_field >= 0)) return;
+  if (g_settings_mode && (g_network_edit_field >= 0 || g_archive_auth_edit_field >= 0 ||
+                          g_archive_startup_edit_active)) return;
   if (g_source == SOURCE_ARCHIVE && g_archive_level == ARCHIVE_LEVEL_SEARCH) {
     g_archive_search_pending = true;
     g_archive_search_changed_ms = g_svc != NULL && g_svc->get_time_us != NULL ?
@@ -5946,7 +6048,8 @@ static int usb_text_on_host(void *unused)
   (void)unused;
   if (!g_pending_key_valid) return 0;
   if (g_search_area == NULL ||
-      (g_settings_mode && g_network_edit_field < 0 && g_archive_auth_edit_field < 0) ||
+      (g_settings_mode && g_network_edit_field < 0 && g_archive_auth_edit_field < 0 &&
+       !g_archive_startup_edit_active) ||
       g_detail_index >= 0) {
     g_pending_key_valid = false;
     return 0;
@@ -6624,7 +6727,7 @@ static int settings_focus_step(int focus, int delta)
 {
   static const uint8_t order[SETTINGS_FOCUS_COUNT] = {
     18, 19, 0, 1, 2, 3, 39, 38, 12, 13, 14, 15, 16, 25, 26, 36, 27, 28, 17,
-    4, 5, 6, 7, 8, 9, 10, 11, 20, 37, 22, 23, 30, 29, 24, 31, 32, 33, 34, 35, 21
+    4, 40, 5, 6, 7, 8, 9, 10, 11, 20, 37, 22, 23, 30, 29, 24, 31, 32, 33, 34, 35, 21
   };
   int position = 0;
   for (int i = 0; i < SETTINGS_FOCUS_COUNT; i++) {
@@ -6925,6 +7028,8 @@ static void sync_search_context(void)
     copy_text(search_placeholder, sizeof(search_placeholder), "Archive S3 access key");
   else if (g_settings_mode && g_archive_auth_edit_field == 3)
     copy_text(search_placeholder, sizeof(search_placeholder), "Archive S3 secret key");
+  else if (g_settings_mode && g_archive_startup_edit_active)
+    copy_text(search_placeholder, sizeof(search_placeholder), "Archive.org folder URL; blank disables");
   if(g_settings_mode && g_network_edit_field>=4)copy_text(search_placeholder,sizeof(search_placeholder),g_network_edit_field==4 ? "auto or http://computer-ip:8000/" : g_network_edit_field==5 ? "Wi-Fi network name" : g_network_edit_field==6 ? "New Wi-Fi password; blank for open" : "C6 .bin: /sd/firmware/... or https://...");
   lv_textarea_set_max_length(g_search_area,g_network_edit_field==5 ? 32 : g_network_edit_field==6 ? 64 : sizeof(g_search_text)-1);
   if(!lv_textarea_get_placeholder_text(g_search_area) || strcmp(lv_textarea_get_placeholder_text(g_search_area),search_placeholder))lv_textarea_set_placeholder_text(g_search_area, search_placeholder);
@@ -7147,6 +7252,11 @@ static int update_selection_on_host(void *arg)
   if(g_archive_collection_value_label)label_text_changed(g_archive_collection_value_label,g_archive_collection);
   if (g_archive_collection_button != NULL)
     style_button(g_archive_collection_button, g_settings_focus == 4);
+  if (g_archive_startup_value_label != NULL)
+    label_text_changed(g_archive_startup_value_label, g_archive_startup_url[0] ?
+                       g_archive_startup_url : "Select to set; blank disables");
+  if (g_settings_focus_widgets[40] != NULL)
+    style_button(g_settings_focus_widgets[40], g_settings_focus == 40);
   if (g_archive_email_value_label != NULL)
     label_text_changed(g_archive_email_value_label,
                       g_archive_email[0] != '\0' ? g_archive_email : "Select to enter email");
@@ -7690,6 +7800,7 @@ static int build_ui_on_host(void *arg)
   g_auto_brightness_state_label = NULL;
   g_background_value_label = NULL;
   g_archive_collection_value_label = NULL;
+  g_archive_startup_value_label = NULL;
   g_archive_collection_button = NULL;
   g_status_clock_icon = NULL;
   g_status_clock = NULL;
@@ -8181,8 +8292,8 @@ static int build_ui_on_host(void *arg)
     const int row_gap = ui_px(4);
     const int first_row_y = ui_px(24);
     const int step_y = row_h + row_gap;
-    int row_y[48];
-    for (int row = 0; row < 48; row++) {
+    int row_y[49];
+    for (int row = 0; row < 49; row++) {
       int visual_row = row;
       if (row < 20) visual_row += 5;
       else if (row < 25) visual_row -= 20;
@@ -8203,6 +8314,7 @@ static int build_ui_on_host(void *arg)
     }
 
     row_y[47]=row_y[25]+step_y;
+    row_y[48]=row_y[47]+step_y;
 
     settings_text(panel, "MASTER VOLUME", label_x, row_y[0],
                   control_x - label_x - ui_px(6), font, false);
@@ -8310,6 +8422,19 @@ static int build_ui_on_host(void *arg)
     lv_obj_set_style_text_color(g_archive_collection_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
     lv_obj_set_style_text_font(g_archive_collection_value_label, font, LV_PART_MAIN);
     lv_obj_align(g_archive_collection_value_label, LV_ALIGN_LEFT_MID, 0, 0);
+
+    settings_text(panel, "STARTUP LISTING", label_x, row_y[48],
+                  control_x - label_x - ui_px(6), font, false);
+    lv_obj_t *archive_startup_button = settings_button(panel, 40, control_x, row_y[48],
+                                                       control_w, ui_px(18), -84);
+    g_archive_startup_value_label = lv_label_create(archive_startup_button);
+    lv_label_set_text(g_archive_startup_value_label, g_archive_startup_url[0] ?
+                      g_archive_startup_url : "Select to set; blank disables");
+    lv_label_set_long_mode(g_archive_startup_value_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_archive_startup_value_label, control_w - ui_px(10));
+    lv_obj_set_style_text_color(g_archive_startup_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
+    lv_obj_set_style_text_font(g_archive_startup_value_label, font, LV_PART_MAIN);
+    lv_obj_align(g_archive_startup_value_label, LV_ALIGN_LEFT_MID, 0, 0);
 
     settings_text(panel, "ARCHIVE EMAIL", label_x, row_y[5],
                   control_x - label_x - ui_px(6), font, false);
@@ -9242,6 +9367,7 @@ static int teardown_ui_on_host(void *arg)
   g_sort_value_label=NULL;g_size_value_label=NULL;
   g_auto_brightness_button = NULL;
   g_archive_collection_button = NULL;
+  g_archive_startup_value_label = NULL;
   g_background_button = NULL;
   g_background_dropdown = NULL;
   g_wifi_dropdown = NULL;g_wifi_scan_message_label=NULL;
@@ -9500,6 +9626,7 @@ static bool poll_controller(void)
       }
     }
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 4) g_open_index = -13;
+    if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 40) g_open_index = -84;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 5) g_open_index = -40;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 6) g_open_index = -41;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 7) g_open_index = -42;
@@ -9843,6 +9970,8 @@ int app_entry(const app_services_t *svc)
   svc->log_printf("launcher_ui startup: archive auth read\n");
   load_archive_collection();
   svc->log_printf("launcher_ui startup: collection read\n");
+  load_archive_startup_url();
+  svc->log_printf("launcher_ui startup: Archive folder preference read\n");
   load_archive_credentials();
   svc->log_printf("launcher_ui startup: account credentials read\n");
   load_archive_s3_keys();
@@ -9938,6 +10067,16 @@ int app_entry(const app_services_t *svc)
   if (g_brightness_level < 5) g_brightness_level = 5;
   if (g_brightness_level > 100) g_brightness_level = 100;
   restore_launcher_resume_state();
+  if (g_archive_startup_url[0] != '\0') {
+    g_source = SOURCE_ARCHIVE;
+    g_favorites_mode = false;
+    g_archive_level = ARCHIVE_LEVEL_SEARCH;
+    g_selected = 0;
+    g_first_visible = 0;
+    copy_text(g_search_text, sizeof(g_search_text), g_archive_startup_url);
+    svc->log_printf("launcher_ui startup: opening saved Archive folder %s\n",
+                    g_archive_startup_url);
+  }
   for (int i = 0; i < PAX_INPUT_MAX; i++) g_pad_last[i] = false;
   int chosen = -2;
   bool detail_mode = false;
@@ -10133,6 +10272,11 @@ int app_entry(const app_services_t *svc)
         wait_for_input_release();
         continue;
       }
+      if (g_settings_mode && g_archive_startup_edit_active && !g_keyboard_open) {
+        (void)commit_archive_startup_edit();
+        wait_for_input_release();
+        continue;
+      }
       if (g_settings_mode && g_network_edit_field >= 0 && !g_keyboard_open) {
         (void)commit_network_edit();
         wait_for_input_release();
@@ -10150,6 +10294,11 @@ int app_entry(const app_services_t *svc)
     }
     if (!detail_mode && chosen == -41) {
       begin_archive_auth_edit(1);
+      wait_for_input_release();
+      continue;
+    }
+    if (!detail_mode && chosen == -84) {
+      begin_archive_startup_edit();
       wait_for_input_release();
       continue;
     }
