@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "app": "internet_archive",
+  "mode": "self-contained",
+  "archive_dir": "/sd/roms/internet_archive/incoming",
+  "folders": ["/sd/roms/pax"],
+  "requires": [],
+  "instructions": "Internet Archive downloads are saved to the matching system folders under /sd/roms. Collection, account and S3 settings are stored under /sd/roms/pax.",
+  "media": [],
+  "sources": []
+}

@@ -1,0 +1,33 @@
+{
+  "name": "internet_archive",
+  "title": "Internet Archive",
+  "version": "1.1.6",
+  "description": "Search Internet Archive collections, browse Archive.org download folders and ZIP contents, and download supported media to the SD card.",
+  "author": "PAX contributors",
+  "category": "Tool",
+  "license": "Unspecified",
+  "about": "Standalone native PAPP2 Internet Archive browser. Search collections, browse item files and ZIP contents, then download ROMs to their system folders or download and launch them in the matching emulator. The download window shows the filename, transferred and total size, rate and progress. Configure Archive.org account and optional S3 keys in Settings.",
+  "changelog": "1.1.6: Launch ZIP downloads through the launcher's virtual ROM path so the matching ROM member opens instead of returning Home. 1.1.5: Offer Download or Download & Play for recognized ROMs, route downloads to matching system folders, and show filename, transfer rate, size and progress before launching the emulator. 1.1.4: Keep the current Archive page open while a ZIP member downloads and resolve protocol-relative Archive.org links correctly. 1.1.3: Accept pasted Archive.org download folder URLs, preserve fine right-stick pointer motion, and improve touchpad cursor movement. 1.1.2: Browse Archive.org download folders and ZIP contents. 1.1.1: Restore USB mouse and touchpad input and add right-stick pointer control. 1.1.0: Add Archive.org media type, publication year and result sorting filters. 1.0.0: First standalone native PAPP2 release.",
+  "controls": [
+    "Touch, USB mouse or keyboard touchpad: move the pointer and select items",
+    "Controller right stick: move the pointer; A clicks briefly after pointer movement",
+    "Keyboard or on-screen keyboard: search collection items",
+    "Paste an Archive.org download folder URL ending in / to browse it",
+    "Search filters: type:<media type>, year:YYYY, sort:<downloads|week|month|date|oldest|title>",
+    "A: open items; choose Download or Download & Play for supported ROMs",
+    "B: return to the previous Archive view",
+    "Settings: configure collection and Archive.org account"
+  ],
+  "canvas": true,
+  "build": "lvgl",
+  "native_papp2": {
+    "build_script": "build_papp2.py",
+    "entry_source": "native/papp2_main.c",
+    "description": "Standalone native PAPP2 Archive.org app. Reuses the Archive browser UI and uses PAPP2 networking, authenticated HTTP downloads, filesystem, threading, display and input APIs directly."
+  },
+  "source": {
+    "repo": "https://github.com/NonaSuomy/RetroESP32-P4",
+    "path": "pax-modules/apps/internet_archive"
+  },
+  "install_recipe": "install-recipe.json"
+}
