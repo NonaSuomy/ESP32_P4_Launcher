@@ -25,6 +25,9 @@
 
 #define LX_GIP_CMD_ACK    0x01
 #define LX_GIP_CMD_HELLO  0x02
+/* Sent once after the handshake (045E:0B12 sends 03 20 02 04 83 01 00 00). Not interpreted
+ * yet — logged, not warned about, so a normal connect stays quiet. */
+#define LX_GIP_CMD_DEVICE 0x03
 #define LX_GIP_CMD_VKEY   0x07
 #define LX_GIP_CMD_INPUT  0x20
 #define LX_GIP_FLAG_ACK   0x10

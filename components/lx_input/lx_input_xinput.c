@@ -278,6 +278,11 @@ static void on_gip_report(xpad_t *p, const uint8_t *d, int n)
         return;
     }
 
+    if (h.cmd == LX_GIP_CMD_DEVICE) {   /* device announcement, sent once per connect */
+        GIP_LOGV("player %d: device packet (%d bytes)", p->player + 1, n);
+        return;
+    }
+
     if (h.cmd == LX_GIP_CMD_VKEY) {     /* the guide button arrives on its own */
         bool home = false;
         if (!lx_gip_parse_vkey(d, (size_t)n, &home)) return;
