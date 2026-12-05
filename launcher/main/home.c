@@ -2062,6 +2062,12 @@ static void on_find_changed(lv_event_t *ev) { find_update(); }
 static void on_find_none(lv_event_t *ev)    { autostart_pick(""); }
 static void on_find_back(lv_event_t *ev)    { find_close(); }
 
+static void on_find_text_pressed(lv_event_t *ev)
+{
+    /* Keep the caret visibly active when touch or a mouse places it in the query. */
+    lv_obj_add_state(s_find_text, LV_STATE_FOCUSED);
+}
+
 static void on_find_key(lv_event_t *ev)
 {
     if (lv_event_get_code(ev) == LV_EVENT_READY) find_go();
@@ -2086,7 +2092,15 @@ static void build_find(void)
     lv_textarea_set_max_length(s_find_text, 31);
     lv_textarea_set_placeholder_text(s_find_text, "Search apps");
     lv_obj_set_style_text_font(s_find_text, &lv_font_montserrat_24, 0);
+    lv_textarea_set_cursor_click_pos(s_find_text, true);
+    lv_obj_set_style_border_color(s_find_text, C_ACCENT, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(s_find_text, 2, LV_PART_CURSOR);
+    lv_obj_set_style_border_side(s_find_text, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+    lv_obj_set_style_pad_left(s_find_text, -1, LV_PART_CURSOR);
+    lv_obj_set_style_bg_opa(s_find_text, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(s_find_text, 500, LV_PART_CURSOR);
     lv_obj_add_event_cb(s_find_text, on_find_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_find_text, on_find_text_pressed, LV_EVENT_PRESSED, NULL);
     s_find_note = label(s_find_scr, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_pos(s_find_note, 644 + s_dx, 24);
     s_find_none = wifi_button(s_find_scr, 640 + s_dx, 8, 148, "None", on_find_none);   /* pick mode only */
@@ -2119,6 +2133,7 @@ static void find_open(const char *text)
     if (s_focused) lv_obj_remove_state(s_focused, LV_STATE_FOCUSED);
     s_focused = NULL;
     lv_textarea_set_text(s_find_text, text);
+    lv_obj_add_state(s_find_text, LV_STATE_FOCUSED);
     lv_screen_load(s_find_scr);
     find_update();
 }
@@ -2837,6 +2852,80 @@ static int64_t s_touch_quiet_until;
 static bool s_touch_wait_lift;
 static int s_back_draws;            /* lv_timer_handler calls still to go before the grid counts as drawn */
 
+/* A USB mouse is also an LVGL pointer in the launcher. Keep its cursor out of the way while idle. */
+#define MOUSE_CURSOR_HIDE_US (1800LL * 1000)
+static lv_indev_t *s_mouse_indev;
+static lv_obj_t *s_mouse_cursor;
+static int32_t s_mouse_x, s_mouse_y;
+static int64_t s_mouse_last_activity;
+static bool s_mouse_positioned;
+
+static void mouse_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    papp_mouse_t mouse;
+    lx_input_mouse(&mouse);
+
+    int w, h;
+    lx_comp_display_size(&w, &h);
+    if (!s_mouse_positioned) {
+        s_mouse_x = w / 2;
+        s_mouse_y = h / 2;
+        s_mouse_positioned = true;
+    }
+
+    int64_t now = esp_timer_get_time();
+    bool moved = mouse.dx || mouse.dy;
+    bool pressed = (mouse.buttons | mouse.clicks) & PAPP_MOUSE_LEFT;
+    if (mouse.connected && (moved || mouse.buttons || mouse.clicks || mouse.wheel || mouse.hwheel)) {
+        /* Touchpad counts are small; a modest gain makes the full 1024x600 panel reachable. */
+        s_mouse_x = LV_CLAMP(0, s_mouse_x + (int64_t)mouse.dx * 2, w - 1);
+        s_mouse_y = LV_CLAMP(0, s_mouse_y + (int64_t)mouse.dy * 2, h - 1);
+        s_mouse_last_activity = now;
+        s_last_input = now;
+        if (s_mouse_cursor) lv_obj_remove_flag(s_mouse_cursor, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (s_mouse_cursor && now - s_mouse_last_activity >= MOUSE_CURSOR_HIDE_US)
+        lv_obj_add_flag(s_mouse_cursor, LV_OBJ_FLAG_HIDDEN);
+
+    data->point.x = s_mouse_x;
+    data->point.y = s_mouse_y;
+    data->state = mouse.connected && pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void mouse_cursor_create(void)
+{
+    static const lv_point_precise_t cursor_points[] = {
+        { 0, 0 }, { 0, 22 }, { 6, 16 }, { 10, 24 }, { 13, 22 }, { 9, 14 }, { 17, 14 }, { 0, 0 }
+    };
+
+    s_mouse_cursor = lv_obj_create(lv_layer_sys());
+    lv_obj_remove_style_all(s_mouse_cursor);
+    lv_obj_set_size(s_mouse_cursor, 20, 26);
+    lv_obj_remove_flag(s_mouse_cursor, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_mouse_cursor, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *outline = lv_line_create(s_mouse_cursor);
+    lv_line_set_points(outline, cursor_points, sizeof(cursor_points) / sizeof(cursor_points[0]));
+    lv_obj_set_style_line_color(outline, lv_color_hex(0x07111F), 0);
+    lv_obj_set_style_line_width(outline, 4, 0);
+    lv_obj_set_style_line_rounded(outline, true, 0);
+    lv_obj_remove_flag(outline, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *face = lv_line_create(s_mouse_cursor);
+    lv_line_set_points(face, cursor_points, sizeof(cursor_points) / sizeof(cursor_points[0]));
+    lv_obj_set_style_line_color(face, lv_color_white(), 0);
+    lv_obj_set_style_line_width(face, 1, 0);
+    lv_obj_set_style_line_rounded(face, true, 0);
+    lv_obj_remove_flag(face, LV_OBJ_FLAG_CLICKABLE);
+
+    s_mouse_indev = lv_indev_create();
+    lv_indev_set_type(s_mouse_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_mouse_indev, mouse_read);
+    lv_indev_set_cursor(s_mouse_indev, s_mouse_cursor);
+}
+
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     bsp_touch_point_t p[1];
@@ -2903,9 +2992,18 @@ static void poll_keys(void)
                 continue;
             }
             bool arrow = ev.code >= 0x4F && ev.code <= 0x52;
+            if (s_find_scr && lv_screen_active() == s_find_scr &&
+                (ev.code == 0x4F || ev.code == 0x50)) { /* Left / Right move the query caret */
+                if (ev.code == 0x4F) lv_textarea_cursor_right(s_find_text);
+                else lv_textarea_cursor_left(s_find_text);
+                continue;
+            }
             if (s_find_scr && lv_screen_active() == s_find_scr && !arrow) {   /* typing the search */
                 if (ev.code == 0x28 || ev.code == 0x58) find_go();
                 else if (ev.code == 0x2A) lv_textarea_delete_char(s_find_text);
+                else if (ev.code == 0x4C) lv_textarea_delete_char_forward(s_find_text);
+                else if (ev.code == 0x4A) lv_textarea_set_cursor_pos(s_find_text, 0);
+                else if (ev.code == 0x4D) lv_textarea_set_cursor_pos(s_find_text, LV_TEXTAREA_CURSOR_LAST);
                 else if (ev.code == 0x29) find_close();
                 else if (ev.text >= 32 && ev.text < 127) lv_textarea_add_char(s_find_text, ev.text);
                 continue;
@@ -3397,6 +3495,7 @@ esp_err_t home_start(void)
     lv_indev_t *touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, touch_read);
+    mouse_cursor_create();
 
     s_dx = w - 800;
     s_dy = h_px - 480;
