@@ -2112,9 +2112,9 @@ static void build_find(void)
     lv_textarea_set_placeholder_text(s_find_text, "Search apps");
     lv_obj_set_style_text_font(s_find_text, &lv_font_montserrat_24, 0);
     lv_textarea_set_cursor_click_pos(s_find_text, true);
-    lv_obj_set_style_border_color(s_find_text, C_TEXT, LV_PART_CURSOR);
+    lv_obj_set_style_border_color(s_find_text, lv_color_hex(0x000000), LV_PART_CURSOR);
     /* The active textarea theme has a more specific cursor style selector. */
-    lv_obj_set_style_border_color(s_find_text, C_TEXT, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_color(s_find_text, lv_color_hex(0x000000), LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_width(s_find_text, 2, LV_PART_CURSOR);
     lv_obj_set_style_border_side(s_find_text, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
     lv_obj_set_style_pad_left(s_find_text, -1, LV_PART_CURSOR);
