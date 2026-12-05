@@ -1,6 +1,6 @@
 # Performous
 
-Native PAPP2 rhythm and karaoke game for ESP32-P4. It provides a five-lane fretboard, gamepad and touch controls, threaded OGG backing audio, and UltraStar karaoke with full phrases and an active-syllable highlight. Lyrics honor UltraStar timing, phrase breaks, relative timestamps, and word spacing. Live vocal pitch scoring, desktop 3D rendering, and drum gameplay are not included.
+Native PAPP2 rhythm and karaoke game for ESP32-P4. It provides a five-lane fretboard, gamepad and touch controls, threaded OGG backing audio, and UltraStar karaoke with full phrases and an active-syllable highlight. Lyrics honor UltraStar timing and phrase breaks, preserve word spacing, and follow audio frames consumed by the P4 mixer. Live vocal pitch scoring, desktop 3D rendering, and drum gameplay are not included.
 
 Add songs under `/sd/roms/performous/<song-folder>/`. Each UltraStar chart should include its `.txt` file and the referenced audio file (usually OGG). No commercial songs are included.
 
