@@ -52,8 +52,14 @@ def case(name, packet, expect):
 
 
 # --- buttons ---------------------------------------------------------------
-case("all face buttons, home, select", input_packet(b0=0xFC, b1=0x00),
-     "buttons=%08X" % (A | B | X | Y | HOME | SELECT))
+case("all face buttons, start, select", input_packet(b0=0xFC, b1=0x00),
+     "buttons=%08X" % (A | B | X | Y | START | SELECT))
+# 0x04 is Menu (START) and 0x08 is View (SELECT). Mapping 0x04 to HOME made the START button open
+# the launcher overlay instead of reaching the game, so no game could use its own pause menu.
+case("menu button is START, never HOME", input_packet(b0=0x04),
+     "buttons=%08X" % START)
+case("view button is SELECT", input_packet(b0=0x08),
+     "buttons=%08X" % SELECT)
 case("dpad and shoulders", input_packet(b0=0x00, b1=0xFF),
      "buttons=%08X" % (UP | DOWN | LEFT | RIGHT | L1 | R1 | L3 | R3))
 case("no buttons", input_packet(), "buttons=00000000")

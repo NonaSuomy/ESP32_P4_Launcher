@@ -43,7 +43,10 @@ bool lx_gip_parse_input(const uint8_t *d, size_t n, int dz, lx_gip_input_t *out)
     if (b0 & 0x20) b |= PAPP_BTN_B;
     if (b0 & 0x40) b |= PAPP_BTN_X;
     if (b0 & 0x80) b |= PAPP_BTN_Y;
-    if (b0 & 0x04) b |= PAPP_BTN_HOME;
+    /* 0x04 is Menu (START) and 0x08 is View (SELECT). The guide button is not in this report at
+     * all: it arrives as a separate VKEY packet, which is why mapping 0x04 to HOME made START open
+     * the launcher overlay and never reach the game. */
+    if (b0 & 0x04) b |= PAPP_BTN_START;
     if (b0 & 0x08) b |= PAPP_BTN_SELECT;
     if (b1 & 0x01) b |= PAPP_BTN_UP;
     if (b1 & 0x02) b |= PAPP_BTN_DOWN;
