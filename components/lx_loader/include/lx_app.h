@@ -53,6 +53,10 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
 /* Ask the running app to exit; force-stop it after grace_ms. Non-blocking. */
 esp_err_t lx_app_stop(uint32_t grace_ms);
 
+/* Queue a PAPP2-to-PAPP2 hand-off. The caller then exits with
+ * PAPP_EXIT_OPEN_APP; the app manager starts this target after teardown. */
+esp_err_t lx_app_request_handoff(const char *path, const char *arg);
+
 /* HOME during a run: asks for the in-game menu, which the app's next present
  * opens. False when it can't come up (the app is in a launcher screen, or never
  * presented since the last request): then the caller stops the app. */

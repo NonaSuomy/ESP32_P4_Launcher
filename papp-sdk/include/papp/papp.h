@@ -239,6 +239,10 @@ int  papp_ui_volume(void);
  * cancelled, < 0 no Wi-Fi or a launcher before 0.29 (PAPP_E_UNSUPPORTED).
  *   if (papp_net()->up() < 0 && papp_ui_wifi() == 1) ... connected */
 int  papp_ui_wifi(void);
+/* Hand the device to another installed PAPP2 app. On success the current app
+ * exits and the target starts with arg as argv[1]; returns an error if the
+ * launcher doesn't support the hand-off or cannot queue the target. */
+int  papp_ui_open_app(const char *path, const char *arg);
 
 /* ── Network ────────────────────────────────────────────────────────────── */
 /* Wi-Fi, sockets, TLS and HTTP(S): the NET interface (papp_abi.h has the calls). NULL on a

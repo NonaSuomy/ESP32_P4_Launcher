@@ -655,7 +655,7 @@ typedef struct {
  * next present. They return early (CANCEL) when the app is asked to exit. */
 
 #define PAPP_IF_UI        PAPP_FOURCC('U', 'I', ' ', ' ')
-#define PAPP_IF_UI_VER    4      /* v2: menu, v3: volume, v4: wifi */
+#define PAPP_IF_UI_VER    5      /* v2: menu, v3: volume, v4: wifi, v5: app hand-off */
 
 typedef struct {
     const char *title;           /* header, e.g. "NES"                               */
@@ -708,7 +708,13 @@ typedef struct {
      * password. Returns 1 connected, 0 the user cancelled, or PAPP_E_EXIT /
      * PAPP_E_UNSUPPORTED (no Wi-Fi). Holds Wi-Fi for the run, like a NET call. */
     int  (*wifi)(void);
+    /* v5: hand the device to another PAPP2 app. The current app exits and the
+     * launcher starts path with arg as argv[1]. A successful SDK call does not
+     * return to the caller. */
+    int  (*open_app)(const char *path, const char *arg);
 } papp_if_ui_t;
+
+#define PAPP_EXIT_OPEN_APP 0x4F50454E   /* 'OPEN': launch the queued app after teardown */
 
 /* ── NET interface ──────────────────────────────────────────────────────── */
 /* Wi-Fi, sockets, TLS and HTTP(S) through the launcher's network stack.

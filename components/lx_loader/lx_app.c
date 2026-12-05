@@ -74,6 +74,9 @@ static lx_app_exit_cb_t          s_exit_cb;
 static volatile bool              s_relaunching;  /* between teardown and the relaunch */
 static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
+static char                      s_handoff_path[128];
+static char                      s_handoff_arg[256];
+static bool                      s_handoff_pending;
 
 /* Survives a panic reboot so the next boot can say which app crashed and where. */
 #define CRASH_MAGIC 0xC0DEDEADu
@@ -537,6 +540,8 @@ static bool kill_app_tasks(app_t *a, int *threads)
 static void teardown(int code, bool forced)
 {
     app_t *a = s_app;
+    __atomic_store_n(&s_handoff_pending, false, __ATOMIC_RELEASE);
+    s_handoff_path[0] = s_handoff_arg[0] = 0;
     int threads = 0;
     lx_svc_request_exit();          /* blocking service calls (audio write) give up */
     if (!kill_app_tasks(a, &threads)) {
@@ -590,6 +595,23 @@ static void manager_task(void *arg)
                 teardown(m.code, false);
                 relaunch(path);
                 s_relaunching = false;
+            } else if (m.code == PAPP_EXIT_OPEN_APP) {
+                if (__atomic_exchange_n(&s_handoff_pending, false, __ATOMIC_ACQ_REL)) {
+                    char path[sizeof(s_handoff_path)];
+                    char arg[sizeof(s_handoff_arg)];
+                    strlcpy(path, s_handoff_path, sizeof(path));
+                    strlcpy(arg, s_handoff_arg, sizeof(arg));
+                    s_handoff_path[0] = s_handoff_arg[0] = 0;
+                    teardown(m.code, false);
+                    char err[128];
+                    const char *argv[] = { arg };
+                    esp_err_t e = lx_app_launch(path, arg[0] ? 1 : 0,
+                                                arg[0] ? argv : NULL,
+                                                err, sizeof(err));
+                    if (e != ESP_OK) ESP_LOGE(TAG, "app hand-off to %s failed: %s", path, err);
+                } else {
+                    teardown(m.code, false);
+                }
             } else {
                 teardown(m.code, false);
             }
@@ -637,6 +659,22 @@ esp_err_t lx_app_stop(uint32_t grace_ms)
     if (s_state != LX_APP_RUNNING) return ESP_ERR_INVALID_STATE;
     msg_t m = { .type = MSG_STOP, .grace_ms = grace_ms };
     return xQueueSend(s_queue, &m, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t lx_app_request_handoff(const char *path, const char *arg)
+{
+    if (s_state != LX_APP_RUNNING || !s_app || !path) return ESP_ERR_INVALID_ARG;
+    const size_t path_len = strnlen(path, sizeof(s_handoff_path));
+    const size_t arg_len = arg ? strnlen(arg, sizeof(s_handoff_arg)) : 0;
+    if (path_len == 0 || path_len >= sizeof(s_handoff_path) ||
+        arg_len >= sizeof(s_handoff_arg)) return ESP_ERR_INVALID_SIZE;
+    if (strncmp(path, "/sd/apps/", 9) != 0 || strstr(path, "..") || path_len < 5 ||
+        strcmp(path + path_len - 5, ".papp") != 0) return ESP_ERR_INVALID_ARG;
+    if (__atomic_load_n(&s_handoff_pending, __ATOMIC_ACQUIRE)) return ESP_ERR_INVALID_STATE;
+    strlcpy(s_handoff_path, path, sizeof(s_handoff_path));
+    strlcpy(s_handoff_arg, arg ? arg : "", sizeof(s_handoff_arg));
+    __atomic_store_n(&s_handoff_pending, true, __ATOMIC_RELEASE);
+    return ESP_OK;
 }
 
 lx_app_state_t lx_app_state(void)
