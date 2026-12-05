@@ -1110,6 +1110,12 @@ static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_
 static lv_obj_t *s_wifi_scan, *s_wifi_forget, *s_wifi_back, *s_pw_scr, *s_pw_title, *s_pw_text;
 static lv_obj_t *s_pw_kb, *s_find_kb;   /* the on-screen keyboards (onscreen_keyboards) */
 static lv_obj_t *s_web_btn, *s_web_info, *s_dl_btn, *s_dl_info;
+
+/* On-screen keyboard navigation (defined next to onscreen_keyboards, used from the builders) */
+static void kb_shape(lv_obj_t *kb);
+static lv_obj_t *screen_keyboard(void);
+static void kb_move(lv_obj_t *kb, uint32_t key);
+static void kb_enter(lv_obj_t *kb);
 static bool s_wifi_scanning;
 enum { PW_WIFI, PW_NEW_FOLDER, PW_RENAME };     /* s_pw_scr also asks for folder names */
 static int s_pw_mode;
@@ -1317,6 +1323,7 @@ static void build_wifi_screens(void)
     lv_obj_set_style_text_font(kb, &lv_font_montserrat_28, LV_PART_ITEMS);    /* the default is tiny on keys this big */
     lv_obj_set_style_text_font(s_pw_text, &lv_font_montserrat_24, 0);
     lv_keyboard_set_textarea(kb, s_pw_text);
+    kb_shape(kb);
     lv_obj_add_event_cb(kb, on_pw_key, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(kb, on_pw_key, LV_EVENT_CANCEL, NULL);
 }
@@ -2141,6 +2148,7 @@ static void build_find(void)
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_text_font(kb, &lv_font_montserrat_28, LV_PART_ITEMS);
     lv_keyboard_set_textarea(kb, s_find_text);
+    kb_shape(kb);
     lv_obj_add_event_cb(kb, on_find_key, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(kb, on_find_key, LV_EVENT_CANCEL, NULL);
 }
@@ -2968,6 +2976,43 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 
 /* The on-screen keyboards of the password and search screens: hidden while a real keyboard is attached
  * (a USB one, or the board's own), which types into those screens itself (poll_keys). */
+/* The on-screen keyboard is an lv_keyboard, i.e. a button matrix whose keys are not in s_focusable[],
+ * so the launcher's spatial focus had nothing to land on and the pad could not type a password. Drive
+ * the matrix instead: directions move its own selection, A replays the value-changed event LVGL sends
+ * when a key is touched, and the keyboard's own handler does the rest (char, backspace, ready, cancel). */
+static void kb_shape(lv_obj_t *kb)
+{
+    lv_obj_set_style_bg_color(kb, C_ACCENT, LV_PART_ITEMS | LV_STATE_FOCUSED);
+    lv_obj_set_style_text_color(kb, C_BG_TOP, LV_PART_ITEMS | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_width(kb, 2, LV_PART_ITEMS | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_color(kb, C_TEXT, LV_PART_ITEMS | LV_STATE_FOCUSED);
+}
+
+static lv_obj_t *screen_keyboard(void)
+{
+    lv_obj_t *kb = NULL;
+    if (lv_screen_active() == s_pw_scr) kb = s_pw_kb;
+    else if (s_find_scr && lv_screen_active() == s_find_scr) kb = s_find_kb;
+    if (!kb || lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN)) return NULL;   /* a real keyboard types instead */
+    return kb;
+}
+
+static void kb_move(lv_obj_t *kb, uint32_t key)
+{
+    lv_obj_add_state(kb, LV_STATE_FOCUSED);          /* the selected key inherits the matrix's state */
+    lv_obj_send_event(kb, LV_EVENT_KEY, &key);
+}
+
+static void kb_enter(lv_obj_t *kb)
+{
+    lv_obj_add_state(kb, LV_STATE_FOCUSED);
+    if (lv_buttonmatrix_get_selected_button(kb) == LV_BUTTONMATRIX_BUTTON_NONE) {
+        uint32_t right = LV_KEY_RIGHT;               /* first press lands on the first key, not nowhere */
+        lv_obj_send_event(kb, LV_EVENT_KEY, &right);
+    }
+    lv_obj_send_event(kb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
 static void onscreen_keyboards(void)
 {
     const bool real = lx_input_keyboard_attached();
@@ -2989,6 +3034,18 @@ static void poll_keys(void)
         s_last_input = esp_timer_get_time();
         int dx = 0, dy = 0, ok = 0, back = 0, menu = 0;
         if (ev.type == PAPP_EV_BUTTON_DOWN) {
+            lv_obj_t *kb = screen_keyboard();
+            if (kb) {
+                switch (ev.code) {
+                case 16: kb_move(kb, LV_KEY_UP);    continue;
+                case 17: kb_move(kb, LV_KEY_DOWN);  continue;
+                case 18: kb_move(kb, LV_KEY_LEFT);  continue;
+                case 19: kb_move(kb, LV_KEY_RIGHT); continue;
+                case 0:  kb_enter(kb);              continue;   /* A types the selected key */
+                case 9:  kb_enter(kb);              continue;   /* START does the same */
+                default: break;                                 /* B still closes the screen */
+                }
+            }
             switch (ev.code) {
             case 16: dy = -1; break;
             case 17: dy = 1; break;
