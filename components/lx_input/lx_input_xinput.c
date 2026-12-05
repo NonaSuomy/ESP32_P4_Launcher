@@ -335,7 +335,9 @@ static void gip_tick(xpad_t *p, int64_t now)
             gip_handshake(p);
         } else {
             p->state = GIP_SILENT;
-            ESP_LOGW(TAG, "player %d: no input after %u power-on packets; retrying every 10 s",
+            ESP_LOGW(TAG, "player %d: no input after %u power-on packets; retrying every 10 s. "
+                          "The pad enumerates but is not speaking GIP — usually because it is on its "
+                          "wireless link, where USB only charges it. Turn the pad off, then plug it in.",
                      p->player + 1, p->init_tries);
         }
         break;
@@ -432,8 +434,11 @@ static void open_pad(uint8_t addr)
     for (int i = 0; i < MAX_PADS; i++) if (!s_pads[i].dev) { p = &s_pads[i]; break; }
     usb_device_handle_t dev;
     esp_err_t e = p ? usb_host_device_open(s_client, addr, &dev) : ESP_ERR_NO_MEM;
-    ESP_LOGD(TAG, "device %d: open %s", addr, esp_err_to_name(e));
-    if (e != ESP_OK) return;
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "device %d: open failed: %s (slot %s)", addr, esp_err_to_name(e),
+                 p ? "free" : "full");
+        return;
+    }
     const usb_config_desc_t *cfg;
     const usb_device_desc_t *dd;
     uint8_t iface = 0, ep = 0, out = 0;
@@ -454,6 +459,7 @@ static void open_pad(uint8_t addr)
     }
     if (usb_host_get_active_config_descriptor(dev, &cfg) != ESP_OK || usb_host_get_device_descriptor(dev, &dd) != ESP_OK ||
         !find_xinput(cfg, &iface, &ep, &mps, &out, &gip)) {
+        ESP_LOGI(TAG, "device %d: no XInput/GIP interface, ignored", addr);
         usb_host_device_close(s_client, dev);           /* not ours */
         return;
     }
@@ -494,12 +500,15 @@ static void open_pad(uint8_t addr)
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
     if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+        ESP_LOGI(TAG, "new device event: address %d", msg->new_dev.address);
         if (s_nnew < (int)sizeof(s_new)) s_new[s_nnew++] = msg->new_dev.address;
     } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
         for (int i = 0; i < MAX_PADS; i++)
             if (s_pads[i].dev == msg->dev_gone.dev_hdl) s_pads[i].gone = true;
     }
 }
+
+static void dump_bus(void);     /* defined below, used by the client loop */
 
 static void client_task(void *arg)
 {
@@ -510,6 +519,15 @@ static void client_task(void *arg)
     for (;;) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(50));
         while (s_nnew) open_pad(s_new[--s_nnew]);   /* opening isn't allowed in the callback */
+        /* Dump at ~1 s, ~2 s and ~3 s: late enough for slow enumeration, early enough to catch a
+         * device that is attached at boot rather than hot-plugged. */
+        static int dumps = 0;
+        static int64_t started_at;
+        if (!started_at) started_at = esp_timer_get_time();
+        if (dumps < 3 && esp_timer_get_time() - started_at > (int64_t)(dumps + 1) * 1000000LL) {
+            dump_bus();
+            dumps++;
+        }
         const int64_t now = esp_timer_get_time();
         for (int i = 0; i < MAX_PADS; i++)
             if (s_pads[i].dev && s_pads[i].gip && !s_pads[i].gone) gip_tick(&s_pads[i], now);
@@ -541,6 +559,42 @@ usb_device_handle_t lx_input_usb_dev_open(uint8_t addr)
 void lx_input_usb_dev_close(usb_device_handle_t dev)
 {
     if (dev && s_client) usb_host_device_close(s_client, dev);
+}
+
+/* The bus as the host sees it: every enumerated address, its parent and port. A device that never
+ * appears here did not enumerate at all, which is a wiring/power answer rather than a driver one. */
+static void dump_bus(void)
+{
+    uint8_t addrs[16];
+    int n = 0;
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) {
+        ESP_LOGW(TAG, "bus dump: address list failed");
+        return;
+    }
+    ESP_LOGI(TAG, "bus dump: %d device(s)", n);
+    for (int i = 0; i < n; i++) {
+        usb_device_handle_t dev;
+        if (usb_host_device_open(s_client, addrs[i], &dev) != ESP_OK) {
+            ESP_LOGI(TAG, "  addr %d: cannot open (root hub or gone)", addrs[i]);
+            continue;
+        }
+        const usb_device_desc_t *dd;
+        usb_device_info_t info;
+        if (usb_host_get_device_descriptor(dev, &dd) == ESP_OK && usb_host_device_info(dev, &info) == ESP_OK) {
+            static const char *const speed[] = { "low", "full", "high" };
+            if (info.parent.dev_hdl) {
+                usb_device_info_t up;
+                ESP_LOGI(TAG, "  addr %d: %04X:%04X class %02X %s speed, port %d of hub %d", addrs[i],
+                         dd->idVendor, dd->idProduct, dd->bDeviceClass, speed[info.speed % 3],
+                         info.parent.port_num,
+                         usb_host_device_info(info.parent.dev_hdl, &up) == ESP_OK ? up.dev_addr : 0);
+            } else {
+                ESP_LOGI(TAG, "  addr %d: %04X:%04X class %02X %s speed, on a root port", addrs[i],
+                         dd->idVendor, dd->idProduct, dd->bDeviceClass, speed[info.speed % 3]);
+            }
+        }
+        usb_host_device_close(s_client, dev);
+    }
 }
 
 esp_err_t lx_input_xinput_start(void)
