@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Host test for the GIP parser (components/lx_input/lx_gip.c).
+
+Compiles the parser with the system compiler and feeds it packets, so the byte layout can
+be checked without a pad or a board. Run from the repo root:
+
+    python3 tests/host/test_gip_parse.py
+
+The vectors below encode the layout the driver was brought up against; if a real capture
+disagrees, the capture wins and these get updated.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# papp_abi.h button bits
+A, B, X, Y = 1 << 0, 1 << 1, 1 << 2, 1 << 3
+L1, R1, L2, R2 = 1 << 4, 1 << 5, 1 << 6, 1 << 7
+SELECT, START = 1 << 8, 1 << 9
+L3, R3, HOME = 1 << 10, 1 << 11, 1 << 12
+UP, DOWN, LEFT, RIGHT = 1 << 16, 1 << 17, 1 << 18, 1 << 19
+
+
+def le16(v):
+    v &= 0xFFFF
+    return bytes([v & 0xFF, (v >> 8) & 0xFF])
+
+
+def input_packet(b0=0, b1=0, lt=0, rt=0, lx=0, ly=0, rx=0, ry=0, length=18):
+    pkt = bytes([0x20, 0x00, 0x01, 0x0E, b0, b1])
+    pkt += le16(lt) + le16(rt) + le16(lx) + le16(ly) + le16(rx) + le16(ry)
+    return pkt[:length]
+
+
+def vkey_packet(code):
+    return bytes([0x07, 0x00, 0x02, 0x01, code])
+
+
+def header_only(cmd, flags, seq, plen):
+    return bytes([cmd, flags, seq, plen])
+
+
+CASES = []
+
+
+def case(name, packet, expect):
+    CASES.append((name, packet, expect))
+
+
+# --- buttons ---------------------------------------------------------------
+case("all face buttons, home, select", input_packet(b0=0xFC, b1=0x00),
+     "buttons=%08X" % (A | B | X | Y | HOME | SELECT))
+case("dpad and shoulders", input_packet(b0=0x00, b1=0xFF),
+     "buttons=%08X" % (UP | DOWN | LEFT | RIGHT | L1 | R1 | L3 | R3))
+case("no buttons", input_packet(), "buttons=00000000")
+
+# --- triggers and sticks ---------------------------------------------------
+case("triggers pass through", input_packet(lt=1023, rt=512), "lt=1023 rt=512")
+case("deadzone zeroes a resting stick", input_packet(lx=1000, rx=-1000), "lx=0 ly=0 rx=0 ry=0")
+case("beyond the deadzone is kept", input_packet(lx=8000), "lx=8000")
+case("Y is flipped: raw negative means down", input_packet(ly=-10000), "ly=10000")
+case("Y is flipped: raw positive means up", input_packet(ly=10000), "ly=-10000")
+case("Y at INT16_MIN does not overflow", input_packet(ly=-32768), "ly=32767")
+
+# --- framing ---------------------------------------------------------------
+case("a short INPUT is not parsed", input_packet(length=10), "hdr cmd=20")
+case("guide key held", vkey_packet(0x01), "vkey home=1")
+case("guide key released", vkey_packet(0x00), "vkey home=0")
+case("ack is built for flagged packets",
+     header_only(0x02, 0x10, 0x05, 0x00),
+     "acklen=13 01 20 05 09 00 02 10 00 00 00 00 00 00")
+case("no ack for unflagged packets",
+     header_only(0x20, 0x00, 0x01, 0x0E), "acklen=0")
+case("one byte is not a packet", b"\x20", "none")
+
+
+def build(tmp):
+    exe = os.path.join(tmp, "gip_parse")
+    cmd = [
+        os.environ.get("CC", "gcc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+        "-I", os.path.join(ROOT, "components", "lx_input"),
+        "-I", os.path.join(ROOT, "components", "papp_abi", "include"),
+        os.path.join(ROOT, "components", "lx_input", "lx_gip.c"),
+        os.path.join(ROOT, "tests", "host", "gip_parse_main.c"),
+        "-o", exe,
+    ]
+    subprocess.run(cmd, check=True)
+    return exe
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="gip-test-")
+    try:
+        exe = build(tmp)
+        stdin = "".join(p.hex() + "\n" for _, p, _ in CASES)
+        out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout.splitlines()
+        if len(out) != len(CASES):
+            print("FAIL: %d lines out for %d cases" % (len(out), len(CASES)))
+            return 1
+        failures = 0
+        for (name, _, expect), got in zip(CASES, out):
+            ok = expect in got
+            print("%s %-38s %s" % ("ok  " if ok else "FAIL", name, got))
+            failures += not ok
+        print("\n%d/%d passed" % (len(CASES) - failures, len(CASES)))
+        return 1 if failures else 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
