@@ -3,9 +3,10 @@
 papp_dev.py — DevLink host tool for the ESP32-P4 Launcher.
 
 Talks the framed DevLink protocol (components/lx_devlink/include/devlink_proto.h)
-over the USB-Serial-JTAG port.
+over USB-Serial-JTAG or, on the Elecrow AIO, its CH340 UART bridge.
 
   python tools/papp_dev.py [--port COM9] info
+  python tools/papp_dev.py --host 192.168.1.50 info
   python tools/papp_dev.py ls /sd/apps
   python tools/papp_dev.py put build/apps/hello/hello.papp /sd/apps/hello/hello.papp
   python tools/papp_dev.py get /sd/data/x.txt local.txt
@@ -21,12 +22,16 @@ over the USB-Serial-JTAG port.
 app exits (or timeout → force stop) and exits with the app's return code
 (124 on timeout, 125 on DevLink error) — so it can be used from scripts/CI.
 
-Port: --port, else $PAPP_PORT, else auto-detect the Espressif USB-Serial-JTAG (VID 303A).
+Port: --port, else $PAPP_PORT, else auto-detect Espressif USB-Serial-JTAG (VID 303A)
+or a CH340 (VID 1A86). For Wi-Fi, use --host IP and provide the PIN printed to the
+device's local serial console at boot (or set PAPP_DEVLINK_TOKEN).
 """
 
 import argparse
+import getpass
 import json
 import os
+import socket
 import struct
 import sys
 import threading
@@ -37,7 +42,7 @@ try:
     import serial
     import serial.tools.list_ports
 except ImportError:
-    sys.exit("pyserial missing: pip install pyserial")
+    serial = None
 
 SOF = b"\xA5\x44"
 HDR = struct.Struct("<BBHI")            # type, flags, seq, len
@@ -45,13 +50,18 @@ F_ERROR, F_APP = 0x01, 0x02
 CHUNK = 16 * 1024
 
 PING, INFO, TIME = 0x01, 0x02, 0x03
+AUTH = 0x04
 LS, STAT, MKDIR, RM, RENAME = 0x10, 0x11, 0x12, 0x13, 0x14
 PUT_BEGIN, PUT_DATA, PUT_END, GET = 0x20, 0x21, 0x22, 0x28
 RUN, STOP, STATUS = 0x30, 0x31, 0x32
 REBOOT, CRASH, CRASH_CLEAR, BOOTLOG = 0x40, 0x41, 0x42, 0x43
-NET, DISPLAY, BT = 0x52, 0x53, 0x54
+NET, DISPLAY, BT, C6 = 0x52, 0x53, 0x54, 0x55
 SHOT, INPUT = 0x50, 0x51
-INPUT_PAD, INPUT_KEY, INPUT_STATE, INPUT_UNMAP = 1, 2, 3, 4
+INPUT_PAD, INPUT_KEY, INPUT_STATE, INPUT_UNMAP, INPUT_RUMBLE, INPUT_WHEEL, INPUT_MOUSE = 1, 2, 3, 4, 5, 6, 7
+MOUSE_BUTTONS = {"LEFT": 1, "RIGHT": 2, "MIDDLE": 4, "BACK": 8, "FORWARD": 16}
+PAD_KINDS = ["gamepad", "flight stick", "throttle", "wheel", "Wii Remote", "Wii Remote + Nunchuk", "arcade", "other"]
+AXIS_ROLES = ["X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial", "Wheel", "Throttle", "Rudder", "Steering",
+              "Accel", "Brake", "Slider2", "LT", "RT"]
 
 # PAPP_BTN_* bit positions (papp_abi.h)
 BUTTONS = {"A": 0, "B": 1, "X": 2, "Y": 3, "L1": 4, "R1": 5, "L2": 6, "R2": 7, "SELECT": 8,
@@ -77,6 +87,23 @@ def buttons_names(mask):
     return " ".join(n for n, b in BUTTONS.items() if mask & (1 << b)) or "-"
 
 
+def joystick_line(pl):
+    """INPT v4 view of a player (launcher >= 0.38): kind, every axis by role, hats, buttons by number, motion."""
+    if "kind" not in pl:
+        return ""
+    kind = PAD_KINDS[pl["kind"]] if pl["kind"] < len(PAD_KINDS) else str(pl["kind"])
+    axes = " ".join(f"{AXIS_ROLES[r] if r < len(AXIS_ROLES) else r}={v}" for r, v in pl["axes"])
+    hats = ",".join(str(h) for h in pl["hats"] if h >= 0)
+    pressed = [str(i + 1) for i in range(32) if pl["raw"] >> i & 1]
+    line = f" [{kind}{' rumble' if pl['flags'] & 1 else ''}{' joined' if pl['flags'] & 8 else ''}: {axes}"
+    if hats:
+        line += f" hat {hats}"
+    line += f" buttons {','.join(pressed) or '-'}/{pl['nbuttons']}"
+    if "accel" in pl:
+        line += f" accel {pl['accel']} gyro {pl['gyro']}"
+    return line + "]"
+
+
 def key_usage(name):
     """-> (usage, mods) for a key name, a single character or a hex usage."""
     if name.upper() in KEYS:
@@ -97,55 +124,107 @@ class DevLinkError(Exception):
 
 
 def find_port():
+    if serial is None:
+        raise DevLinkError("pyserial missing: pip install pyserial (or use --host for TCP)")
     if os.environ.get("PAPP_PORT"):
         return os.environ["PAPP_PORT"]
     for p in serial.tools.list_ports.comports():
         if p.vid == 0x303A:
             return p.device
-    raise DevLinkError("no Espressif USB-Serial-JTAG port found; use --port")
+    for p in serial.tools.list_ports.comports():
+        if p.vid == 0x1A86 and p.pid in (0x7522, 0x7523, 0x5523, 0x55D4):
+            return p.device
+    raise DevLinkError("no Espressif USB-Serial-JTAG or CH340 port found; use --port")
+
+
+def is_ch340(port):
+    if serial is None:
+        return False
+    return any(p.device == port and p.vid == 0x1A86 and
+               p.pid in (0x7522, 0x7523, 0x5523, 0x55D4)
+               for p in serial.tools.list_ports.comports())
 
 
 class DevLink:
     """Frame-level client. A reader thread splits the byte stream into frames;
     responses go to a queue keyed by seq, LOG/EVENT frames to callbacks."""
 
-    def __init__(self, port, on_log=None, on_event=None):
-        self.ser = serial.Serial()
-        self.ser.port = port
-        self.ser.baudrate = 115200
-        self.ser.timeout = 0.05
-        # Don't toggle DTR/RTS on open: on USB-Serial-JTAG RTS high with DTR low resets the chip.
-        if os.name == "nt":
-            self.ser.dtr = False
-            self.ser.rts = False
-            self.ser.open()
+    def __init__(self, port=None, host=None, tcp_port=3234, token=None,
+                 on_log=None, on_event=None, uart_transport=False):
+        self.ser = None
+        self.sock = None
+        if host:
+            try:
+                self.sock = socket.create_connection((host, tcp_port), timeout=5.0)
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.sock.settimeout(0.1)
+            except OSError as e:
+                raise DevLinkError(f"could not connect to DevLink at {host}:{tcp_port}: {e}") from e
         else:
-            # Linux/macOS raise both lines on open; pyserial would then drop DTR before RTS
-            # (a reset). Keep both high through open, then drop RTS first.
-            self.ser.open()
-            self.ser.rts = False
-            self.ser.dtr = False
+            if serial is None:
+                raise DevLinkError("pyserial missing: pip install pyserial (or use --host for TCP)")
+            self.ser = serial.Serial()
+            self.ser.port = port
+            self.ser.baudrate = 115200
+            self.ser.timeout = 0.05
+            # Don't toggle DTR/RTS on open: USB-Serial-JTAG RTS can reset the chip.
+            if uart_transport and os.name == "nt":
+                self.ser.open()
+            elif os.name == "nt":
+                self.ser.dtr = False
+                self.ser.rts = False
+                self.ser.open()
+            else:
+                # Linux/macOS raise DTR and RTS when open; keep that sequence, then
+                # drop RTS before DTR so auto-reset circuitry won't reset the target.
+                self.ser.open()
+                self.ser.rts = False
+                self.ser.dtr = False
         self.on_log = on_log or (lambda app, text: None)
         self.on_event = on_event or (lambda ev: None)
         self.seq = 0
+        self.tx_lock = threading.Lock()
         self.pending = {}
         self.cond = threading.Condition()
         self.alive = True
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
+        if self.sock:
+            try:
+                if not token or len(token) != 6 or not token.isdigit():
+                    raise DevLinkError("TCP DevLink needs its six-digit PIN (use --token or PAPP_DEVLINK_TOKEN)")
+                self.request(AUTH, token.encode("ascii"), timeout=5.0)
+            except (DevLinkError, UnicodeEncodeError):
+                self.close()
+                raise
 
     def close(self):
         self.alive = False
+        if self.sock:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         self.reader.join(timeout=1)
-        self.ser.close()
+        if self.sock:
+            self.sock.close()
+        if self.ser:
+            self.ser.close()
 
     # ── RX ────────────────────────────────────────────────────────────────
     def _read_loop(self):
         buf = bytearray()
         while self.alive:
             try:
-                data = self.ser.read(4096)
-            except serial.SerialException:
+                data = self.sock.recv(4096) if self.sock else self.ser.read(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                self.alive = False
+                with self.cond:
+                    self.cond.notify_all()
+                return
+            if self.sock and not data:
                 self.alive = False
                 with self.cond:
                     self.cond.notify_all()
@@ -191,11 +270,19 @@ class DevLink:
 
     # ── TX ────────────────────────────────────────────────────────────────
     def request(self, typ, payload=b"", timeout=5.0):
-        self.seq = (self.seq % 0xFFFF) + 1
-        seq = self.seq
-        body = HDR.pack(typ, 0, seq, len(payload)) + payload
-        frame = SOF + body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
-        self.ser.write(frame)
+        try:
+            with self.tx_lock:
+                self.seq = (self.seq % 0xFFFF) + 1
+                seq = self.seq
+                body = HDR.pack(typ, 0, seq, len(payload)) + payload
+                frame = SOF + body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+                if self.sock:
+                    self.sock.sendall(frame)
+                else:
+                    self.ser.write(frame)
+        except OSError as e:
+            self.alive = False
+            raise DevLinkError(f"DevLink transport closed: {e}") from e
         deadline = time.time() + timeout
         with self.cond:
             while seq not in self.pending:
@@ -381,6 +468,16 @@ def send_input(dl, what, value, player=0, hold=100):
     elif what == "key":
         usage, mods = key_usage(value)
         dl.request(INPUT, struct.pack("<BHHI", INPUT_KEY, usage, mods, hold))
+    elif what == "mouse":                       # "dx,dy[,wheel][,LEFT+RIGHT]"
+        parts = value.split(",")
+        nums = [int(x, 0) for x in parts if x.strip().lstrip("-+").isdigit()]
+        names = [x for x in parts if not x.strip().lstrip("-+").isdigit()]
+        dx, dy, wheel = (nums + [0, 0, 0])[:3]
+        b = 0
+        for n in "+".join(names).split("+"):
+            if n.strip():
+                b |= MOUSE_BUTTONS[n.strip().upper()]
+        dl.request(INPUT, struct.pack("<BhhbBI", INPUT_MOUSE, dx, dy, wheel, b, hold))
     elif what == "text":
         for ch in value.replace("\\n", "\r"):
             usage, mods = key_usage(ch)
@@ -490,9 +587,15 @@ def main():
             stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="DevLink host tool")
     ap.add_argument("--port")
+    ap.add_argument("--host", help="connect over Wi-Fi to a DevLink TCP device")
+    ap.add_argument("--tcp-port", type=int, default=3234, help="DevLink TCP port (default: 3234)")
+    ap.add_argument("--token", default=os.environ.get("PAPP_DEVLINK_TOKEN"), help="six-digit Wi-Fi DevLink PIN")
+    ap.add_argument("--transport", choices=("auto", "usb", "uart", "tcp"), default="auto",
+                    help="transport; --host selects authenticated TCP, otherwise serial")
     ap.add_argument("--no-time", action="store_true", help="don't set the board's clock from this PC")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info")
+    sub.add_parser("pin", help="read the Wi-Fi DevLink PIN over a serial connection")
     p = sub.add_parser("net", help="network self-test on the board"); p.add_argument("--quick", action="store_true", help="link and gateway ping only"); p.add_argument("--scan", action="store_true", help="also list networks")
     sub.add_parser("ping")
     p = sub.add_parser("ls"); p.add_argument("path", nargs="?", default="/sd")
@@ -513,26 +616,43 @@ def main():
                        "pair ADDR | speaker ADDR [NAME] | speaker on|off | forget-speaker | forget-pads")
     p.add_argument("words", nargs="*", default=["status"])
     p.add_argument("--wait", action="store_true", help="scan: wait for the results")
+    p = sub.add_parser("c6", help="the Wi-Fi chip's firmware: status | update [PATH on the card] (put the image "
+                       "there first, e.g. /sd/update/c6.bin; the board restarts)")
+    p.add_argument("words", nargs="*", default=["status"])
     p = sub.add_parser("display", help="panel scan-out and backlight off/on (a test aid; not every board)"); p.add_argument("state", choices=["on", "off"])
     p = sub.add_parser("shot"); p.add_argument("out", nargs="?", default="screenshot.png")
     p = sub.add_parser("log"); p.add_argument("--seconds", type=float, default=0)
     p = sub.add_parser("input", help="inject input or read the input state")
-    p.add_argument("what", choices=["state", "pad", "key", "text", "unmap"])
-    p.add_argument("value", nargs="?", help="pad: A+START ...; key: ENTER, a, 0x28; text: string")
+    p.add_argument("what", choices=["state", "pad", "key", "text", "mouse", "unmap", "rumble", "range", "force", "spring"])
+    p.add_argument("value", nargs="?", help="pad: A+START ...; key: ENTER, a, 0x28; text: string; "
+                   "mouse: dx,dy[,wheel][,LEFT+RIGHT]")
     p.add_argument("--player", type=int, default=0)
     p.add_argument("--hold", type=int, default=100, help="ms")
     p.add_argument("--watch", type=float, default=0, help="state: print changes for N seconds")
+    p.add_argument("--all", action="store_true", help="state: also every axis, hat and button (INPT v4)")
     p = sub.add_parser("deploy")
     p.add_argument("file"); p.add_argument("--dest"); p.add_argument("--timeout", type=float, default=30)
     p.add_argument("--inject", action="append", metavar="MS:KIND:VALUE",
-                   help="send input MS ms after start: 500:pad:A+START, 800:key:ENTER, 900:text:hi (repeatable)")
+                   help="send input MS ms after start: 500:pad:A+START, 800:key:ENTER, 900:text:hi, "
+                        "950:mouse:20,-5,0,LEFT (repeatable)")
     p.add_argument("args", nargs="*")
     args = ap.parse_args()
 
     try:
-        dl = DevLink(args.port or find_port(), on_log=print_log,
-                     on_event=lambda ev: print(f"EVENT {json.dumps(ev)}", file=sys.stderr))
-    except (DevLinkError, serial.SerialException) as e:
+        use_tcp = bool(args.host) or args.transport == "tcp"
+        if use_tcp:
+            if not args.host:
+                raise DevLinkError("--transport tcp requires --host")
+            token = args.token or getpass.getpass("Wi-Fi DevLink PIN: ")
+            dl = DevLink(host=args.host, tcp_port=args.tcp_port, token=token,
+                         on_log=print_log,
+                         on_event=lambda ev: print(f"EVENT {json.dumps(ev)}", file=sys.stderr))
+        else:
+            port = args.port or find_port()
+            uart_transport = args.transport == "uart" or (args.transport == "auto" and is_ch340(port))
+            dl = DevLink(port, on_log=print_log, uart_transport=uart_transport,
+                         on_event=lambda ev: print(f"EVENT {json.dumps(ev)}", file=sys.stderr))
+    except (DevLinkError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 125
     try:
@@ -545,7 +665,9 @@ def main():
 
     try:
         c = args.cmd
-        if c == "info":
+        if c == "pin":
+            print(dl.request(AUTH, timeout=2.0).decode("ascii", "replace"))
+        elif c == "info":
             print(json.dumps(dl.json(INFO), indent=2))
         elif c == "net":
             r = dl.request(NET, bytes([3 if args.scan else 2 if args.quick else 1])).decode("utf-8", "replace")
@@ -553,6 +675,9 @@ def main():
                 time.sleep(1)
                 r = dl.request(NET).decode("utf-8", "replace")
             print(r[1:].strip(chr(0)))
+        elif c == "c6":
+            cmd = " ".join(args.words)
+            print(dl.request(C6, b"" if cmd == "status" else cmd.encode()).decode("utf-8", "replace"))
         elif c == "bt":
             cmd = " ".join(args.words)
             r = dl.request(BT, cmd.encode()).decode("utf-8", "replace")
@@ -613,6 +738,10 @@ def main():
                         if pl["connected"]:
                             line += (f" | P{i + 1} {pl['name']}: {buttons_names(pl['buttons'])} "
                                      f"L({pl['lx']},{pl['ly']}) R({pl['rx']},{pl['ry']}) T({pl['lt']},{pl['rt']})")
+                            if args.all:
+                                line += joystick_line(pl)
+                    if st.get("mouse"):
+                        line += " | mouse"
                     if st.get("paddle", -1) >= 0:
                         line += f" | paddle {st['paddle'] >> 10}"    # 0..63: hides ADC noise
                     if line != last:
@@ -621,6 +750,15 @@ def main():
                     if time.time() >= end:
                         break
                     time.sleep(0.05)
+            elif args.what == "rumble":                 # value = strong,weak,ms (0..65535, ms 0 = until changed)
+                parts = [int(x, 0) for x in (args.value or "40000,40000,500").split(",")]
+                strong, weak, ms = (parts + [40000, 40000, 500][len(parts):])[:3]
+                r = dl.request(INPUT, bytes([INPUT_RUMBLE, args.player]) + struct.pack("<HHI", strong, weak, ms))
+                print(f"player {args.player + 1}: {r.decode()}")
+            elif args.what in ("range", "force", "spring"):  # force-feedback wheel: degrees / -32768..32767 / 0..65535
+                what = ("range", "force", "spring").index(args.what)
+                r = dl.request(INPUT, bytes([INPUT_WHEEL, args.player, what]) + struct.pack("<i", int(args.value or 0, 0)))
+                print(f"player {args.player + 1}: {r.decode()}")
             elif args.what == "unmap":                  # forget the pad's saved button mapping
                 dl.request(INPUT, bytes([INPUT_UNMAP, args.player]))
                 print(f"player {args.player + 1}: default buttons")

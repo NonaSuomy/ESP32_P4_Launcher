@@ -57,7 +57,7 @@ way. We keep that mechanism. What needs to change is everything around it:
 │  │ + optional libs      │  │ crt0 · libc glue · interface stubs · SDL-lite│  │
 │  └──────────────────────┘  └──────────────────────────────────────────────┘  │
 ╞═════════════════════════  PAPP ABI v2 (interfaces)  ═════════════════════════╡
-│  LAUNCHER CORE  (board-agnostic, ESP-IDF application in the factory slot)   │
+│  LAUNCHER CORE  (board-agnostic, ESP-IDF application in an OTA slot)        │
 │  ┌────────────┐ ┌──────────────┐ ┌────────────┐ ┌───────────┐ ┌───────────┐  │
 │  │ Loader /   │ │ App Manager  │ │ Service    │ │ Launcher  │ │ Dev tools │  │
 │  │ Relocator  │ │ lifecycle,   │ │ registry   │ │ UI (LVGL) │ │ upload/run│  │
@@ -245,9 +245,10 @@ function-pointer-table speed and no symbol strings on the device.
 | `MEM ` | Memory | `alloc(size, caps, align)`, `realloc`, `free`, `stats` | caps are **abstract**: `FAST` (internal), `DMA`, `LARGE` (PSRAM); v2 (launcher 0.29.1) `code_alloc` / `code_free` / `code_sync`: executable PSRAM for JITs (64 KB-aligned block mapped a second time with EXEC; the app writes code through the data address and runs it at the returned one after `code_sync` = cache write-back + I-cache invalidate + `fence.i`); since 0.29.2 `code_sync` also takes executable internal SRAM (the app's FAST region, e.g. a JIT's hot code buffer; older launchers return `PAPP_E_ARG`); leftover blocks are freed at exit |
 | `THRD` | Threads & sync | thread create/join/exit (stack size + location, prio class, core), mutex, recursive mutex, semaphore, queue, event flags, timers | all tracked; v1 (launcher 0.5.0) has threads, mutexes, semaphores, queues; event flags + timers to come |
 | `FS  ` | Files | open/read/write/seek/tell/close/stat/truncate, opendir/readdir, mkdir/remove/rename, `app_dir()`, `data_dir()` | sandboxed paths (§7.6) |
-| `DISP` | Display / compositor | `info()`, surface create/destroy, `lock_back_buffer`, `present(async, vsync)`, palette for 8bpp, scale mode, dirty rects, direct-native mode; v3 `present_ext` (app's own buffer; since launcher 0.29.1 copied into the surface's spare buffer); since 0.29.1 a present on a 2-buffer surface returns at once and a launcher task scales and flips while the app draws its next frame (1-buffer surfaces stay synchronous); v4 `blit` (PPA into the surface: RGB565 / ARGB8888 / A8 pictures, scaled in 1/16 steps, quarter turns, mirrors via an SRM pass into a launcher buffer, then blended with colour key and alpha) and `fill` (PPA fill) | §7.3 |
+| `DISP` | Display / compositor | `info()`, surface create/destroy, `lock_back_buffer`, `present(async, vsync)`, palette for 8bpp, scale mode, dirty rects, direct-native mode; v3 `present_ext` (app's own buffer; since launcher 0.29.1 copied into the surface's spare buffer); since 0.29.1 a present on a 2-buffer surface returns at once and a launcher task scales and flips while the app draws its next frame (1-buffer surfaces stay synchronous); v4 `blit` (PPA into the surface: RGB565 / ARGB8888 / A8 pictures, scaled in 1/16 steps, quarter turns, mirrors via an SRM pass into a launcher buffer, then blended with colour key and alpha) and `fill` (PPA fill); v5 (launcher 0.37) `blit_yuv` (planar YUV 4:2:0 video frame -> RGB565, scaled, by the PPA; §7.11) | §7.3 |
 | `GFX ` | 2D acceleration | PPA SRM (scale/rotate/mirror/convert), PPA blend (alpha, colour key), PPA fill, 2D-DMA copy, async + sync | generalises `sprite_blit` / `fb_copy` |
-| `IMG ` | Image codecs | PNG decode, **HW JPEG decode** (P4 has a JPEG codec) to a chosen format | no colour-order hacks; returns real RGB565 |
+| `CODC` | Codecs | Decoders: open / send / receive / flush / close on a container's packets, out comes YUV 4:2:0 (for `blit_yuv`) or 16-bit PCM; MP3 + AAC built in (esp_audio_codec 2.5.0), H.264 = codec module from the SD card (`/sd/launcher/codecs/h264.papp`, FFmpeg), cores 1 or 2; JPEG info / decode / encode in RGB565 on the P4's JPEG engine | v1 (launcher 0.37); §7.11; H.264 hardware encode later |
+| `IMG ` | Image codecs | PNG decode | not planned now (JPEG is in `CODC`) |
 | `AUDI` | Audio | stream open (rate, channels, format, latency), write/push, pull callback, pause, `get_queued` | launcher mixes + resamples |
 | `INPT` | Input | gamepad state (player N, standard layout + analog axes + triggers), keyboard state, event queue (key/text/button/axis/touch/mouse/device-added), rumble (reserved) | §7.5 |
 | `KV  ` | Settings | per-app key/value (int, string, blob); read-only global prefs (volume, brightness, language) | replaces NVS-path hacks |
@@ -256,7 +257,9 @@ function-pointer-table speed and no symbol strings on the device.
 | `NET ` | Network | Wi-Fi (up with the saved network, info, scan, join for the run, SoftAP, events), DNS, TCP/UDP sockets with poll, TLS client, HTTP/1.1 client | v1 (launcher 0.29); the first call keeps Wi-Fi on for the run; `docs/NET_BLE_PROPOSAL.md` |
 | `BLE ` | Bluetooth LE | scan, connect, GATT client (discover, read, write, subscribe), GATT server (one table, values kept by the launcher, notify/indicate), advertising, events | v1 (launcher 0.29), Guition boards and Tab5; the stack (Bluedroid since 0.35, NimBLE before) runs only while used; §7.10; `docs/NET_BLE_PROPOSAL.md` |
 | `IRQ ` | Pins, timers, interrupts | free-pin mask, pin config/read/write, pin and timer interrupts on a chosen core, deferred (`wait`) or direct (app's FAST function in the interrupt) | v1 (launcher 0.35); §7.9 |
-| `BTHD`, `USBD`, `CAM ` | Reserved | BLE HID, USB device/MSC, MIPI-CSI camera | later phases |
+| `CAM ` | Camera | info, open (YUV420 / RGB565 frames), frame / release, `blit` (PPA preview onto a surface), `photo` (hardware JPEG), `record_start` / `stop` / `status` (H.264 hardware encoder -> MP4 on the launcher's tasks, `cfg.audio` = + the microphone as AAC-LC (`info.mic`, bsp_audio_in_*); v1 `papp_rec_cfg_t.w/h` = a smaller recording, PPA-scaled); v2 `control_set` / `control_get` = picture controls (auto / manual exposure, EV, white balance auto / hold, warmth, brightness, contrast, saturation, hue, sharpness: drivers/lx_camdrv/lx_camctl.c in esp_video's ISP pipeline hook) | v2 (launcher 0.39), the Guition 7"; `docs/CAMERA_PLAN.md` |
+| `ESPN` | ESP-NOW | info (present, MAC, channel), start / stop, set_pmk, add_peer / del_peer (encrypted with an LMK), `send` (queued, returns an id; unicast peers added by themselves, NULL = broadcast), `recv`, `sent` (delivery reports), stats | v1 (launcher 0.39), boards whose C6 runs the launcher's firmware (`...-lx1`); §7.12 |
+| `BTHD`, `USBD` | Reserved | BLE HID, USB device/MSC | later phases |
 
 ---
 
@@ -359,6 +362,12 @@ extension, or PPA if/where it accepts CLUT input) — every engine port today do
   always goes to the launcher → overlay menu. Apps receive `PAPP_EV_PAUSE/RESUME/EXIT_REQUEST`, not
   the raw chord. (Fixes "touch apps quit when you touch the top strip".)
 - Both polling (`papp_input_gamepad(0, &st)`) and an event queue.
+- **Mouse** (INPT v6, launcher 0.40): USB mice and trackballs, and the mouse part of touchpads, keyboards and
+  wireless receivers (`hid_mouse_parse`: the first Mouse collection with relative X/Y, wheel, AC Pan, 8 buttons;
+  a boot-protocol mouse whose descriptor doesn't read is switched to boot reports). All merged into one:
+  `papp_input_mouse(&m)` returns the movement, wheel steps and clicks since the last call (`clicks` keeps a
+  press shorter than the app's frame). Dropped at the start of each run. DevLink `input mouse dx,dy[,wheel][,LEFT]`
+  injects one (counts as attached for 10 s). Bluetooth mice are not read yet.
 
 ### 7.6 Storage & paths
 
@@ -390,6 +399,18 @@ now it's in one SDK place backed by a real `FS.stat`). FATFS LFN config stays ma
   to another folder updates the file.
 - **Self-update**: launcher A/B OTA from `/sd/update/launcher.bin` (the OTA partitions are no longer
   needed for emulators once they are PAPPs).
+- **Flash layout** (`launcher/partitions.csv`, since 0.38): nvs, otadata, ota_0 0x20000 and ota_1 0x6A0000
+  (6.5 MB each), coredump 0xD20000; 0xD60000.. free. Before 0.38: factory 0x20000 + ota_0/ota_1 of 3 MB,
+  coredump 0x920000. `lx_layout.c` (lx_update) moves an old board once, from the home task after the 10 s
+  confirm: copy the running image to 0x20000 if it runs from an update slot (hash checked there), erase the new
+  coredump area, erase otadata (the old table then boots 0x20000), then erase + write the table sector (its MD5
+  entry built like gen_esp32part, read back; `esp_flash_set_dangerous_write_protection` off for it) and restart:
+  no otadata + no factory = ota_0 = 0x20000. Only a power cut during the table write needs a USB reflash.
+  `tests/host/test_layout.py` checks that `k_new[]` matches partitions.csv.
+  Updates across the move: latest.json has `boards` (read by every launcher) and `boards_big` (read by 0.38+ on
+  the new layout). While images fit 3 MB both name the same files; for a bigger image `make_release.py
+  --bridge <latest.json of a <= 3 MB 0.38+ release>` puts that bridge in `boards` (and the top level), so a
+  pre-0.38 board goes old -> bridge -> move -> newest. Without --bridge make_release refuses such an image.
 
 ### 7.8 DevLink — remote development service
 
@@ -398,8 +419,15 @@ it**: put an app on the SD card, run it, watch its logs, see the screen, press b
 reports, iterate. It replaces and extends the reference `PAPU`/`RUNR` serial protocol. It is always on
 in development builds and can be switched off in release builds.
 
-**Transport**: USB-Serial-JTAG (the same cable used for flashing; no extra hardware). Later the same
-protocol over TCP (Wi-Fi) — the framing is transport-independent.
+**Transport**: USB-Serial-JTAG on most boards, UART0 for the Elecrow AIO's CH340 bridge, or
+authenticated TCP on the network (Wi-Fi or Ethernet, port 3234 by default). TCP listens only while
+Settings → Wi-Fi → DevLink is on (off by default, kept in `/sd/config/devlink.txt`). It uses a device
+pairing PIN stored in NVS, shown on that screen and printed to the local serial console at boot. A new
+connection has 10 s to send the PIN; after five wrong ones it is refused for a minute, each next lockout
+doubling up to an hour. While it is on, network DevLink keeps Wi-Fi available while an app runs, so a host can continue to monitor or control it. Only enable it
+on trusted networks; the TCP stream is not encrypted, so the PIN and device traffic can be observed
+by a peer able to capture traffic on that network. Do not expose the port to the public internet.
+The existing serial transports remain available.
 
 **Framing** (binary, CRC-protected, so logs and data never get mixed up):
 
@@ -413,7 +441,7 @@ when no host is reading they are dropped (never block the device).
 
 | Command | Purpose |
 |---|---|
-| `PING` / `INFO` | launcher version, ABI version, board id + caps, free memory, uptime, app state |
+| `AUTH` (TCP only), `PING` / `INFO` | pair to the device; launcher version, ABI version, board id + caps, free memory, uptime, app state |
 | `LS`, `STAT`, `MKDIR`, `RM`, `RENAME` | SD card file management |
 | `PUT` (begin / data chunks / end + CRC32) | upload any file; written to a temp name and renamed only after the CRC matches |
 | `GET` | download a file (saves, logs, screenshots, crash files) |
@@ -421,12 +449,24 @@ when no host is reading they are dropped (never block the device).
 | `SHOT` | capture the composited screen (RGB565, optionally PNG) — lets the host *see* what the app draws |
 | `INPUT` | inject gamepad buttons / key presses / touch points into the input manager |
 | `CRASH` | last crash record (+ core dump from the `coredump` partition) |
-| `REBOOT`, `OTA` | reboot (normal / into download mode); upload a new launcher image (A/B) |
+| `REBOOT` | reboot; for launcher updates, upload `/sd/update/launcher.bin` with `PUT` and use the normal updater prompt |
 
-**Host tool** `tools/papp_dev.py`: `info`, `ls`, `put`, `get`, `rm`, `run`, `stop`, `log`, `shot`,
+**Host tool** `tools/papp_dev.py`: every command works over serial or TCP (`--host IP`): `info`, `ls`, `put`, `get`, `rm`, `run`, `stop`, `log`, `shot`,
 `input`, `crash`, `reboot`, and **`deploy`** = build-output → `PUT` → `RUN` → stream logs until the app
 exits or a timeout, returning the app's exit code as the process exit code. This makes the
 edit → build → deploy → observe loop scriptable end to end, which is what allows autonomous work.
+
+For example, read the PIN over a serial connection once, then use any command over Wi-Fi:
+
+```sh
+python tools/papp_dev.py --port /dev/ttyUSB0 pin
+python tools/papp_dev.py --host 192.168.1.50 --token 123456 info
+python tools/papp_dev.py --host 192.168.1.50 --token 123456 deploy build/apps/hello/hello.papp
+```
+
+Set `PAPP_DEVLINK_TOKEN` to avoid putting the PIN in shell history; when neither is supplied, the
+tool prompts for it. To reset the PIN, erase the launcher's NVS partition. The TCP listener accepts
+one client at a time and applies a one-minute lockout after five failed PIN attempts.
 
 ---
 
@@ -446,7 +486,7 @@ and the USB-Serial-JTAG pins stay out. From the boards' schematics:
 | Guition 7" | 1-5, 32, 33, 45-47 ("Expand IO" JP1; its GPIO 20 is the amplifier enable) |
 | M5Stack Tab5 | 2-7, 16-19, 45, 47, 48, 51, 52 (M5-Bus), 49 (Ext.Port1; G0/G1/G50 are the keyboard's), 53, 54 (Grove Port A) |
 | Waveshare 3.5" | 2-5, 30-33, 46-48, 51, 52 (J6) |
-| Elecrow kit | 45, 46 (I2C2, shared with the camera connector), 47, 48 (UART connector, level-shifted) |
+| Elecrow kit | 47, 48 (UART connector, level-shifted); 45, 46 (I2C2) are the camera's bus |
 
 **Interrupt per core.** The P4's GPIO block has four interrupt lines, each with its own per-pin enable bit and
 status register; IDF's GPIO ISR service uses line 0 only (IDF-7995), e.g. for esp_hosted's SPI handshake. Apps
@@ -584,6 +624,102 @@ limit; 50 s playing with X = counter, 40 s resting; after two failed
 encryptions in a row it drops its keys, as a pad put in pairing mode would) for testing pads without one in hand.
 A Windows PC cannot stand in for the speaker: the counterfeit CSR8510 reports hardware error 0x28 a few seconds
 into any link with the PC's Intel adapter, and Bluedroid resets it.
+
+### 7.11 Video, audio and JPEG: DISP v5 `blit_yuv`, CODC
+
+The P4 has no video decoder: its H.264 block only encodes. So the decoders are software behind one interface
+(CODC), which picks the implementation: hardware where a chip has it (JPEG now; a later chip's H.264 decoder
+would slot in with no change to apps), else code built into the launcher, else a **codec module** from the SD
+card. Espressif's `esp_h264` decoder is Baseline only (tinyH264, ~9 fps at 640x480), useless for ordinary MP4s,
+so H.264 is FFmpeg's decoder: too big for the 3 MB launcher slot of the time, hence a module.
+
+- **`blit_yuv` (DISP v5, `lx_comp_blit_yuv`)**: a decoder's planar YUV 4:2:0 frame (I420 / FFmpeg's yuv420p:
+  three planes with strides) is repacked by the CPU into the P4's own YUV420 layout and turned into RGB565 and
+  scaled by the PPA's SRM straight into the surface's buffer. The P4 layout is packed, 12 bits a pixel, every
+  line holding Y pairs after one chroma sample: U on even lines, V on odd ones (line 2k = `U Y Y U Y Y ..`,
+  line 2k+1 = `V Y Y ..`); `codec_test` confirms it against a CPU model. BT.601 / BT.709, limited or full
+  range. The scaled frame must lie inside the surface (no clipping), at even coordinates. Before the SRM the
+  surface buffer is written back (`esp_cache_msync` C2M): the SRM only invalidates its output, which would drop
+  the CPU's drawing in the lines it shares with the frame. Cost on the v3.2 7": 640x360 ~9 ms repack + ~6.5 ms
+  SRM to 800x450; 1280x720 ~38 + ~17 ms. Both are bound by PSRAM (about 100 MB/s for a copy; the repack reads
+  and writes ~1.5 bytes a pixel), so neither a word-wide loop nor running it from IRAM changed it. For video:
+  make the surface the frame's size, blit at scale 1, and let present() scale in the background.
+- **CODC v1 decoders (`lx_svc_codec.c`)**: `open(cfg)` (codec, cores 0/1/2, thread priority, the container's
+  set-up data: an MP4's avcC or AudioSpecificConfig), `send(packet, pts)` (copied; `PAPP_E_LIMIT` = output is
+  waiting, receive it and send the packet again; `NULL` = end of stream), `receive_frame` (planar 4:2:0 in the
+  decoder's memory, valid until the next call, with pts, keyframe and `PAPP_YUV_*` flags for `blit_yuv`) /
+  `receive_audio` (PCM, interleaved stereo; the first output of a packet carries its pts, the rest
+  `PAPP_PTS_NONE`), `flush` (seek), `close`; `codec_info` says what is there without loading anything. Up to 8
+  decoders per app, all closed when it ends. A decoder is used by one thread at a time.
+  - Built in: **MP3 and AAC** (AAC-LC + HE-AAC; ADTS, or raw MP4 frames with the AudioSpecificConfig) on
+    esp_audio_codec 2.5.0's simple decoder, which finds frames in any split of the data (Espressif Modified MIT
+    licence; ~200 KB of the launcher image). 10 s of 44.1 kHz stereo: MP3 ~480 ms, AAC ~360 ms on one core
+    (3.6-4.8 %). Built-in decoders run inside service calls.
+  - **Codec modules** (`/sd/launcher/codecs/<codec>.papp`, e.g. `h264.papp`): PAPP v2 images built with
+    `papp_build --module`; their entry `_papp_start(PAPP_MODULE_ARGC, argv)` (module_crt0.c: runs the
+    constructors, no main) fills `argv[0]` with a `papp_codec_module_t` (magic `CMOD`, `max_cores`, name and the
+    decoder functions). The Store installs them (launcher 0.37.1): the catalogue's `codecs` section lists them
+    (`codec_<name>.papp` on the apps release), an app's `"needs": ["h264"]` (apps/store.json, or a community
+    app.json) puts them on the card with the app, and reading the catalogue updates copies already there. The
+    launcher loads one on an app's first `open` of its codec (`lx_module_load` in
+    lx_app.c: the app loader's `load_image` into launcher memory, on a helper task with an internal stack because
+    of `esp_mmu_map`) and unloads it when the app ends. Its imports resolve to the same interfaces as the app's, so
+    its memory and threads are the app's (tracked, reclaimed at teardown: its decoders are not closed then, the
+    module is just unmapped) and its code runs on the app's threads outside `SVC_ENTER`, like app code. It has a
+    newlib of its own: `libc_glue.c` built with `-DPAPP_MODULE` keeps the module's `struct _reent` per thread in
+    a table keyed by `thread_self` (the THRD TLS slot holds the app's). A crash inside a module is not decoded by
+    `papp_dev.py crash` (the record knows the app's image only): the load line in the log gives its address.
+  - **H.264 module** (`apps/codecs/h264`): FFmpeg 7.1.1's decoder (LGPL 2.1+; all profiles FFmpeg decodes as
+    8-bit 4:2:0), Annex B in pieces of any size (FFmpeg's parser cuts access units) or MP4 access units with the
+    avcC; cores = 2 is frame threading (pthreads on THRD: `pthread_shim.c`, 32 KB internal stacks). Every FFmpeg
+    call runs on a thread of the decoder's own (the "runner", the caller waits on a semaphore): FFmpeg needs ~20 KB
+    of stack in places (the Annex B parser, VLC tables at open) and an app's main thread has 16 KB. One FFmpeg file
+    is patched (`patches/libavcodec/h264_slice.c`: a 34 KB `H264SliceContext` swap on the stack done in pieces);
+    `aom_film_grain.c` is in the file list for an upstream h264-only build bug. ~1 MB image at -O2 (-O3: 1.5 MB, no
+    faster), loads in ~0.35 s. 640x360 Main profile (Windows Media Foundation's encoder, CABAC): 36 fps on one
+    core, 43-45 fps on two, v3.2 and v1.x alike; frame threading overlaps little for this clip (pinning the
+    workers to separate cores changed nothing): profiling it is open.
+- **CODC v1 JPEG**: `jpeg_info`, `jpeg_decode` (RGB565 into the app's buffer with a stride) and
+  `jpeg_encode` (RGB565, 4:2:0, quality 1..100) on `esp_driver_jpeg`. The engine's output buffer must be
+  cache-line aligned and sized and the decoder writes whole MCUs (16x16 for 4:2:0), so the launcher decodes and
+  encodes through its own buffers (`jpeg_alloc_*_mem`, grown as needed) and copies. Engines are made on the first
+  call and deleted, with the buffers, in `lx_svc_end_run`; one picture at a time (a mutex). The decoder refuses
+  sizes that are not multiples of 8 (`PAPP_E_UNSUPPORTED`; decode those in software). 640x360: decode ~14 ms
+  (72 fps), 1280x720 ~51 ms (software MJPEG in the media player: ~37 ms at 640x360).
+
+### 7.12 ESP-NOW (ESPN) through the C6
+
+The P4 has no radio: ESP-NOW runs in the C6, which esp_hosted only drives for Wi-Fi and Bluetooth (2.12.13
+has no ESP-NOW calls). The launcher therefore builds its own C6 firmware: `tools/build_c6_fw.py` copies
+esp_hosted's slave project, adds `c6_ext/lx_espnow_c6.c`, starts it from `app_main` and sets the version to
+`<esp_hosted>-lx<LXEN_EXT_VERSION>` ("2.12.13-lx1"); `make_release.py` ships that image, so Settings > Update
+offers it to a board on the stock "2.12.13" (DevLink: `papp_dev.py c6 update /sd/update/<file>`).
+
+- **Transport**: esp_hosted's peer data messages (custom RPC, on by default on both sides), one message id
+  each way (`components/lx_net/include/lx_espnow_proto.h`): `[cmd][seq][args]` to the C6, replies
+  `[REPLY][seq][cmd][esp_err_t][data]`, received packets `[RECV][src][dst][rssi][channel][data]` and one
+  `[SENT][id][mac][status]` per send. A stock C6 answers the message with ESP_ERR_NOT_FOUND at once, so
+  `lx_c6_query` probes with HELLO at every radio start and appends "-lx1" to the version it shows.
+- **C6 side**: commands on esp_hosted's RPC task (esp_now_init / add_peer / send / set_peer_rate_config ..);
+  ESP-NOW's callbacks (Wi-Fi task) copy into a queue (32) that a task of its own sends to the P4, at most
+  one message per 4 ms: a packet after a quiet spell goes at once, under load what arrives in the 4 ms is
+  packed into one `LXEN_EV_BATCH` (up to 4 KB). One message per packet overflowed esp_hosted's SDIO receive
+  on the P4 at ~500 packets/s ("task still writing Rx data to queue!"), and that error's console log then
+  starved the app reading the packets (100 a second taken, the rest dropped). Send reports carry the P4's id (a FIFO of ids in flight, ESP-NOW reports in
+  order).
+- **P4 side**: `lx_espnow.c` (lx_net) = commands with a reply wait, sends, an event callback on esp_hosted's
+  RPC task. `lx_svc_espn.c` (lx_loader) = the interface: every C6 call on the task `lx_espn` (internal
+  stack), `send` only queues (16 slots in PSRAM) and the task keeps at most 6 packets in flight on the C6
+  (a counting semaphore given by each send report; more overflowed ESP-NOW's own queue: "failed"), received
+  packets in a 64-slot ring, the last 32 send reports in another; `recv` / `sent` wait in 100 ms slices and `send` (a full queue) in 10 ms ones, all giving up on exit (an app sending in a loop must be caught outside a call by the forced stop). The first call holds the radio
+  (NET's hold); teardown stops ESP-NOW on the C6 before NET's teardown releases the radio.
+- **Channel**: ESP-NOW talks on the Wi-Fi channel in use. A board on a network uses the network's
+  (`info.joined`); start(channel) sets it otherwise (not while the station scans or joins: a channel change
+  would break the join). Boards on different networks can't hear each other.
+- **Speed** (two 7" boards, same network, channel 1): see docs/ESPNOW.md. Every packet is one RPC to the
+  C6 over SDIO; esp_hosted logged three lines per RPC on the C6's 115200 baud console (~9 ms), so the
+  extension sets the "slave_rpc" tag (and the P4 "rpc_core") to warnings, only while ESP-NOW is on: with
+  the quieter log at boot one 7" board often got no DHCP address (stock timing: 5 of 5 joins fine).
 
 ## 8. App lifecycle & robustness
 

@@ -20,8 +20,10 @@
 #include <stdint.h>
 #include "papp/papp.h"
 
+#ifndef UI_W                                 /* another size: -DUI_W=.. -DUI_H=.. for edu_ui.c and the app */
 #define UI_W 800
 #define UI_H 480
+#endif
 
 #define UI_RGB(h) PAPP_RGB565(((h) >> 16) & 255, ((h) >> 8) & 255, (h) & 255)
 #define C_BG      UI_RGB(0x081226)
@@ -49,6 +51,9 @@ void ui_begin(papp_surface_t *s);            /* lock, clear to C_BG, forget the 
 void ui_begin_keep(papp_surface_t *s);       /* the same without clearing: the buffer keeps what it had */
 void ui_end(papp_surface_t *s);              /* present (waits for vsync) */
 uint16_t *ui_pixels(int *stride);           /* the frame being drawn (RGB565), stride in pixels */
+/* Draw into another buffer (UI_W x UI_H at most, RGB565) until the next ui_begin or ui_target(old one);
+ * the touch targets stay as they are */
+void ui_target(uint16_t *px, int stride);
 
 /* ── Shapes (x, y = top left unless noted) ── */
 uint16_t ui_mix(uint16_t a, uint16_t b, int t);                  /* t 0..256 = a..b */

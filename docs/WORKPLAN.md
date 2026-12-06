@@ -1,5 +1,7 @@
 # ESP32-P4 Launcher — Work Plan
 
+> History of the early phases and milestones (up to 0.21). What could come next is in `docs/ROADMAP.md`.
+
 > Companion to [`ARCHITECTURE.md`](ARCHITECTURE.md). Draft v0.1, 2026-10-29.
 > Estimates are in **person-weeks (pw)** for one developer familiar with the reference project.
 > Target board for Phases 0–7: the reference Guition ESP32-P4 4.3″ (LCD), with the HDMI variant as a
@@ -230,7 +232,7 @@ Goal: remove the big unknowns before writing production code. Each spike ends wi
 ## Phase 1 — BSP layer + bring-up on the reference board (2–3 pw)
 
 **1.0 DevLink service** (3 d, done first — it accelerates everything after it) — framed protocol over
-USB-Serial-JTAG, log routing, file commands (`LS/PUT/GET/RM/MKDIR`), `RUN/STOP/STATUS`, `INFO`,
+USB-Serial-JTAG (and UART0 on the Elecrow AIO), log routing, file commands (`LS/PUT/GET/RM/MKDIR`), `RUN/STOP/STATUS`, `INFO`,
 `REBOOT`, crash record; host tool `tools/papp_dev.py` with `deploy`. `SHOT` and `INPUT` are added in
 Phase 2 once the compositor and input manager exist. See ARCHITECTURE §7.8.
 

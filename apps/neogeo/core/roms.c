@@ -2279,8 +2279,10 @@ int dr_load_roms(GAME_ROMS *r, char *rom_path, char *name) {
 		r->adpcmb.size = r->adpcma.size;
 		/* If ADPCM-A is streaming, B should alias the same cache */
 		if (streaming_adpcma && !streaming_adpcmb) {
+			/* B reads A's samples through A's cache: the same file (a NULL one crashed on B's first miss,
+			 * e.g. Blazing Star), freed by A only */
 			adpcm_cacheB = adpcm_cacheA;
-			adpcm_cacheB.file = NULL; /* don't double-close */
+			adpcm_cacheB.alias = 1;
 			streaming_adpcmb = 1;
 		}
 	}

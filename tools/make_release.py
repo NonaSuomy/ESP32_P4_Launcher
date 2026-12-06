@@ -13,7 +13,16 @@ Each board also gets launcher_<id>_full.bin: bootloader, partition table and lau
 file for a first install at address 0 (esptool or the ESP Tool web page).
 
 latest.json lists each board under "boards"; its top-level fields are guition_p4_43's,
-which is where launchers from before per-board releases look. The board reads
+which is where launchers from before per-board releases look. "boards_big" lists them again for launchers
+0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c): only the boards whose entry differs from
+"boards" (0.38+ fall back to "boards" per board).
+Written compact and at most 4095 bytes: launchers up to 0.38 read no more of it.
+
+Images over 3 MB: launchers before 0.38 (3 MB slots) can't install them, so such a board's "boards" entry
+(and the top level) must name a bridge release, <= 3 MB and 0.38+, which moves the board to the bigger
+slots; after that it reads "boards_big". Pass the bridge release's latest.json:
+    gh release download v0.38.0 -R giltal/ESP32_P4_Launcher -p latest.json -O build/bridge_latest.json
+    python tools/make_release.py --bridge build/bridge_latest.json The board reads
 releases/latest/download/latest.json, so the newest published release (not a draft
 or pre-release) is the one devices install.
 """
@@ -27,11 +36,18 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_c6_fw  # noqa: E402  (c6_version: the C6 image a board gets)
 REPO = "giltal/ESP32_P4_Launcher"
 FIRST = "guition_p4_43"
 # Retired boards (docs/BOARD_SUPPORT.md) and their last release; later releases leave them out, and
 # Settings > Update on them says there is no release for the board
 RETIRED = {"waveshare_p4_rpi_dsi": "0.30.0"}
+# Launchers before 0.38 have 3 MB update slots (old partition table); 0.38+ moves a board to 6.5 MB slots
+# on its first start (components/lx_update/lx_layout.c). A bigger image can't reach a board still on the
+# old table, so for it "boards" names a bridge release (--bridge) and "boards_big" the image itself.
+OLD_SLOT = 0x300000
+FIRST_BIG = "0.38.0"             # the first launcher that moves itself and reads "boards_big"
 
 
 def vtuple(v):
@@ -47,6 +63,9 @@ def image_of(board):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "release"))
+    ap.add_argument("--bridge", metavar="LATEST_JSON",
+                    help="latest.json of a release <= 3 MB, 0.38+: what boards on the old 3 MB slots get "
+                         "when this release's image is bigger")
     args = ap.parse_args()
 
     header = open(os.path.join(ROOT, "components", "lx_common", "include", "lx_common.h")).read()
@@ -54,7 +73,12 @@ def main():
     tag = f"v{version}"
     os.makedirs(args.out, exist_ok=True)
 
-    boards, files = {}, []
+    bridge = None
+    if args.bridge:
+        bridge = json.load(open(args.bridge))
+        if vtuple(bridge["version"]) < vtuple(FIRST_BIG):
+            raise SystemExit(f"--bridge: {bridge['version']} is older than {FIRST_BIG}, it can't move a board")
+    boards, big, files = {}, {}, []
     for board in sorted(os.listdir(os.path.join(ROOT, "boards"))):
         if board in RETIRED and vtuple(version) > vtuple(RETIRED[board]):
             print(f"skip {board}: retired after {RETIRED[board]}")
@@ -76,6 +100,7 @@ def main():
                        cwd=os.path.dirname(path), check=True, stdout=subprocess.DEVNULL)
         files.append(full)
         boards[board] = {
+            "version": version,
             "url": f"https://github.com/{REPO}/releases/download/{tag}/{name}",
             "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
@@ -83,7 +108,8 @@ def main():
         # Wi-Fi chip firmware matching this board's esp_hosted (tools/build_c6_fw.py), offered by Settings > Update
         hosted = re.search(r'espressif/esp_hosted:\s*"?([0-9.]+)',
                            open(os.path.join(ROOT, "boards", board, "board", "idf_component.yml")).read())
-        c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{hosted.group(1)}.bin") if hosted else ""
+        c6_ver = build_c6_fw.c6_version(hosted.group(1)) if hosted else ""
+        c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{c6_ver}.bin") if hosted else ""
         # build_c6_fw.py builds the SDIO image; a board wired over SPI would lose its Wi-Fi chip to it
         spi = "CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in open(
             os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
@@ -96,7 +122,7 @@ def main():
                 files.append(c6_name)
             c6_data = open(c6, "rb").read()
             boards[board]["c6"] = {
-                "version": hosted.group(1),
+                "version": c6_ver,
                 "url": f"https://github.com/{REPO}/releases/download/{tag}/{c6_name}",
                 "size": len(c6_data),
                 "sha256": hashlib.sha256(c6_data).hexdigest(),
@@ -105,12 +131,42 @@ def main():
             print(f"note: {board}: no {os.path.relpath(c6, ROOT)} (python tools/build_c6_fw.py --board {board})")
     if not boards:
         raise SystemExit("no board image built at this version")
+    # 0.38+ on the big slots: this release. Boards still on the 3 MB slots: this release if it fits, else the bridge
+    big = {b: dict(e) for b, e in boards.items()}
+    for board, e in list(boards.items()):
+        if e["size"] <= OLD_SLOT:
+            continue
+        old = (bridge or {}).get("boards", {}).get(board)
+        if not old or old.get("size", OLD_SLOT + 1) > OLD_SLOT:
+            raise SystemExit(f"{board}: image {e['size']:#x} > {OLD_SLOT:#x}: boards still on the old 3 MB slots "
+                             f"need a bridge release (--bridge <its latest.json> with a <= 3 MB {board} image)")
+        # Without its c6 entry: only launchers before 0.38 read it, they install the bridge first and then read
+        # "boards_big", which offers the Wi-Fi chip firmware. Each c6 entry is ~215 bytes, and with four boards
+        # behind the bridge (0.39.2) the file was 4738 bytes, over the 4095 those launchers read
+        boards[board] = {k: v for k, v in old.items() if k != "c6"}
+        boards[board]["version"] = old.get("version", bridge["version"])
+        print(f"{board}: {e['size']:#x} > 3 MB, old-layout boards get the bridge {boards[board]['version']}")
     if FIRST not in boards:
         print(f"warning: no {FIRST} image; launchers older than per-board releases will see no update")
 
-    manifest = {"version": version, **boards.get(FIRST, {}), "boards": boards}
+    # The top level without "c6": only launchers before per-board entries (0.21) read it, and "c6" came in 0.28
+    top = {k: v for k, v in boards.get(FIRST, {}).items() if k != "c6"}
+    manifest = {"version": version, **top, "boards": boards}
+    # 0.38+ take a board's "boards_big" entry when there is one, else its "boards" entry: only the boards
+    # whose entries differ (the ones behind a bridge) go in, which keeps the file under 4 KB
+    big = {b: e for b, e in big.items() if boards.get(b) != e}
+    if big:
+        manifest["boards_big"] = big
+    if FIRST in boards:
+        manifest["version"] = boards[FIRST]["version"]       # what launchers before per-board releases compare
+    # Launchers up to 0.38 read at most 4096 bytes of it (MANIFEST_MAX): a longer file is cut and the board
+    # says "The release information is not valid." Compact, and checked.
+    text = json.dumps(manifest, separators=(",", ":"))
+    if len(text) > 4095:
+        raise SystemExit(f"latest.json is {len(text)} bytes: launchers up to 0.38 read only 4095")
     with open(os.path.join(args.out, "latest.json"), "w") as f:
-        json.dump(manifest, f, indent=2)
+        f.write(text)
+    print(f"latest.json: {len(text)} bytes (launchers up to 0.38 read 4095)")
     files.append("latest.json")
     print(json.dumps(manifest, indent=2))
     assets = " ".join(f'"{args.out}/{n}"' for n in files)

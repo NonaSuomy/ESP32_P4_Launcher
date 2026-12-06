@@ -94,7 +94,7 @@ static char s_last[160];        /* last launched .papp */
 static lv_display_t *s_disp;
 static uint16_t *s_frame;
 static lv_obj_t *s_home, *s_settings;
-static lv_obj_t *s_clk_area;            /* home clock: opens the clock setup (RTC boards) */
+static lv_obj_t *s_clk_area;            /* home clock: opens the clock setup (every board) */
 static void on_clk_open(lv_event_t *ev);
 static lv_obj_t *s_clock, *s_date, *s_sd_free, *s_sd_apps, *s_grid, *s_count, *s_title;
 static lv_obj_t *s_sd_title;     /* "SD Card (4-bit)"; orange "(1-bit)" = 4-bit failed (D1-D3 contact) */
@@ -622,7 +622,7 @@ static void build_home(void)
     lv_obj_t *sub = label(s_home, &lv_font_montserrat_16, C_DIM, "ESP32-P4  Application Hub");
     lv_obj_set_pos(sub, 22, 62);
 
-    if (bsp_info()->caps & BSP_CAP_RTC) {               /* the clock opens its setup */
+    {                                                   /* the clock opens its setup (time zone: every board) */
         s_clk_area = lv_obj_create(s_home);
         lv_obj_remove_style_all(s_clk_area);
         lv_obj_set_pos(s_clk_area, 340 + s_dx / 2, 4);
@@ -823,11 +823,78 @@ static uint8_t s_map[LX_INPUT_MAP_BITS];
 static bool s_map_armed;                /* all released since the last step */
 static int64_t s_map_since;
 
+/* The pad's picture (/sd/config/pads/<name>.png, 400x220) and where each function is (<name>.txt:
+ * "A=x,y,r" or "L1=x,y,rx,ry", tools/make_pad_pictures.py); the step's button gets a ring */
+#define PADS_DIR "/sd/config/pads"
+static lv_obj_t *s_map_pic, *s_map_ring;
+static struct { char fn[8]; int16_t x, y, rx, ry; } s_map_pos[24];
+static int s_map_npos;
+
+static const char *map_fn_name(int bit)
+{
+    static const char *const n[LX_INPUT_MAP_BITS] = {
+        "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "L3", "R3", "HOME", "", "", "",
+        "UP", "DOWN", "LEFT", "RIGHT",
+    };
+    return bit >= 0 && bit < LX_INPUT_MAP_BITS ? n[bit] : "";
+}
+
+static void map_load_picture(void)
+{
+    char name[24], path[64];
+    s_map_npos = 0;
+    lv_obj_add_flag(s_map_pic, LV_OBJ_FLAG_HIDDEN);
+    if (!lx_input_pad_picture(s_map_player, name, sizeof(name))) return;
+    snprintf(path, sizeof(path), "S:" PADS_DIR "/%s.png", name);
+    lv_image_header_t h;
+    if (lv_image_decoder_get_info(path, &h) != LV_RESULT_OK) {
+        ESP_LOGI(TAG, "map: no picture %s", path);
+        return;
+    }
+    lv_image_set_src(s_map_pic, path);
+    lv_obj_remove_flag(s_map_pic, LV_OBJ_FLAG_HIDDEN);
+    snprintf(path, sizeof(path), PADS_DIR "/%s.txt", name);
+    FILE *f = fopen(path, "r");
+    char line[64];
+    while (f && fgets(line, sizeof(line), f) && s_map_npos < (int)(sizeof(s_map_pos) / sizeof(s_map_pos[0]))) {
+        char fn[8];
+        int x, y, rx, ry = -1;
+        int n = sscanf(line, "%7[A-Z0-9]=%d,%d,%d,%d", fn, &x, &y, &rx, &ry);
+        if (n < 4) continue;
+        typeof(s_map_pos[0]) *p = &s_map_pos[s_map_npos++];
+        snprintf(p->fn, sizeof(p->fn), "%s", fn);
+        p->x = x, p->y = y, p->rx = rx, p->ry = n == 5 ? ry : rx;
+    }
+    if (f) fclose(f);
+}
+
+/* the picture moves the prompt below it */
+static void map_layout(bool pic)
+{
+    lv_obj_align(s_map_prompt, LV_ALIGN_CENTER, 0, pic ? 66 : -40);
+    lv_obj_align(s_map_hint, LV_ALIGN_CENTER, 0, pic ? 112 : 20);
+    lv_obj_align(s_map_bar, LV_ALIGN_CENTER, 0, pic ? 134 : 70);
+}
+
+static void map_ring(int bit)
+{
+    const char *fn = map_fn_name(bit);
+    lv_obj_add_flag(s_map_ring, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < s_map_npos && fn[0]; i++) {
+        if (strcmp(s_map_pos[i].fn, fn)) continue;
+        lv_obj_set_pos(s_map_ring, s_map_pos[i].x - s_map_pos[i].rx - 3, s_map_pos[i].y - s_map_pos[i].ry - 3);
+        lv_obj_set_size(s_map_ring, 2 * s_map_pos[i].rx + 6, 2 * s_map_pos[i].ry + 6);
+        lv_obj_remove_flag(s_map_ring, LV_OBJ_FLAG_HIDDEN);
+        break;
+    }
+}
+
 static void map_show_step(void)
 {
     char buf[48];
     snprintf(buf, sizeof(buf), "Press %s", k_map_steps[s_map_step].name);
     lv_label_set_text(s_map_prompt, buf);
+    map_ring(k_map_steps[s_map_step].bit);
     snprintf(buf, sizeof(buf), "Step %d of %d. No such button? Wait a moment.", s_map_step + 1, MAP_STEPS);
     lv_label_set_text(s_map_hint, buf);
     lv_bar_set_value(s_map_bar, s_map_step, LV_ANIM_OFF);
@@ -875,6 +942,74 @@ static void map_tick(void)
     else map_show_step();
 }
 
+static void map_begin(void)
+{
+    memset(s_map, 0xFF, sizeof(s_map));
+    s_map_done = 0;
+    s_map_armed = false;
+    s_map_step = 0;
+    focus_clear_list();
+    map_load_picture();
+    map_layout(!lv_obj_has_flag(s_map_pic, LV_OBJ_FLAG_HIDDEN));
+    lv_screen_load(s_map_scr);
+    map_show_step();
+}
+
+/* A force-feedback wheel first gets its own settings: rotation and force strength (gamepads_mine.txt range= /
+ * spring=, applied at once), then the button mapping if asked */
+/* popup menu actions (on_menu_item) */
+enum { ACT_CLOSE, ACT_OPEN, ACT_RENAME, ACT_DELETE, ACT_DELETE_YES, ACT_PICK, ACT_OUT, ACT_NEW_MOVE, ACT_FORGET,
+       ACT_STORE_OPEN, ACT_WHEEL_ROT, ACT_WHEEL_SPRING, ACT_WHEEL_MAP, ACT_WHEEL_DONE,
+       ACT_TO_FOLDER /* last: + folder index */ };
+static const uint16_t k_wheel_rot[] = { 200, 500, 900 };
+static const struct { int pct; const char *name; } k_wheel_spring[] = {
+    { 0, "Off" }, { 25, "Light" }, { 50, "Medium" }, { 75, "Strong" },
+};
+static void menu_open(const char *title, const char *text, int items);
+static void menu_add(const char *text, int act);
+
+static void wheel_menu(void)
+{
+    uint16_t range;
+    int spring;
+    if (!lx_input_wheel_settings(s_map_player, &range, &spring)) {
+        show_settings();
+        return;
+    }
+    const char *sname = "Custom";
+    for (size_t i = 0; i < sizeof(k_wheel_spring) / sizeof(k_wheel_spring[0]); i++)
+        if (k_wheel_spring[i].pct == spring) sname = k_wheel_spring[i].name;
+    papp_joystick_t j;
+    lx_input_joystick(s_map_player, &j);
+    char rot[40], spr[40];
+    snprintf(rot, sizeof(rot), "Rotation: %u\xC2\xB0", (unsigned)range);
+    snprintf(spr, sizeof(spr), "Force strength: %s", sname);
+    menu_open(j.name[0] ? j.name : "Wheel", "Saved for this wheel. Games may change them while they run.", 4);
+    menu_add(rot, ACT_WHEEL_ROT);
+    menu_add(spr, ACT_WHEEL_SPRING);
+    menu_add("Map buttons", ACT_WHEEL_MAP);
+    menu_add("Done", ACT_WHEEL_DONE);
+}
+
+/* the next value of the list after the current one */
+static void wheel_step(bool rot)
+{
+    uint16_t range;
+    int spring;
+    if (!lx_input_wheel_settings(s_map_player, &range, &spring)) return;
+    if (rot) {
+        size_t n = sizeof(k_wheel_rot) / sizeof(k_wheel_rot[0]), i = 0;
+        while (i < n && k_wheel_rot[i] <= range) i++;
+        range = k_wheel_rot[i < n ? i : 0];
+    } else {
+        size_t n = sizeof(k_wheel_spring) / sizeof(k_wheel_spring[0]), i = 0;
+        while (i < n && k_wheel_spring[i].pct <= spring) i++;
+        spring = k_wheel_spring[i < n ? i : 0].pct;
+    }
+    if (lx_input_wheel_set_settings(s_map_player, range, spring) != ESP_OK)
+        ESP_LOGW(TAG, "wheel settings not saved");
+}
+
 static void on_map_start(lv_event_t *ev)
 {
     s_map_player = lx_input_pad_first();
@@ -882,13 +1017,10 @@ static void on_map_start(lv_event_t *ev)
         upd_message("Controller", "Connect a USB controller first.");
         return;
     }
-    memset(s_map, 0xFF, sizeof(s_map));
-    s_map_done = 0;
-    s_map_armed = false;
-    s_map_step = 0;
-    focus_clear_list();
-    lv_screen_load(s_map_scr);
-    map_show_step();
+    uint16_t range;
+    int spring;
+    if (lx_input_wheel_settings(s_map_player, &range, &spring)) wheel_menu();
+    else map_begin();
 }
 
 static void on_map_cancel(lv_event_t *ev)
@@ -926,6 +1058,16 @@ static void build_map_screen(void)
     lv_obj_align(s_map_bar, LV_ALIGN_CENTER, 0, 70);
     lv_bar_set_range(s_map_bar, 0, MAP_STEPS);
     lv_obj_set_style_bg_color(s_map_bar, C_BLUE, LV_PART_INDICATOR);
+    s_map_pic = lv_image_create(s_map_scr);
+    lv_obj_set_size(s_map_pic, 400, 220);
+    lv_obj_align(s_map_pic, LV_ALIGN_TOP_MID, 0, 56 + s_dy / 2);
+    lv_obj_add_flag(s_map_pic, LV_OBJ_FLAG_HIDDEN);
+    s_map_ring = lv_obj_create(s_map_pic);
+    lv_obj_remove_style_all(s_map_ring);
+    lv_obj_set_style_radius(s_map_ring, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(s_map_ring, 4, 0);
+    lv_obj_set_style_border_color(s_map_ring, C_ORANGE, 0);
+    lv_obj_add_flag(s_map_ring, LV_OBJ_FLAG_HIDDEN);
     static const struct { const char *text; int x; lv_event_cb_t cb; } b[] = {
         { "Cancel", 200, on_map_cancel }, { "Reset to default", 420, on_map_reset },
     };
@@ -967,7 +1109,7 @@ static void on_dev_switch(lv_event_t *ev)
 static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_tz, *s_wifi_chip;
 static lv_obj_t *s_wifi_scan, *s_wifi_forget, *s_wifi_back, *s_pw_scr, *s_pw_title, *s_pw_text;
 static lv_obj_t *s_pw_kb, *s_find_kb;   /* the on-screen keyboards (onscreen_keyboards) */
-static lv_obj_t *s_web_btn, *s_web_info;
+static lv_obj_t *s_web_btn, *s_web_info, *s_dl_btn, *s_dl_info;
 static bool s_wifi_scanning;
 enum { PW_WIFI, PW_NEW_FOLDER, PW_RENAME };     /* s_pw_scr also asks for folder names */
 static int s_pw_mode;
@@ -980,12 +1122,13 @@ static void wifi_focus(void)
     /* Keep the focus on a button across a scan; list rows are rebuilt by it */
     lv_obj_t *keep = s_focused;
     bool fixed = keep == s_wifi_back || keep == s_wifi_scan || keep == s_wifi_forget || keep == s_web_btn ||
-                 keep == s_wifi_tz;
+                 keep == s_wifi_tz || (keep && keep == s_dl_btn);
     if (fixed) lv_obj_remove_state(keep, LV_STATE_FOCUSED);
     focus_clear_list();
     focus_add(s_wifi_back);
     focus_add(s_wifi_scan);
     focus_add(s_wifi_forget);
+    if (s_dl_btn) focus_add(s_dl_btn);
     focus_add(s_web_btn);
     focus_add(s_wifi_tz);
     for (uint32_t i = 0; i < lv_obj_get_child_count(s_wifi_list); i++)
@@ -1022,6 +1165,23 @@ static void web_refresh(void)
     if (lx_web_running()) snprintf(buf, sizeof(buf), "http://%s   PIN %s", lx_net_ip(), lx_web_pin());
     lv_label_set_text(s_web_info, buf);
     lv_label_set_text(lv_obj_get_child(s_web_btn, 0), lx_web_running() ? "Stop file manager" : "File manager");
+    if (s_dl_btn) {                  /* DevLink over the network: papp_dev.py --host <ip> --token <PIN> */
+        bool on = lx_devlink_network_enabled();
+        if (!on) buf[0] = 0;
+        else if (lx_net_ip()[0])
+            snprintf(buf, sizeof(buf), "DevLink %s:%u   PIN %s", lx_net_ip(), lx_devlink_network_port(),
+                     lx_devlink_network_pin());
+        else snprintf(buf, sizeof(buf), "DevLink on, no network yet   PIN %s", lx_devlink_network_pin());
+        lv_label_set_text(s_dl_info, buf);
+        lv_label_set_text(lv_obj_get_child(s_dl_btn, 0), on ? "DevLink: on" : "DevLink: off");
+        lv_obj_set_style_bg_color(s_dl_btn, on ? lv_color_hex(0x1E8E4E) : C_BLUE, 0);   /* green while on */
+    }
+}
+
+static void on_dl_toggle(lv_event_t *ev)
+{
+    lx_devlink_network_set(!lx_devlink_network_enabled());
+    web_refresh();
 }
 
 static void on_web_toggle(lv_event_t *ev)
@@ -1115,6 +1275,11 @@ static void build_wifi_screens(void)
     s_web_btn = wifi_button(s_wifi_scr, 500 + s_dx, 14, 276, "File manager", on_web_toggle);
     s_web_info = label(s_wifi_scr, &lv_font_montserrat_16, C_ACCENT, "");
     lv_obj_set_pos(s_web_info, 500 + s_dx, 72);
+    if (lx_devlink_network_available()) {      /* papp_dev.py over the network, off until switched on */
+        s_dl_btn = wifi_button(s_wifi_scr, 330 + s_dx, 14, 156, "DevLink: off", on_dl_toggle);
+        s_dl_info = label(s_wifi_scr, &lv_font_montserrat_16, C_ACCENT, "");
+        lv_obj_set_pos(s_dl_info, 360 + s_dx, 450 + s_dy);
+    }
     lv_obj_t *z = label(s_wifi_scr, &lv_font_montserrat_16, C_TEXT, "Time zone");
     lv_obj_set_pos(z, 390 + s_dx, 116);
     s_wifi_tz = lv_dropdown_create(s_wifi_scr);
@@ -1241,12 +1406,20 @@ static void clk_focus(void)
     focus_set(s_clk_box[CF_HOUR]);
 }
 
+/* the note under the fields until something else is said there */
+static void clk_note_default(void)
+{
+    lv_label_set_text(s_clk_note, !lx_net_tz_get() ? "Choose your time zone first, then set the local time." :
+                                  (bsp_info()->caps & BSP_CAP_RTC) ? "" :
+                                  "No clock chip on this board: Wi-Fi sets the time at every start.");
+}
+
 static void on_clk_open(lv_event_t *ev)
 {
     if (s_focused) lv_obj_remove_state(s_focused, LV_STATE_FOCUSED);
     lv_dropdown_set_selected(s_clk_tz, lx_net_tz_get());
     clk_load();
-    lv_label_set_text(s_clk_note, lx_net_tz_get() ? "" : "Choose your time zone first, then set the local time.");
+    clk_note_default();
     lv_screen_load(s_clk_scr);
     clk_focus();
 }
@@ -1261,7 +1434,7 @@ static void on_clk_tz(lv_event_t *ev)
     lx_net_tz_set(lv_dropdown_get_selected(s_clk_tz));
     lv_dropdown_set_selected(s_wifi_tz, lv_dropdown_get_selected(s_clk_tz));
     clk_load();                                     /* the same moment in the new zone */
-    lv_label_set_text(s_clk_note, "");
+    clk_note_default();
 }
 
 static void clk_after_sync(lv_timer_t *t)
@@ -1293,8 +1466,9 @@ static void on_clk_save(lv_event_t *ev)
     time_t t = mktime(&tm);
     struct timeval tv = { .tv_sec = t };
     settimeofday(&tv, NULL);
-    esp_err_t err = bsp_rtc_set(t);
-    ESP_LOGI(TAG, "clock set by hand, RTC %s", esp_err_to_name(err));
+    bool rtc = bsp_info()->caps & BSP_CAP_RTC;
+    esp_err_t err = rtc ? bsp_rtc_set(t) : ESP_OK;     /* no RTC: kept until power-off */
+    ESP_LOGI(TAG, "clock set by hand, RTC %s", rtc ? esp_err_to_name(err) : "none");
     update_status(NULL);
     if (err == ESP_OK) show_home();
     else lv_label_set_text(s_clk_note, "The clock is set, but the RTC did not take it.");
@@ -1341,10 +1515,12 @@ static void build_clock_screen(void)
         x += w + gap;
     }
     lv_obj_t *hint = label(s_clk_scr, &lv_font_montserrat_16, C_DIM,
-                           "Left / right picks a field, up / down changes it, A goes to Save. Touch: tap the top or bottom of a field.");
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, y + 136);
+                           "Left / right picks a field or the time zone, up / down changes it.\n"
+                           "A goes to Save. Touch: tap the top or bottom of a field.");
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);     /* one line is wider than the 4.3" */
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, y + 132);
     s_clk_note = label(s_clk_scr, &lv_font_montserrat_16, C_ACCENT, "");
-    lv_obj_align(s_clk_note, LV_ALIGN_TOP_MID, 0, y + 166);
+    lv_obj_align(s_clk_note, LV_ALIGN_TOP_MID, 0, y + 178);
 
     int by = 400 + s_dy;
     s_clk_sync = wifi_button(s_clk_scr, 24, by, 260, LV_SYMBOL_REFRESH " Sync from internet", on_clk_sync);
@@ -1560,8 +1736,6 @@ static void bt_tick(void)
 
 static lv_obj_t *s_update_btn;
 static void on_upd_check(lv_event_t *ev);
-enum { ACT_CLOSE, ACT_OPEN, ACT_RENAME, ACT_DELETE, ACT_DELETE_YES, ACT_PICK, ACT_OUT, ACT_NEW_MOVE, ACT_FORGET,
-       ACT_STORE_OPEN, ACT_TO_FOLDER };
 static lv_obj_t *s_menu;
 static void menu_open(const char *title, const char *text, int items);
 static void menu_add(const char *text, int act);
@@ -2108,6 +2282,13 @@ static void on_menu_item(lv_event_t *ev)
     }
     case ACT_OUT: move_app(s_target, ""); break;
     case ACT_FORGET: lx_net_forget(); break;
+    case ACT_WHEEL_ROT:
+    case ACT_WHEEL_SPRING:
+        wheel_step(act == ACT_WHEEL_ROT);
+        wheel_menu();
+        break;
+    case ACT_WHEEL_MAP: map_begin(); break;
+    case ACT_WHEEL_DONE: show_settings(); break;
     case ACT_STORE_OPEN: store_open(s_target_id[0] ? s_target_id : s_target_name); break;
     case ACT_NEW_MOVE:
         s_name_move = true;
@@ -2398,7 +2579,12 @@ static bool c6_offer(void)
         upd_message(LV_SYMBOL_WARNING "  Wi-Fi chip update", text);
         return true;
     }
-    if (strcmp(lx_c6_version(), ver) == 0) return false;   /* already on it: carry on with the launcher */
+    const char *cur = lx_c6_version();
+    if (strcmp(cur, ver) == 0) return false;   /* already on it: carry on with the launcher */
+    /* the stock build of the chip's own version (an old card image, before 0.39.3 kept after its install):
+     * installing it would only take ESP-NOW away */
+    size_t vl = strlen(ver);
+    if (strncmp(cur, ver, vl) == 0 && strncmp(cur + vl, "-lx", 3) == 0) return false;
     c6_ask(ver, on_c6_install);
     return true;
 }
@@ -2747,7 +2933,9 @@ static void poll_keys(void)
             if (ok || back) lv_obj_send_event(s_crash_ok, LV_EVENT_CLICKED, NULL);
             continue;
         }
-        if (dy && s_clk_scr && clk_field_of(s_focused) >= 0) {
+        if (dx < 0 && s_clk_scr && s_focused == s_clk_box[CF_DAY]) {
+            focus_set(s_clk_tz);                    /* up / down belong to the field: left of Day = zone */
+        } else if (dy && s_clk_scr && clk_field_of(s_focused) >= 0) {
             clk_step(clk_field_of(s_focused), -dy);
         } else if (ok && s_clk_scr && clk_field_of(s_focused) >= 0) {
             focus_set(s_clk_save);                  /* up / down change the field: A goes on to Save */
@@ -2788,6 +2976,46 @@ static void poll_keys(void)
         } else if (back && lv_screen_active() == s_pw_scr) {
             pw_close();
         }
+    }
+}
+
+/* The left stick moves the focus like the D-pad, on every connected pad. A pad without a hat already
+ * gets its stick as D-pad buttons from lx_input (past 16000), which poll_keys handles: the same
+ * threshold here, and a pad whose D-pad bits are set is left to poll_keys, so a push moves once. */
+static void poll_stick_navigation(void)
+{
+    enum { DEADZONE = 16000 };
+    const uint32_t DPAD = PAPP_BTN_UP | PAPP_BTN_DOWN | PAPP_BTN_LEFT | PAPP_BTN_RIGHT;
+    static int last_dir;
+    static int64_t repeat_at;
+    int dir = 0;
+    for (int i = 0; i < PAPP_MAX_PLAYERS && !dir; i++) {
+        papp_gamepad_t g = { 0 };
+        if (!lx_input_gamepad(i, &g) || (g.buttons & DPAD)) continue;
+        int ax = abs((int)g.lx), ay = abs((int)g.ly);
+        if (ax < DEADZONE && ay < DEADZONE) continue;
+        if (ax > ay) dir = g.lx < 0 ? 1 : 2;    /* left, right */
+        else         dir = g.ly < 0 ? 3 : 4;    /* up, down */
+    }
+    int64_t now = esp_timer_get_time();
+    if (!dir) {
+        last_dir = 0;
+        return;
+    }
+    if (dir != last_dir) {
+        last_dir = dir;
+        repeat_at = now + 350000;
+    } else if (now < repeat_at) {
+        return;
+    } else {
+        repeat_at = now + 150000;
+    }
+    s_last_input = now;
+    switch (dir) {
+    case 1: focus_move(-1, 0); break;
+    case 2: focus_move(1, 0); break;
+    case 3: focus_move(0, -1); break;
+    case 4: focus_move(0, 1); break;
     }
 }
 
@@ -3022,20 +3250,54 @@ static void autostart_tick(void)
     snprintf(s_launch, sizeof(s_launch), "%s", s_auto);
 }
 
+/* Once, on a launcher that still has the old partition table (lx_layout.c): two 6.5 MB slots */
+static void layout_progress(int percent)
+{
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Moving the launcher to the bigger flash layout.\n"
+             "Don't turn the board off (about 30 s).\n\n%d%%", percent);
+    lv_label_set_text(s_upd_text, buf);
+    lv_refr_now(s_disp);
+}
+
+static void layout_move(void)
+{
+    if (!lx_update_layout_old()) return;
+    upd_box("", false);
+    layout_progress(0);
+    esp_err_t err = lx_update_layout_migrate(layout_progress);
+    if (err == ESP_OK) {
+        lv_label_set_text(s_upd_text, "Done. Restarting...");
+        lv_refr_now(s_disp);
+        vTaskDelay(pdMS_TO_TICKS(800));
+        esp_restart();
+    }
+    lv_msgbox_close(s_upd_box);
+    s_upd_box = s_upd_text = NULL;
+    char buf[200];
+    snprintf(buf, sizeof(buf), "The flash layout was not changed (%s). If the board doesn't start after the next "
+             "restart, flash the full image over USB.", esp_err_to_name(err));
+    upd_message(LV_SYMBOL_WARNING "  Flash layout", buf);
+}
+
 static void home_task(void *arg)
 {
-    bool was_running = false, confirmed = false, offered = false;
+    bool was_running = false, confirmed = false, offered = false, layout = false;
     for (;;) {
         if (!confirmed && esp_timer_get_time() > CONFIRM_AFTER_US) {
             lx_update_confirm();
             confirmed = true;
+        }
+        if (confirmed && !layout && lx_app_state() == LX_APP_IDLE && !s_upd_box) {
+            layout = true;
+            layout_move();
         }
         if (lx_app_state() != LX_APP_IDLE) {
             s_last_input = esp_timer_get_time();
             if (s_dimmed) dim_tick();
             screenshot_tick();
             if (!was_running) {
-                lx_net_pause(true);
+                if (!lx_devlink_network_enabled()) lx_net_pause(true);
                 char p[128];                              /* also apps started over DevLink */
                 snprintf(p, sizeof(p), "%s", lx_app_path());
                 if (p[0] && strcmp(p, s_last) != 0) remember_last(p);
@@ -3072,7 +3334,10 @@ static void home_task(void *arg)
         if (s_auto_state == 1) autostart_tick();
         else if (s_touch_wait_lift && esp_timer_get_time() < s_touch_quiet_until) lx_input_flush();
         else if (s_map_step >= 0) map_tick();
-        else poll_keys();
+        else {
+            poll_keys();
+            poll_stick_navigation();
+        }
         wifi_tick();
         bt_tick();
         store_tick();

@@ -151,7 +151,7 @@ Two rules keep this portable: apps only see the ABI, and the launcher core only 
 - Audio engine: up to 8 streams at any rate from 4 to 192 kHz, resampled and mixed
 - Input manager: USB HID gamepads and keyboards for up to 4 players, board buttons and touch
 - Content browser with folders, Favorites, Recent, search, and per-ROM Run/Resume/Restart/Delete save
-- DevLink: a USB protocol to upload, run, log, screenshot, inject input and read crash reports
+- DevLink: a serial or authenticated Wi-Fi protocol to upload, run, log, screenshot, inject input and read crash reports
 - Self-update from the SD card or from GitHub Releases (Settings → Update), with automatic rollback if a new
   version doesn't start. Each board only ever installs its own launcher. It also updates the Wi-Fi chip
   (ESP32-C6) firmware to the version the launcher is built for, from the release or from `/sd/update/c6.bin`
@@ -277,7 +277,8 @@ unless `IDF_PATH` is already set:
 . .\tools\idf_env.ps1
 ```
 
-Connect the board's USB-Serial-JTAG port, and use your own COM port below.
+Connect the board's DevLink port and use its COM port below. Most boards use USB-Serial-JTAG;
+the Elecrow AIO uses the CH340 UART bridge (`--transport auto` detects it, e.g. `/dev/ttyUSB0`).
 
 ```powershell
 cd launcher
@@ -295,8 +296,12 @@ switch to the other board, add `reconfigure` once: `idf.py -B <folder> -DLX_BOAR
 The boards with a v3.x chip have their own board ids, `guition_p4_43_v3` and `guition_p4_7_v3` (same board code,
 built for v3 silicon; the 7" one also sets up the 2026 panel and runs the C6 link at 10 MHz).
 
-> On Windows, `papp_dev.py` needs the same COM port, so close any serial monitor first. Text logs go to
-> UART0. USB-Serial-JTAG belongs to DevLink.
+> On Windows, `papp_dev.py` needs the same COM port, so close any serial monitor first. The AIO's
+> CH340 carries DevLink and UART0 console output; while DevLink is connected, logs are framed so
+> they don't interfere with commands.
+
+On Linux, the Elecrow AIO can be addressed directly with `python tools/papp_dev.py --port /dev/ttyUSB0 info`.
+The tool uses reset-safe DTR/RTS handling when it opens the CH340 port.
 
 ### 3. Build the apps (optional)
 
@@ -334,7 +339,15 @@ Settings → Update downloads the newest GitHub release for this board, or copy 
 The home screen offers the update, and a board refuses another board's image. A new version has to run for 10 seconds to be kept. If it crashes first, the board returns
 to the previous version and says so.
 
-> After flashing with `idf.py flash`, the board boots the factory slot again.
+> After flashing with `idf.py flash`, the board boots the first launcher slot (ota_0) again.
+
+**Flash layout (0.38).** Launchers since 0.38 live in two 6.5 MB slots (`launcher/partitions.csv`) instead of a
+3 MB factory slot and two 3 MB update slots. A board updated from an older launcher moves itself once, about 10
+seconds after the new version starts: a box says *Moving the launcher to the bigger flash layout* (about 30 s,
+then a restart). Don't turn the board off while it is shown. The only step that can't be undone takes well under
+a second, but a power cut exactly then leaves a board that starts only after the full image
+(`launcher_<board id>_full.bin`) is flashed once over USB with the ESP Tool web page. Apps, saves, Wi-Fi and
+Bluetooth settings are not touched.
 
 The Wi-Fi chip (ESP32-C6) runs its own firmware, and it works best at the version of the launcher's
 Wi-Fi library (esp_hosted). The Wi-Fi screen shows both. When they differ, Settings → Update offers
@@ -390,7 +403,7 @@ own and are read as they are.
 | Quake | `id1/pak0.pak` to `/sd/roms/quake/id1/` | `pak0.pak`, the shareware episode |
 | Duke Nukem 3D | `DUKE3D.GRP` to `/sd/roms/duke3d/duke3d.grp` | not included (commercial); tested with the Atomic Edition file |
 | Game Boy Advance | the games to `/sd/roms/gba/`; optional BIOS `gba_bios.bin` there (a built-in replacement runs most games) | not included |
-| Neo Geo | `neogeo.zip` (BIOS) and the games to `/sd/roms/neogeo/` | `gngeo_data.zip`, the emulator's own data; the BIOS is not included |
+| Neo Geo | `neogeo.zip` (BIOS) and the games to `/sd/roms/neogeo/` | `gngeo_data.zip`, the emulator's own data, and `gamenames.txt`, the full game names the list shows; the BIOS is not included |
 
 Doom's `prboom.wad` is built into the app; you don't need to copy it.
 
@@ -731,7 +744,12 @@ and fast. `tests/host/test_reloc.py` checks that a relocated image matches a rea
 
 ## Developing without touching the board
 
-`tools/papp_dev.py` talks to the launcher over USB, so you can run the whole edit-build-test loop from the PC.
+`tools/papp_dev.py` talks to the launcher over USB serial or authenticated Wi-Fi, so you can run the
+whole edit-build-test loop from the PC. Network DevLink (Wi-Fi or Ethernet) is off until you switch it on in
+Settings → Wi-Fi → DevLink, which then shows the board's address and its PIN (also read over USB with `pin`).
+It uses port 3234. The TCP stream is not encrypted: use it only on trusted networks and never expose port 3234
+to the public internet. After five wrong PINs the listener refuses connections for a minute, and each
+next lockout doubles, up to an hour.
 
 ```powershell
 python tools/papp_dev.py --port COM9 deploy build/apps/hello/hello.papp --timeout 20 -- arg1
@@ -739,7 +757,12 @@ python tools/papp_dev.py --port COM9 shot screen.png                     # save 
 python tools/papp_dev.py --port COM9 crash --elf build/apps/hello/hello.elf   # symbolized crash report
 python tools/papp_dev.py --port COM9 input pad A+START --hold 200        # press buttons
 python tools/papp_dev.py --port COM9 input text "hi"                     # type
+python tools/papp_dev.py --port COM9 pin                                 # read Wi-Fi PIN
+python tools/papp_dev.py --host 192.168.1.50 --token 123456 info          # same commands over Wi-Fi
+python tools/papp_dev.py --host 192.168.1.50 --token 123456 shot screen.png
 ```
+
+Set `PAPP_DEVLINK_TOKEN` to avoid putting the PIN in shell history; the tool prompts for it if omitted.
 
 | Group | Commands |
 |---|---|

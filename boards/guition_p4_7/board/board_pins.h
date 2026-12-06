@@ -20,8 +20,14 @@
 #define BOARD_I2S_BCLK      12
 #define BOARD_I2S_WS        10
 #define BOARD_I2S_DOUT      9
-#define BOARD_I2S_DIN       11
-#define BOARD_AUDIO_PA      20      /* NS4150 enable */
+/* NS4150 enable (high = on): GPIO 20 on the JC1060P470C_I_W, GPIO 11 on the newer JC1060P470C_I_W_Y
+ * (Guition's _Y BSP: there GPIO 20 is USB D+ and the microphone input moved from 11 to 48). Every board
+ * with the new panel is a _Y one (board_is_y). */
+#define BOARD_AUDIO_PA_I_W  20
+#define BOARD_AUDIO_PA_Y    11
+#define BOARD_AUDIO_MIC_I_W 11          /* I2S DIN = the ES8311's ADC */
+#define BOARD_AUDIO_MIC_Y   48
+#define BOARD_MIC_GAIN_DB   30
 
 #define BOARD_SD_CLK        43
 #define BOARD_SD_CMD        44
@@ -33,3 +39,11 @@
 
 #define BOARD_I2C_PORT      1       /* shared by GT911 and ES8311 */
 #define BOARD_AUDIO_RATE    48000
+
+/* RJ45: IP101 RMII PHY wired like Espressif's P4 Function EV board (RMII data pins 28-30, 34, 35, 49 are
+ * the EMAC's own); its 50 MHz reference clock comes from the PHY */
+#define BOARD_ETH_MDC       31
+#define BOARD_ETH_MDIO      52
+#define BOARD_ETH_RESET     51
+#define BOARD_ETH_CLOCK     50
+#define BOARD_ETH_PHY_ADDR  -1      /* found at start-up */

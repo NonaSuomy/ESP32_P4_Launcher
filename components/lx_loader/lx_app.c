@@ -30,9 +30,12 @@
 #include "esp_cache.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "lx_app";
 
@@ -342,6 +345,77 @@ static const papp_manifest_t *app_manifest(const app_t *a)
     return m->magic == PAPP_MANIFEST_MAGIC ? m : NULL;
 }
 
+/* ── Modules (codec modules from the SD card, lx_svc_codec.c) ───────────── */
+
+/* A module is loaded like an app image, into the launcher's memory, but runs on the app's threads. Loading
+ * maps memory (esp_mmu_map, which turns the caches off for a moment): it runs on a helper task with an
+ * internal stack, as app threads may have PSRAM stacks. */
+typedef struct {
+    const char *path;
+    app_t *a;
+    char *err;
+    size_t err_len;
+    esp_err_t e;
+    SemaphoreHandle_t done;
+} module_job_t;
+
+static void module_load_task(void *p)
+{
+    module_job_t *j = p;
+    j->e = ESP_ERR_NO_MEM;
+    app_t *a = calloc(1, sizeof(*a));
+    if (a) {
+        strlcpy(a->path, j->path, sizeof(a->path));
+        FILE *f = fopen(j->path, "rb");
+        if (!f) j->e = fail(j->err, j->err_len, ESP_ERR_NOT_FOUND, "cannot open %s", j->path);
+        else {
+            void *iobuf = lx_file_fast_io(f);
+            j->e = load_image(a, f, j->err, j->err_len);
+            fclose(f);
+            heap_caps_free(iobuf);
+        }
+        if (j->e != ESP_OK) { app_free(a); a = NULL; }
+    } else fail(j->err, j->err_len, ESP_ERR_NO_MEM, "out of memory");
+    j->a = a;
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
+}
+
+static void module_free_task(void *p)
+{
+    module_job_t *j = p;
+    app_free(j->a);
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
+}
+
+static bool module_job(TaskFunction_t fn, module_job_t *j)
+{
+    j->done = xSemaphoreCreateBinary();
+    bool ok = j->done && xTaskCreate(fn, "lx_module", 8192, j, uxTaskPriorityGet(NULL), NULL) == pdPASS;
+    if (ok) xSemaphoreTake(j->done, portMAX_DELAY);
+    if (j->done) vSemaphoreDelete(j->done);
+    return ok;
+}
+
+esp_err_t lx_module_load(const char *path, lx_module_t **out, papp_start_fn_t *entry, char *err, size_t err_len)
+{
+    module_job_t j = { .path = path, .err = err, .err_len = err_len };
+    if (!module_job(module_load_task, &j))
+        return fail(err, err_len, ESP_ERR_NO_MEM, "no memory for the loading task");
+    if (j.e != ESP_OK) return j.e;
+    *out = (lx_module_t *)j.a;
+    *entry = (papp_start_fn_t)((uint8_t *)j.a->exec + j.a->hdr.entry_off);
+    return ESP_OK;
+}
+
+void lx_module_unload(lx_module_t *m)
+{
+    if (!m) return;
+    module_job_t j = { .a = (app_t *)m };
+    if (!module_job(module_free_task, &j)) app_free(j.a);     /* (no memory for a task: unmap from here) */
+}
+
 /* ── Running ────────────────────────────────────────────────────────────── */
 
 static void app_task(void *arg)
@@ -375,6 +449,34 @@ static char **build_argv(const char *path, int argc, const char *const *argv, in
     v[argc + 1] = NULL;
     *out_argc = argc + 1;
     return v;
+}
+
+/* The task watchdog's idle-task check is off while an app runs: an app may keep a core busy for good
+ * (a game drawing as fast as it can, PAPP_IRQ_AWAKE's spinner). Left on, it fired every 5 s and printed
+ * its warning and both cores' backtraces to the 115200 baud UART from its ISR: ~100 ms with interrupts off
+ * on both cores, a 100 ms hold of the app every 5 s (Space Karting's ESP-NOW race on the v3.2 7" and Tab5). */
+static void watch_idle(bool on)
+{
+#if CONFIG_ESP_TASK_WDT_INIT
+    uint32_t mask = 0;
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+    mask |= 1u << 0;
+#endif
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    mask |= 1u << 1;
+#endif
+    const esp_task_wdt_config_t c = {
+        .timeout_ms = CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000,
+        .idle_core_mask = on ? mask : 0,
+#if CONFIG_ESP_TASK_WDT_PANIC
+        .trigger_panic = true,
+#endif
+    };
+    esp_err_t e = esp_task_wdt_reconfigure(&c);
+    if (e != ESP_OK) ESP_LOGW(TAG, "task watchdog: %s", esp_err_to_name(e));
+#else
+    (void)on;
+#endif
 }
 
 esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
@@ -423,6 +525,7 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
     s_crash_rec.ctx.fast_base = (uint32_t)(uintptr_t)a->fast_exec;
     s_crash_rec.ctx.fast_size = a->hdr.fast_image_size + a->hdr.fast_bss_size;
 
+    watch_idle(false);
     a->task = xTaskCreateStaticPinnedToCore(app_task, "papp_main", stack / sizeof(StackType_t),
                                             a, APP_TASK_PRIO, a->stack, a->tcb, APP_TASK_CORE);
     return ESP_OK;
@@ -472,6 +575,7 @@ static void teardown(int code, bool forced)
         esp_restart();
     }
     if (threads) ESP_LOGW(TAG, "stopped %d app thread(s) still running at exit", threads);
+    watch_idle(true);
 
     uint32_t na, nb, nf;
     lx_svc_end_run(&na, &nb, &nf);

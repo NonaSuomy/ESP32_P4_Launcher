@@ -53,7 +53,11 @@ typedef struct __attribute__((packed)) {
     uint32_t reserved[2];
 } papp2_header_t;
 
+#ifdef __cplusplus
+static_assert(sizeof(papp2_header_t) == PAPP2_HEADER_SIZE, "papp2_header_t must be 64 bytes");
+#else
 _Static_assert(sizeof(papp2_header_t) == PAPP2_HEADER_SIZE, "papp2_header_t must be 64 bytes");
+#endif
 
 /* Relocation record. The site is at `offset` in the region named by the
  * PAPP2_RELOC_SITE_FAST bit; `value` is the link-time target (S + A) as an
@@ -248,7 +252,8 @@ typedef struct {
 /* ── DISP interface ─────────────────────────────────────────────────────── */
 
 #define PAPP_IF_DISP      PAPP_FOURCC('D', 'I', 'S', 'P')
-#define PAPP_IF_DISP_VER  4      /* v2: touch_read(NULL) = display coordinates; v3: present_ext; v4: blit */
+#define PAPP_IF_DISP_VER  5      /* v2: touch_read(NULL) = display coordinates; v3: present_ext; v4: blit;
+                                    v5: blit_yuv */
 
 enum { PAPP_PIXFMT_RGB565 = 1 };
 
@@ -302,6 +307,22 @@ typedef struct {
     uint32_t    reserved[2];             /* 0 */
 } papp_blit_t;
 
+/* DISP v5 blit_yuv: a decoded video frame (planar YUV 4:2:0, as FFmpeg's yuv420p / I420), turned into
+ * RGB565 and scaled by the PPA straight into the surface: no colour conversion or scaling on the CPU. */
+#define PAPP_YUV_BT709       (1u << 0)   /* BT.709 colours (HD video); else BT.601 (SD video, JPEG)  */
+#define PAPP_YUV_FULL_RANGE  (1u << 1)   /* 0..255 (JPEG); else 16..235 (video)                     */
+typedef struct {
+    const uint8_t *y, *u, *v;            /* the planes: u and v at half the width and height        */
+    uint16_t    w, h;                    /* even, at least 2 x 2                                     */
+    uint16_t    stride_y, stride_uv;     /* bytes per line; 0 = w, w / 2                             */
+    int16_t     dx, dy;                  /* top left of the drawn (scaled) frame on the surface: it must
+                                            lie wholly inside the surface (PAPP_E_ARG otherwise)    */
+    uint16_t    scale_x, scale_y;        /* as papp_blit_t: 256 = 1.0 (0 = 1.0), steps of 1/16      */
+    uint8_t     flags;                   /* PAPP_YUV_*                                               */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[2];             /* 0 */
+} papp_yuv_t;
+
 typedef struct {
     uint16_t x, y;               /* surface coordinates                      */
     uint16_t size;
@@ -331,6 +352,10 @@ typedef struct {
     int             (*blit)(papp_surface_t *s, const papp_blit_t *b);
     /* v4: the PPA fills a rectangle of that buffer with an RGB565 colour (clipped). 0 = ok */
     int             (*fill)(papp_surface_t *s, int x, int y, int w, int h, uint16_t color);
+    /* v5: a YUV 4:2:0 frame (papp_yuv_t) drawn by the PPA into the buffer lock() returned, replacing
+     * what was there. As with blit, finish the CPU's drawing first; drawing on top of it after is fine.
+     * 0 = ok, PAPP_E_ARG, PAPP_E_NOMEM. */
+    int             (*blit_yuv)(papp_surface_t *s, const papp_yuv_t *f);
 } papp_if_disp_t;
 
 /* ── AUDI interface ─────────────────────────────────────────────────────── */
@@ -375,7 +400,8 @@ typedef struct {
 /* ── INPT interface ─────────────────────────────────────────────────────── */
 
 #define PAPP_IF_INPT      PAPP_FOURCC('I', 'N', 'P', 'T')
-#define PAPP_IF_INPT_VER  3      /* v2: analog, v3: keyboard */
+#define PAPP_IF_INPT_VER  6      /* v2: analog, v3: keyboard, v4: joystick, motion, rumble, v5: wheel force feedback,
+                                    v6: mouse */
 
 #define PAPP_MAX_PLAYERS  4
 
@@ -444,6 +470,92 @@ typedef struct {
     uint32_t time_ms;
 } papp_input_event_t;
 
+/* INPT v4: every control of a pad, flight stick, throttle or wheel (joystick()), motion sensors (motion()),
+ * vibration (rumble()). papp_gamepad_t stays the simple view: a flight stick there has X/Y = left stick,
+ * twist = right stick X, throttle = right stick Y and RT, trigger = A, thumb button = B, hat = d-pad;
+ * a wheel has steering = left stick X, accelerator = RT, brake = LT. */
+enum {
+    PAPP_PAD_GAMEPAD = 0,
+    PAPP_PAD_FLIGHTSTICK,
+    PAPP_PAD_THROTTLE,           /* a throttle on its own (it joins a flight stick's player when both are there) */
+    PAPP_PAD_WHEEL,
+    PAPP_PAD_WIIMOTE,            /* Wii Remote alone (held sideways) */
+    PAPP_PAD_WIIMOTE_NUNCHUK,
+    PAPP_PAD_ARCADE,
+    PAPP_PAD_OTHER,
+};
+
+enum {                           /* role of a joystick axis */
+    PAPP_AXIS_X = 0, PAPP_AXIS_Y, PAPP_AXIS_Z, PAPP_AXIS_RX, PAPP_AXIS_RY, PAPP_AXIS_RZ,
+    PAPP_AXIS_SLIDER, PAPP_AXIS_DIAL, PAPP_AXIS_WHEEL,
+    PAPP_AXIS_THROTTLE, PAPP_AXIS_RUDDER, PAPP_AXIS_STEERING, PAPP_AXIS_ACCEL, PAPP_AXIS_BRAKE,
+    PAPP_AXIS_SLIDER2,
+    PAPP_AXIS_LT, PAPP_AXIS_RT,  /* analog triggers of pads read by model (DualShock, Xbox) */
+    PAPP_AXIS_COUNT,
+};
+
+#define PAPP_JOY_AXES     8
+#define PAPP_JOY_HATS     2
+
+#define PAPP_JOY_RUMBLE   (1u << 0)  /* rumble() works on it */
+#define PAPP_JOY_MOTION   (1u << 1)  /* motion() has data */
+#define PAPP_JOY_LIGHT    (1u << 2)  /* a light bar or player LEDs the launcher sets */
+#define PAPP_JOY_JOINED   (1u << 3)  /* a second device (a throttle) is merged into this player */
+#define PAPP_JOY_STD_BUTTONS (1u << 4) /* buttons are the PAPP_BTN_* bits (a pad read by model), not numbers */
+#define PAPP_JOY_FORCE    (1u << 5)  /* a force-feedback wheel: INPT v5 wheel_range / force / spring work on it
+                                        (rumble() shakes it) */
+
+typedef struct {
+    uint8_t  connected;
+    uint8_t  kind;               /* PAPP_PAD_* */
+    uint8_t  naxes;              /* used entries of axis[] */
+    uint8_t  nbuttons;           /* highest button number present (0..32) */
+    uint8_t  nhats;
+    uint8_t  reserved;
+    uint16_t flags;              /* PAPP_JOY_* */
+    uint16_t vid, pid;
+    uint8_t  role[PAPP_JOY_AXES];   /* PAPP_AXIS_* of axis[i] */
+    int16_t  axis[PAPP_JOY_AXES];   /* -32768..32767 over the axis' whole travel; +y = down; a throttle
+                                       or pedal reads -32768 at one end, 32767 at the other */
+    int8_t   hat[PAPP_JOY_HATS];    /* 0..7 clockwise from up, -1 centred */
+    uint16_t reserved2;
+    uint32_t buttons;            /* bit n = the device's button n + 1. Pads read by model (DualShock, Xbox,
+                                    Switch, Wii) number theirs as the PAPP_BTN_* bits */
+    char     name[24];
+} papp_joystick_t;
+
+#define PAPP_MOTION_ACCEL (1u << 0)
+#define PAPP_MOTION_GYRO  (1u << 1)
+#define PAPP_MOTION_IR    (1u << 2)
+
+typedef struct {
+    uint8_t  valid;              /* PAPP_MOTION_* */
+    uint8_t  reserved[3];
+    int16_t  accel[3];           /* x right, y down... as the pad sends it; 4096 per g */
+    int16_t  gyro[3];            /* pitch, yaw, roll: 16 per degree/s (as the pad sends it, uncalibrated) */
+    uint16_t ir_x, ir_y;         /* Wii Remote pointer, 0..1023 x 0..767; 0xFFFF = not seen */
+    uint32_t time_ms;            /* when the data arrived */
+} papp_motion_t;
+
+/* INPT v6: USB mice, trackballs, and touchpads or keyboards that send mouse reports (all of them merged).
+ * Movement and wheel turns add up between two mouse() calls; the call returns them and starts again from 0. */
+#define PAPP_MOUSE_LEFT    (1u << 0)
+#define PAPP_MOUSE_RIGHT   (1u << 1)
+#define PAPP_MOUSE_MIDDLE  (1u << 2)
+#define PAPP_MOUSE_BACK    (1u << 3)
+#define PAPP_MOUSE_FORWARD (1u << 4)
+
+typedef struct {
+    uint8_t  connected;          /* a mouse is attached */
+    uint8_t  buttons;            /* PAPP_MOUSE_* held now */
+    uint8_t  clicks;             /* PAPP_MOUSE_* pressed since the last call, also when already released again
+                                    (a click shorter than the app's frame) */
+    uint8_t  reserved;
+    int16_t  wheel;              /* wheel steps since the last call, + = away from the user (scroll up) */
+    int16_t  hwheel;             /* tilt wheel / horizontal scroll, + = right */
+    int32_t  dx, dy;             /* movement since the last call in the mouse's own counts, +y = down */
+} papp_mouse_t;
+
 typedef struct {
     papp_iface_hdr_t hdr;
     bool     (*gamepad)(int player, papp_gamepad_t *out);   /* false if not connected */
@@ -455,6 +567,19 @@ typedef struct {
     int      (*analog)(int ch);                           /* PAPP_ANALOG_*: 0..65535, -1 absent */
     /* v3 */
     bool     (*keyboard)(void);                           /* a keyboard is attached (USB or the board's own) */
+    /* v4 */
+    bool     (*joystick)(int player, papp_joystick_t *out);  /* false if not connected */
+    bool     (*motion)(int player, papp_motion_t *out);      /* false if the pad has no motion sensors */
+    /* strong = the heavy (left) motor, weak = the light (right) one, 0..65535; stops by itself after ms
+     * (0 = until the next call), and when the app ends. False if the pad has no motors */
+    bool     (*rumble)(int player, uint16_t strong, uint16_t weak, uint32_t ms);
+    /* v5: force-feedback wheels (PAPP_JOY_FORCE). All three go back to the user's settings when the app ends.
+     * False if the device can't (no FFB wheel there) */
+    bool     (*wheel_range)(int player, uint16_t degrees);  /* lock to lock, 40..900; 0 = the user's setting */
+    bool     (*force)(int player, int16_t force);            /* steady push: -32768 full left .. 32767 full right, 0 off */
+    bool     (*spring)(int player, int32_t strength);        /* centring spring 0..65535 (0 off); -1 = the user's */
+    /* v6: false when no mouse is attached (*out is then all 0) */
+    bool     (*mouse)(papp_mouse_t *out);
 } papp_if_inpt_t;
 
 /* ── THRD interface ─────────────────────────────────────────────────────── */
@@ -1120,6 +1245,476 @@ typedef struct {
     void (*detach)(papp_irq_t *h);           /* interrupt off and freed; a waiter gets E_EXIT  */
     int  (*core)(papp_irq_t *h);             /* the core its interrupt runs on                 */
 } papp_if_irq_t;
+
+/* ── CODC interface ─────────────────────────────────────────────────────── */
+/* Decoders for video and audio, and the P4's hardware JPEG engine.
+ *
+ * Decoders (open / send / receive / close) work on a container's packets: the app reads the file (MP4, MKV, MP3,
+ * ADTS ...) and hands each packet over; what comes out is a YUV 4:2:0 picture (for DISP v5 blit_yuv) or 16-bit
+ * PCM (for AUDI). The launcher picks the implementation: hardware where the chip has it (JPEG; a future chip's
+ * H.264 decoder would slot in here with no change to apps), else software built into the launcher (MP3, AAC) or
+ * a codec module loaded from the SD card on first use (/sd/launcher/codecs/<codec>.papp, e.g. h264.papp: FFmpeg's
+ * decoder). PAPP_E_UNSUPPORTED from open = no decoder for it here (a missing module: the Store installs them).
+ * Everything an app opened is closed when it ends, and modules are unloaded then.
+ *
+ * Cores: cfg.cores = 2 lets a video decoder work on two frames at once on both cores (about 1.7x faster for
+ * H.264, one frame more delay); 1 keeps it on one thread; 0 = the decoder's choice (2 for video). Its threads
+ * run at cfg.prio (PAPP_PRIO_*).
+ *
+ * The JPEG calls: the hardware engine, RGB565 pictures in the app's own buffers (the launcher copies through
+ * DMA buffers of its own). One picture at a time across the app's threads (a second caller waits). */
+
+#define PAPP_IF_CODC      PAPP_FOURCC('C', 'O', 'D', 'C')
+#define PAPP_IF_CODC_VER  2      /* v2 (0.40): demuxer (demux_open / read / seek / cover / close), set_speed */
+
+#define PAPP_E_EOF        (-15)          /* receive: the stream has ended (after send(NULL)), all output given */
+#define PAPP_PTS_NONE     INT64_MIN      /* an output with no pts of its own (see receive_audio)               */
+
+enum {                                   /* papp_dec_cfg_t.codec                                         */
+                                         /* 1: not used (JPEG pictures: jpeg_decode, the hardware)       */
+    PAPP_CODEC_H264  = 2,                /* video: Annex B (start codes), or AVC packets with .extra = the
+                                            MP4's avcC box                                               */
+    PAPP_CODEC_MP3   = 3,                /* audio: MPEG-1/2 layer III frames (any split: the decoder finds
+                                            the frames)                                                  */
+    PAPP_CODEC_AAC   = 4,                /* audio: ADTS, or raw frames with .extra = the MP4's
+                                            AudioSpecificConfig                                          */
+};
+
+typedef struct {
+    uint8_t     codec;                   /* PAPP_CODEC_*                                                  */
+    uint8_t     cores;                   /* 0 = the decoder's choice, 1, 2                                */
+    uint8_t     prio;                    /* PAPP_PRIO_* of the decoder's threads                          */
+    uint8_t     flags;                   /* 0                                                             */
+    const void *extra;                   /* codec set-up from the container (copied), or NULL             */
+    uint32_t    extra_len;
+    uint32_t    reserved[4];             /* 0 */
+} papp_dec_cfg_t;
+
+typedef struct {                         /* a decoded picture: the decoder's memory, valid until the next
+                                            receive_frame, flush or close                                */
+    const uint8_t *y, *u, *v;            /* planar YUV 4:2:0                                              */
+    uint16_t    w, h;
+    uint16_t    stride_y, stride_uv;
+    int64_t     pts;                     /* as sent with its packet                                       */
+    uint8_t     yuv_flags;               /* PAPP_YUV_*: pass to blit_yuv                                  */
+    uint8_t     keyframe;
+    uint8_t     reserved8[2];
+    uint32_t    reserved[2];
+} papp_dec_frame_t;
+
+typedef struct {
+    int64_t     pts;
+    uint32_t    rate;                    /* Hz                                                            */
+    uint8_t     channels;                /* 1, 2: the PCM is interleaved                                  */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[2];
+} papp_dec_audio_t;
+
+#define PAPP_DEC_AUDIO_MAX  4608         /* samples per channel one receive_audio can give: room for this */
+
+enum {                                   /* set_speed levels: picture quality traded for decoding speed      */
+    PAPP_DEC_SPEED_FULL       = 0,       /* the stream as coded (the default)                             */
+    PAPP_DEC_SPEED_DEBLOCK_REF = 1,      /* no deblocking filter on frames no other frame is predicted from:
+                                            ~7% faster (H.264), their block edges may show, no error spreads */
+    PAPP_DEC_SPEED_NO_DEBLOCK = 2,       /* no deblocking at all: ~15% faster, blocky; the errors add up
+                                            until the next keyframe                                       */
+};
+
+typedef struct {
+    uint8_t     available;               /* open would work now                                           */
+    uint8_t     hardware;                /* done by the chip                                              */
+    uint8_t     module;                  /* a codec module from the SD card                               */
+    uint8_t     max_cores;               /* 0: not known before its module is loaded                      */
+    char        name[40];                /* e.g. "FFmpeg 7.1.1 h264", "esp_audio_codec 2.5.0 mp3"         */
+} papp_codec_info_t;
+
+typedef struct papp_dec papp_dec_t;
+
+/* CODC v2: the demuxer. Opens a media file and hands out its packets in file order with times in
+ * microseconds, ready for the decoders above (each track says which codec and its set-up data).
+ * MP4 / MOV / M4A / M4V (ISO BMFF, moov anywhere in the file; not fragmented MP4), MP3 (ID3v1/v2, Xing / VBRI
+ * for duration and seeking), AAC in ADTS. Files up to 2 GB. Up to 4 open per app, all closed when it ends. */
+enum { PAPP_DEMUX_MP4 = 1, PAPP_DEMUX_MP3 = 2, PAPP_DEMUX_ADTS = 3 };     /* papp_demux_info_t.format */
+enum { PAPP_TRACK_VIDEO = 1, PAPP_TRACK_AUDIO = 2 };                       /* papp_demux_track_t.type  */
+#define PAPP_DEMUX_TRACKS 4
+
+typedef struct {
+    uint8_t     type;                    /* PAPP_TRACK_*; 0 = another kind (subtitles, timecode): never read */
+    uint8_t     codec;                   /* PAPP_CODEC_*; 0 = none the launcher decodes (fourcc says what)  */
+    uint8_t     channels;                /* audio                                                         */
+    uint8_t     reserved8;
+    char        fourcc[4];               /* the sample entry: "avc1" "hvc1" "mp4a" ".mp3" ...; MP3 / ADTS
+                                            files: "mp3 " / "adts"                                        */
+    uint16_t    width, height;           /* video, as coded                                               */
+    uint16_t    rotation;                /* video: degrees clockwise to show it upright (phones): 0..270  */
+    uint16_t    reserved16;
+    uint32_t    rate;                    /* audio Hz                                                      */
+    uint32_t    fps_x1000;               /* video: average frames per 1000 s                              */
+    uint32_t    packets;                 /* in the track; 0 = not known (an MP3 without a Xing header)    */
+    uint32_t    bitrate;                 /* average bits/s, 0 = not known                                 */
+    int64_t     duration_us;
+    const void *extra;                   /* papp_dec_cfg_t.extra for its decoder (avcC, AudioSpecificConfig);
+                                            NULL = none. Valid until demux_close                          */
+    uint32_t    extra_len;
+    uint32_t    reserved[3];
+} papp_demux_track_t;
+
+typedef struct {
+    uint8_t     format;                  /* PAPP_DEMUX_*                                                  */
+    uint8_t     ntracks;
+    int8_t      video, audio;            /* the first video / audio track with a decoder here, -1 = none  */
+    int64_t     duration_us;             /* the longest track                                             */
+    char        title[64], artist[64], album[64];   /* UTF-8, "" = not tagged                            */
+    uint32_t    cover_len;               /* an embedded picture (JPEG, or PNG when cover_png): demux_cover */
+    uint8_t     cover_png;
+    uint8_t     reserved8[3];
+    uint32_t    reserved[4];
+    papp_demux_track_t track[PAPP_DEMUX_TRACKS];
+} papp_demux_info_t;
+
+typedef struct {
+    const uint8_t *data;                 /* the launcher's memory, valid until the next read, seek or close */
+    uint32_t    len;
+    uint8_t     track;                   /* index into info.track                                         */
+    uint8_t     keyframe;
+    uint8_t     reserved8[2];
+    int64_t     pts;                     /* presentation time, us (send it to the decoder with the packet) */
+    int64_t     dts;                     /* decoding time, us (packets of a track come in this order)     */
+    uint32_t    reserved[2];
+} papp_demux_packet_t;
+
+typedef struct papp_demux papp_demux_t;
+
+typedef struct {
+    papp_iface_hdr_t hdr;
+    /* A JPEG's size from its header: PAPP_E_OK, or PAPP_E_ARG (not a JPEG the engine takes:
+     * progressive and arithmetic-coded JPEGs are not). */
+    int (*jpeg_info)(const void *jpg, size_t len, uint16_t *w, uint16_t *h);
+    /* Decodes into out: RGB565, the picture's w x h, stride_px pixels per line (0 = its width),
+     * out_size bytes at most. *w / *h (may be NULL) get the size. PAPP_E_OK, PAPP_E_ARG, PAPP_E_LIMIT
+     * (out too small), PAPP_E_NOMEM, PAPP_E_IO (a damaged picture), PAPP_E_UNSUPPORTED (width or height
+     * not a multiple of 8: the engine cannot; decode those in software). */
+    int (*jpeg_decode)(const void *jpg, size_t len, uint16_t *out, int stride_px, size_t out_size,
+                       uint16_t *w, uint16_t *h);
+    /* Encodes an RGB565 picture (w x h, stride_px, 0 = w) at quality 1..100 (0 = 80) into out:
+     * returns the JPEG's length in bytes, or PAPP_E_ARG, PAPP_E_LIMIT (out too small), PAPP_E_NOMEM,
+     * PAPP_E_IO. */
+    int (*jpeg_encode)(const uint16_t *pixels, int w, int h, int stride_px, int quality, void *out,
+                       size_t out_size);
+
+    /* What decodes codec here (loads nothing). PAPP_E_OK, PAPP_E_ARG (unknown codec). */
+    int (*codec_info)(int codec, papp_codec_info_t *out);
+    /* A decoder (loads its module on first use, which takes a moment). PAPP_E_OK, PAPP_E_UNSUPPORTED,
+     * PAPP_E_ARG (bad extra), PAPP_E_NOMEM, PAPP_E_LIMIT (8 decoders open already). */
+    int (*open)(const papp_dec_cfg_t *cfg, papp_dec_t **out);
+    /* One packet (copied; pts is handed back with its output). data NULL = the end of the stream: what is
+     * left comes out, then receive answers PAPP_E_EOF. PAPP_E_OK, PAPP_E_LIMIT (output is waiting: receive
+     * it, then send this packet again), PAPP_E_IO (damaged: dropped, carry on). */
+    int (*send)(papp_dec_t *d, const void *data, size_t len, int64_t pts);
+    /* The next picture: 1 = *f filled, 0 = none yet (send more), PAPP_E_EOF, PAPP_E_ARG (an audio decoder). */
+    int (*receive_frame)(papp_dec_t *d, papp_dec_frame_t *f);
+    /* The next audio: samples per channel (> 0) into pcm, 16-bit, interleaved when stereo: pcm has room for
+     * max samples x 2 channels (max = PAPP_DEC_AUDIO_MAX is always enough). 0 = none yet (send more),
+     * PAPP_E_EOF, PAPP_E_LIMIT (max too small), PAPP_E_ARG (a video decoder). info->pts = the pts of the
+     * packet it came from; when one packet gives several, the first has it and the rest PAPP_PTS_NONE
+     * (count the samples). */
+    int (*receive_audio)(papp_dec_t *d, int16_t *pcm, size_t max, papp_dec_audio_t *info);
+    /* Forget what is in flight (after a seek: send a keyframe next). A decoder is used by one thread at a
+     * time (its own threads, cores = 2, are the decoder's business). */
+    void (*flush)(papp_dec_t *d);
+    void (*close)(papp_dec_t *d);
+    /* v2: the demuxer. open: PAPP_E_OK, PAPP_E_ARG (no such file), PAPP_E_UNSUPPORTED (not a format it reads),
+     * PAPP_E_IO (damaged), PAPP_E_NOMEM, PAPP_E_LIMIT (4 open already). */
+    int  (*demux_open)(const char *path, papp_demux_t **out, papp_demux_info_t *info);
+    /* The next packet, in file order, of the tracks in the mask (bit n = track n; 0 = the video and audio
+     * tracks the launcher decodes): 1 = *pkt filled, PAPP_E_EOF, PAPP_E_IO (read error). */
+    int  (*demux_read)(papp_demux_t *d, uint32_t tracks, papp_demux_packet_t *pkt);
+    /* To us: the video's keyframe at or before it (then each other track from that keyframe's time on);
+     * *landed (may be NULL) = where reading starts. Flush the decoders after it. PAPP_E_OK, PAPP_E_IO. */
+    int  (*demux_seek)(papp_demux_t *d, int64_t us, int64_t *landed);
+    /* The embedded cover picture (info.cover_len bytes) into buf: its length, 0 = none, PAPP_E_LIMIT (too
+     * small), PAPP_E_IO. */
+    int  (*demux_cover)(papp_demux_t *d, void *buf, size_t len);
+    void (*demux_close)(papp_demux_t *d);
+    /* v2: picture quality for speed, PAPP_DEC_SPEED_* (a player falling behind), from the next frame on; any
+     * time, by the thread that uses the decoder. PAPP_E_OK, PAPP_E_ARG (level), PAPP_E_UNSUPPORTED (an audio
+     * decoder, or a codec module from before it). Check hdr.size: early 0.40 test builds lack it. */
+    int  (*set_speed)(papp_dec_t *d, int level);
+} papp_if_codc_t;
+
+/* ── CAM: the board's camera ────────────────────────────────────────────────
+ * A MIPI-CSI sensor through the chip's ISP (boards with one: the Guition 7", the Tab5). open starts a stream
+ * at the sensor's size and rate (info), frames come in PSRAM; frame() hands out the newest one, release()
+ * gives it back (one at a time). blit() puts the newest frame on an app surface through the PPA: the
+ * preview, no CPU work. photo() saves a JPEG (hardware encoder); record_start() writes an MP4: H.264 by the
+ * hardware encoder, the microphone as AAC, on the launcher's own tasks while the app goes on. One app at
+ * a time; teardown ends a recording (the file is finished) and closes the camera. */
+
+#define PAPP_IF_CAM       PAPP_FOURCC('C', 'A', 'M', ' ')
+#define PAPP_IF_CAM_VER   2                 /* v2 (0.39): control_set / control_get */
+
+enum {                                   /* papp_cam_cfg_t.format, papp_cam_frame_t.format              */
+    PAPP_CAM_YUV420 = 0,                 /* packed 4:2:0, lines alternate "U Y Y ..." and "V Y Y ..."
+                                            (w * 3 / 2 bytes each): what the PPA and H.264 engine take  */
+    PAPP_CAM_RGB565 = 1,
+};
+
+typedef struct {
+    uint8_t     present;                 /* a sensor answers                                             */
+    uint8_t     fps;
+    uint16_t    w, h;                    /* its frames                                                   */
+    char        sensor[24];              /* e.g. "MIPI-CSI ov02c10"                                      */
+    uint8_t     mic;                     /* record_start can add sound                                   */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[3];
+} papp_cam_info_t;
+
+typedef struct {
+    uint8_t     format;                  /* PAPP_CAM_*: what frame() gives (a recording needs YUV420)    */
+    uint8_t     buffers;                 /* 0 = 3; more = fewer dropped frames when the app is slow      */
+    uint8_t     reserved8[2];
+    uint32_t    reserved[3];             /* 0 */
+} papp_cam_cfg_t;
+
+typedef struct {                         /* the launcher's memory: valid until release, or close         */
+    const uint8_t *data;
+    uint32_t    len;                     /* bytes                                                        */
+    uint16_t    w, h;
+    uint16_t    stride;                  /* bytes per line: w * 2 (RGB565), w * 3 / 2 (YUV420)           */
+    uint8_t     format;                  /* PAPP_CAM_*                                                   */
+    uint8_t     reserved8;
+    uint32_t    seq;                     /* frame number since open: a gap = frames dropped              */
+    int64_t     time_us;                 /* papp_time_us() when it was taken                             */
+    int32_t     index;                   /* the launcher's                                                */
+    uint32_t    reserved[2];
+} papp_cam_frame_t;
+
+#define PAPP_CAM_BLIT_FILL     (1u << 0) /* blit: fill the rectangle (crops the frame) instead of fitting
+                                            it inside (the bars are left as they were)                   */
+#define PAPP_CAM_BLIT_MIRROR   (1u << 1) /* blit: left-right mirrored (selfie view)                      */
+
+typedef struct {
+    uint32_t    bitrate;                 /* video, bits per second; 0 = from the size (720p: 4 Mbit/s)   */
+    uint8_t     gop;                     /* frames from one keyframe to the next, 0 = one second         */
+    uint8_t     audio;                   /* 1 = the microphone too (info.mic), 0 = video only            */
+    uint8_t     reserved8[2];
+    uint16_t    w, h;                    /* the video's size, 0 = the camera's (info.w x h). Smaller = the
+                                            PPA scales each frame (by 8..16 sixteenths) and crops it to
+                                            w x h: e.g. 1280x720, 960x540, 800x450, 640x360. Even, from
+                                            about half the camera's size (w/2 - 16) up to it. Smaller
+                                            records smoother: 1288x728 ~14 fps, 640x360 ~19 fps with a
+                                            preview running, 30 without (7" v3.2). */
+    uint32_t    reserved[3];             /* 0 */
+} papp_rec_cfg_t;
+
+typedef struct {
+    uint8_t     recording;
+    uint8_t     audio;                   /* sound is being recorded                                      */
+    uint8_t     reserved8[2];
+    int32_t     error;                   /* PAPP_E_* that ended a recording (PAPP_E_IO: the card is full or
+                                            gone), 0 */
+    uint32_t    ms;                      /* recorded so far                                              */
+    uint32_t    frames, dropped;         /* video frames written / not encoded in time                   */
+    uint64_t    bytes;                   /* the file so far                                              */
+    uint32_t    reserved[4];
+} papp_rec_status_t;
+
+/* CAM v2 picture controls (control_set / control_get). They act on the stream and on photos and recordings
+ * alike and take effect within a few frames. open starts from the defaults. */
+enum {
+    PAPP_CAM_CTRL_AUTO_EXPOSURE = 1,     /* 1 = automatic (default), 0 = EXPOSURE and GAIN as set           */
+    PAPP_CAM_CTRL_EXPOSURE      = 2,     /* microseconds the sensor collects light (manual); get = what it runs
+                                            with now, also in auto. Range from the sensor (~30 fps: up to ~33 ms) */
+    PAPP_CAM_CTRL_GAIN          = 3,     /* sensor gain x100 (100 = 1x) (manual); get = now, also in auto   */
+    PAPP_CAM_CTRL_EV            = 4,     /* automatic exposure aims brighter / darker: tenths of a stop,
+                                            -20..20 (+10 = twice the light), default 0                      */
+    PAPP_CAM_CTRL_AUTO_WB       = 5,     /* 1 = automatic white balance (default), 0 = keep the colours as
+                                            they are now                                                     */
+    PAPP_CAM_CTRL_WARMTH        = 6,     /* -100 (bluer) .. 100 (more yellow), default 0, on top of the
+                                            white balance                                                    */
+    PAPP_CAM_CTRL_BRIGHTNESS    = 7,     /* -100..100, default 0: added after exposure                      */
+    PAPP_CAM_CTRL_CONTRAST      = 8,     /* -100..100 percent, default 0                                    */
+    PAPP_CAM_CTRL_SATURATION    = 9,     /* -100 (grey) .. 100 percent, default 0                           */
+    PAPP_CAM_CTRL_HUE           = 10,    /* -180..180 degrees, default 0                                    */
+    PAPP_CAM_CTRL_SHARPNESS     = 11,    /* -100 (none) .. 100 percent, default 0                           */
+};
+
+typedef struct {
+    int32_t     value, min, max, def;
+    uint32_t    reserved[4];
+} papp_cam_ctrl_t;
+
+typedef struct {
+    papp_iface_hdr_t hdr;
+    /* What the board has (present = 0: no camera, or it does not answer). PAPP_E_OK. The first call may
+     * take a moment (it wakes the sensor). */
+    int  (*info)(papp_cam_info_t *out);
+    /* Starts the stream (cfg NULL = YUV420, 3 buffers). PAPP_E_OK, PAPP_E_UNSUPPORTED (no camera),
+     * PAPP_E_NOMEM, PAPP_E_LIMIT (open already), PAPP_E_IO. */
+    int  (*open)(const papp_cam_cfg_t *cfg);
+    void (*close)(void);                 /* ends a recording first */
+    /* The newest frame not handed out yet: 1 = *f filled, PAPP_E_TIMEOUT, PAPP_E_ARG (not open). A frame
+     * not released is released by the next call. */
+    int  (*frame)(papp_cam_frame_t *f, uint32_t timeout_ms);
+    void (*release)(const papp_cam_frame_t *f);
+    /* The newest frame (waits for one, up to 100 ms) scaled into x, y, w, h of the surface's draw buffer
+     * (papp_disp_lock), aspect kept: fitted inside, or with PAPP_CAM_BLIT_FILL filling it. PAPP_E_OK,
+     * PAPP_E_ARG, PAPP_E_TIMEOUT. Takes no frame from frame(): use one or the other. */
+    int  (*blit)(papp_surface_t *s, int x, int y, int w, int h, uint32_t flags);
+    /* A JPEG of the next frame at quality 1..100 (0 = 90) into path. PAPP_E_OK, PAPP_E_ARG, PAPP_E_IO,
+     * PAPP_E_NOMEM. */
+    int  (*photo)(const char *path, int quality);
+    /* Records into path (an .mp4) until record_stop, close or the app's end. PAPP_E_OK, PAPP_E_ARG (not
+     * open in YUV420, or a size it cannot make), PAPP_E_LIMIT (recording already), PAPP_E_IO, PAPP_E_NOMEM, PAPP_E_UNSUPPORTED (no
+     * encoder on this chip). */
+    int  (*record_start)(const char *path, const papp_rec_cfg_t *cfg);
+    /* Finishes the file. PAPP_E_OK, or the error that ended it. */
+    int  (*record_stop)(void);
+    int  (*record_status)(papp_rec_status_t *out);
+    /* ── v2 (launcher 0.39): check hdr.version >= 2 ── */
+    /* A picture control (PAPP_CAM_CTRL_*). PAPP_E_OK, PAPP_E_UNSUPPORTED (not on this camera), PAPP_E_ARG
+     * (out of range; the value is not clamped). Set them after open: open starts from the defaults. */
+    int  (*control_set)(int id, int32_t value);
+    /* Its value and range. PAPP_E_OK, PAPP_E_UNSUPPORTED. EXPOSURE / GAIN ranges are 0 until a frame has
+     * been taken. */
+    int  (*control_get)(int id, papp_cam_ctrl_t *out);
+} papp_if_cam_t;
+
+/* ── ESPN interface ─────────────────────────────────────────────────────── */
+/* ESP-NOW: short packets straight between Espressif chips by MAC address, no access point, no
+ * connection, a few ms each way: sensors, switches and lights (smart home / IoT nodes on an ESP32, C3,
+ * C6, S3 ..), remotes, and games between boards. Up to 1470 bytes a packet (ESP-NOW v2; v1 peers,
+ * ESP-IDF before 5.4 / Arduino core 2.x, take 250); broadcast to FF:FF:FF:FF:FF:FF reaches every board
+ * on the channel, unicast is acknowledged (sent() says whether it arrived) and may be encrypted.
+ *
+ * It runs in the board's Wi-Fi chip (the C6) and needs its launcher firmware (version "...-lx1":
+ * Settings > Update installs it); info() says present = 0 otherwise. Every board in a group must be on
+ * one Wi-Fi channel: a board on a Wi-Fi network uses the network's channel (info.joined), the others
+ * take start()'s. Wi-Fi and the NET interface keep working beside it. The first call holds the radio
+ * for the run, like NET; teardown stops ESP-NOW and forgets the peers. */
+
+#define PAPP_IF_ESPN      PAPP_FOURCC('E', 'S', 'P', 'N')
+#define PAPP_IF_ESPN_VER  1
+
+#define PAPP_ESPN_MAX_LEN     1470       /* a packet's data, at most (ESP-NOW v2)                        */
+#define PAPP_ESPN_V1_LEN      250        /* what every ESP-NOW peer takes                                */
+#define PAPP_ESPN_MAX_PEERS   19         /* besides broadcast; at most 6 of them encrypted               */
+
+typedef struct {
+    uint8_t     present;                 /* the Wi-Fi chip's firmware has ESP-NOW                         */
+    uint8_t     started;
+    uint8_t     channel;                 /* the Wi-Fi channel now (1..13), 0 = radio off                  */
+    uint8_t     joined;                  /* on a Wi-Fi network: the channel is the network's              */
+    uint8_t     mac[6];                  /* this board's address: what the others send to                 */
+    uint16_t    max_len;                 /* PAPP_ESPN_MAX_LEN                                             */
+    uint8_t     peers;                   /* added (send adds unicast peers by itself)                    */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[3];
+} papp_espn_info_t;
+
+typedef struct {
+    uint8_t     mac[6];
+    uint8_t     channel;                 /* 0 = the current one                                           */
+    uint8_t     encrypt;                 /* 1 = with lmk (and the pmk, set_pmk): both sides the same      */
+    uint8_t     lmk[16];
+    uint8_t     rate;                    /* PAPP_ESPN_RATE_*, 0 = the default (24 Mbps; 1M: set_rate)      */
+    uint8_t     reserved8[3];
+    uint32_t    reserved[1];
+} papp_espn_peer_t;
+
+enum {                                   /* set_rate, papp_espn_peer_t.rate: the bit rate on the air      */
+    PAPP_ESPN_RATE_1M = 0,               /* ESP-NOW's own: the longest range; 1470 bytes take ~12 ms      */
+    PAPP_ESPN_RATE_2M, PAPP_ESPN_RATE_6M, PAPP_ESPN_RATE_12M,
+    PAPP_ESPN_RATE_24M,                  /* the default after start(): fast, and no losses at a few metres */
+    PAPP_ESPN_RATE_54M,                  /* ~30x faster than 1M, a fraction of its range                  */
+};
+
+typedef struct {                         /* one received packet (recv)                                    */
+    uint8_t     mac[6];                  /* who sent it                                                   */
+    uint8_t     broadcast;               /* sent to FF:FF:FF:FF:FF:FF, not to this board                 */
+    int8_t      rssi;                    /* dBm                                                           */
+    uint8_t     channel;
+    uint8_t     reserved8;
+    uint16_t    len;                     /* the packet's size (more than recv's size: the rest is cut)    */
+    int64_t     time_us;                 /* papp_time_us() when it came in                               */
+    uint32_t    reserved[2];
+} papp_espn_rx_t;
+
+enum {                                   /* papp_espn_sent_t.status                                       */
+    PAPP_ESPN_SENT_OK = 0,               /* unicast: acknowledged by the peer; broadcast: sent            */
+    PAPP_ESPN_SENT_NO_ACK = 1,           /* unicast: nobody acknowledged it (out of range, off, channel)  */
+    PAPP_ESPN_SENT_FAILED = 2,           /* not sent: ESP-NOW stopped, or its queue was full              */
+};
+
+typedef struct {                         /* what became of a send (sent)                                  */
+    uint32_t    id;                      /* send()'s return value                                         */
+    uint8_t     mac[6];
+    uint8_t     status;                  /* PAPP_ESPN_SENT_*                                              */
+    uint8_t     reserved8;
+    int64_t     time_us;
+} papp_espn_sent_t;
+
+typedef struct {
+    uint32_t    sent, delivered, no_ack, failed;   /* sends, and what became of them                     */
+    uint32_t    received;
+    uint32_t    rx_dropped;              /* came in while the app's queue (64 packets) was full           */
+    uint32_t    reserved[4];
+} papp_espn_stats_t;
+
+typedef struct {
+    papp_iface_hdr_t hdr;
+    /* PAPP_E_OK (present = 0: this board's Wi-Fi chip can't, or has older firmware) */
+    int  (*info)(papp_espn_info_t *out);
+    /* ESP-NOW on, on channel 1..13 (0 = keep the one in use; ignored while on a Wi-Fi network). PAPP_E_OK,
+     * PAPP_E_UNSUPPORTED (no ESP-NOW firmware), PAPP_E_IO. Calling it again changes the channel. */
+    int  (*start)(uint8_t channel);
+    void (*stop)(void);                  /* peers forgotten; packets queued for the app are dropped       */
+    int  (*set_pmk)(const uint8_t pmk[16]);  /* the primary key of encrypted peers (before add_peer)     */
+    /* A peer (unicast send adds one by itself, unencrypted, on the current channel): PAPP_E_OK,
+     * PAPP_E_LIMIT (full), PAPP_E_ARG, PAPP_E_IO. Adding one already there changes it. */
+    int  (*add_peer)(const papp_espn_peer_t *peer);
+    int  (*del_peer)(const uint8_t mac[6]);
+    /* Queues one packet to mac (NULL = broadcast), 1..max_len bytes: returns its id (> 0) for sent(),
+     * PAPP_E_LIMIT (the queue of 16 stayed full for 100 ms), PAPP_E_ARG, PAPP_E_UNSUPPORTED (not started),
+     * PAPP_E_EXIT (asked to exit). */
+    int  (*send)(const uint8_t mac[6], const void *data, size_t len);
+    /* The next received packet: its data into buf (up to size bytes), *rx filled (may be NULL). Returns the
+     * bytes copied, PAPP_E_TIMEOUT, PAPP_E_EXIT (asked to exit), PAPP_E_UNSUPPORTED (not started).
+     * timeout 0 = don't wait. */
+    int  (*recv)(papp_espn_rx_t *rx, void *buf, size_t size, uint32_t timeout_ms);
+    /* The next send report (the last 32 are kept): 1 = *out filled, PAPP_E_TIMEOUT, PAPP_E_EXIT. */
+    int  (*sent)(papp_espn_sent_t *out, uint32_t timeout_ms);
+    int  (*stats)(papp_espn_stats_t *out);
+    /* The air rate to mac; NULL = broadcast and every peer added later without a rate of its own
+     * (start() sets 24 Mbps; PAPP_ESPN_RATE_1M = ESP-NOW's own, for the longest range).
+     * PAPP_E_OK, PAPP_E_ARG, PAPP_E_UNSUPPORTED (not started). The receiver needs no setting. */
+    int  (*set_rate)(const uint8_t mac[6], uint8_t rate);
+} papp_if_espn_t;
+
+/* A codec module (/sd/launcher/codecs/<codec>.papp, built with papp_build --module): a PAPP image whose entry
+ * hands the launcher this table. It runs in the app's run (its memory and threads are the app's, through the
+ * same interfaces) and is unloaded when the app ends. Its functions have the CODC decoder's meanings. */
+#define PAPP_CODEC_MODULE_MAGIC  PAPP_FOURCC('C', 'M', 'O', 'D')
+#define PAPP_CODEC_MODULE_VER    1
+typedef struct {
+    uint32_t    magic;                   /* PAPP_CODEC_MODULE_MAGIC                                      */
+    uint16_t    version;                 /* PAPP_CODEC_MODULE_VER                                        */
+    uint8_t     max_cores;
+    uint8_t     caps;                    /* PAPP_CODEC_MOD_* (was 0: launchers before 0.40 ignore it)     */
+    const char *name;
+    bool (*supports)(int codec);
+    int  (*open)(const papp_dec_cfg_t *cfg, void **ctx);
+    int  (*send)(void *ctx, const void *data, size_t len, int64_t pts);
+    int  (*receive_frame)(void *ctx, papp_dec_frame_t *f);
+    int  (*receive_audio)(void *ctx, int16_t *pcm, size_t max, papp_dec_audio_t *info);
+    void (*flush)(void *ctx);
+    void (*close)(void *ctx);
+    int  (*set_speed)(void *ctx, int level);    /* only with PAPP_CODEC_MOD_SPEED in caps                */
+} papp_codec_module_t;
+#define PAPP_CODEC_MOD_SPEED     (1u << 0)      /* the table has set_speed (an older module's ends at close) */
+/* The launcher calls a module's entry as _papp_start(PAPP_MODULE_ARGC, argv) with argv[0] pointing at a
+ * `const papp_codec_module_t *` for it to fill; it returns 0. */
+#define PAPP_MODULE_ARGC  (-0x4D4F44)
 
 /* ── Entry point ────────────────────────────────────────────────────────── */
 

@@ -28,6 +28,7 @@ extern int errno;
 static struct _reent s_reent;              /* main thread (and launchers without THRD) */
 static papp_mutex_t *s_libc_lock;          /* see Locks below */
 
+#ifndef PAPP_MODULE
 struct _reent *__getreent(void)
 {
     const papp_if_thrd_t *thrd = papp_if_thrd();
@@ -63,9 +64,200 @@ void papp_rt_thread_end(void)
     papp_free(r);
     *slot = NULL;
 }
+#else
+/* A codec module (papp_build --module) has a newlib of its own but runs on the app's threads, whose TLS slot
+ * holds the app's struct _reent: the module keeps its own per thread, found by thread handle. Its memory is
+ * the app's and goes when the app ends. */
+#define MOD_THREADS 16
+static struct { papp_thread_t *t; struct _reent *r; } s_mod_reent[MOD_THREADS];
 
-/* ── Heap: everything goes to the launcher MEM interface (tracked per app) ── */
+struct _reent *__getreent(void)
+{
+    const papp_if_thrd_t *thrd = papp_if_thrd();
+    papp_thread_t *self = thrd ? thrd->thread_self() : NULL;
+    if (!self) return &s_reent;            /* the app's main thread */
+    int free_i = -1;
+    for (int i = 0; i < MOD_THREADS; i++) {
+        papp_thread_t *t = __atomic_load_n(&s_mod_reent[i].t, __ATOMIC_ACQUIRE);
+        if (t == self) return s_mod_reent[i].r;
+        if (!t && free_i < 0) free_i = i;
+    }
+    struct _reent *r = papp_alloc(sizeof(*r), PAPP_MEM_ANY, 0);
+    if (!r) return &s_reent;
+    _REENT_INIT_PTR(r);
+    for (int i = free_i < 0 ? 0 : free_i; i < MOD_THREADS; i++) {
+        papp_thread_t *none = NULL;
+        if (__atomic_compare_exchange_n(&s_mod_reent[i].t, &none, (papp_thread_t *)1, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            s_mod_reent[i].r = r;
+            __atomic_store_n(&s_mod_reent[i].t, self, __ATOMIC_RELEASE);
+            return r;
+        }
+    }
+    return r;                              /* table full: this call's own (errno not kept) */
+}
 
+void papp_rt_init(void)
+{
+    _REENT_INIT_PTR(&s_reent);
+    const papp_if_thrd_t *thrd = papp_if_thrd();
+    if (thrd) s_libc_lock = thrd->mutex_create(true);
+}
+
+/* A module's own thread ends (threads the module did not start keep their entry until the app ends) */
+void papp_rt_thread_end(void)
+{
+    papp_thread_t *self = papp_if_thrd()->thread_self();
+    for (int i = 0; i < MOD_THREADS && self; i++)
+        if (__atomic_load_n(&s_mod_reent[i].t, __ATOMIC_ACQUIRE) == self) {
+            struct _reent *r = s_mod_reent[i].r;
+            s_mod_reent[i].r = NULL;
+            __atomic_store_n(&s_mod_reent[i].t, NULL, __ATOMIC_RELEASE);
+            _reclaim_reent(r);
+            papp_free(r);
+            return;
+        }
+}
+#endif
+
+/* ── Heap ───────────────────────────────────────────────────────────────────
+ * Default: every block goes to the launcher MEM interface (tracked per app; blocks
+ * under 1 KB in internal RAM). -DPAPP_HEAP_ARENA_MB=n (big ports with many small
+ * blocks, e.g. a browser): a TLSF heap of up to n MB of PSRAM, taken at the first
+ * allocation as the largest free block(s) and grown by more blocks when it runs out, so
+ * internal RAM stays free and the launcher tracks a few blocks. -DPAPP_HEAP_ARENA_FIRST_MB=m:
+ * take only m MB at first and grow by at least PAPP_HEAP_ARENA_STEP_MB (default 1) at a
+ * time: PSRAM the app's heap doesn't need yet stays free for what allocates outside it
+ * (codec modules, surfaces). */
+#ifdef PAPP_HEAP_ARENA_MB
+/* TLSF (two-level segregated fit, runtime/tlsf/, BSD): constant-time malloc and free in the arena.
+ * (newlib's own malloc is the nano one, a single first-fit free list: with the tens of thousands
+ * of small blocks of a web page every allocation got slower, page layout went quadratic.) */
+#define tlsf_assert(x) ((void)0)
+#include "tlsf/tlsf.c"
+
+static void lock_take(void);
+static void lock_give(void);
+static tlsf_t s_tlsf;
+static size_t s_arena_size, s_used;
+
+/* one more PSRAM block for the heap: the largest up to `want` (at least 1 MB) while the
+ * total stays within n MB (PSRAM is often fragmented: a 24 MB limit may come as 15 + 9) */
+static bool arena_grow(size_t want)
+{
+    size_t limit = (size_t)PAPP_HEAP_ARENA_MB << 20;
+    if (s_arena_size + (1u << 20) > limit)
+        return false;
+#ifndef PAPP_HEAP_ARENA_STEP_MB
+#define PAPP_HEAP_ARENA_STEP_MB 1
+#endif
+    size_t step = (size_t)PAPP_HEAP_ARENA_STEP_MB << 20;
+    size_t size = want < step ? step : (want + 0xFFFFF) & ~(size_t)0xFFFFF;
+    if (size > limit - s_arena_size)
+        size = limit - s_arena_size;
+    void *mem;
+    while (!(mem = papp_alloc(size, PAPP_MEM_LARGE, 64)) && size > (1u << 20))
+        size -= 1u << 20;
+    if (!mem)
+        return false;
+    if (!s_tlsf) {
+        s_tlsf = tlsf_create_with_pool(mem, size);
+        if (!s_tlsf) { papp_free(mem); return false; }
+    } else if (!tlsf_add_pool(s_tlsf, mem, size)) {
+        papp_free(mem);
+        return false;
+    }
+    s_arena_size += size;
+    papp_log("heap: +%u KB in PSRAM (%u KB)\n", (unsigned)(size >> 10), (unsigned)(s_arena_size >> 10));
+    return true;
+}
+
+static bool arena_init(void)
+{
+#ifdef PAPP_HEAP_ARENA_FIRST_MB
+    return arena_grow((size_t)PAPP_HEAP_ARENA_FIRST_MB << 20);
+#else
+    return arena_grow((size_t)PAPP_HEAP_ARENA_MB << 20);
+#endif
+}
+
+static void arena_full(size_t n)
+{
+    static bool told;
+    if (!told) {
+        told = true;
+        papp_log("heap: arena full (%u of %u KB used, %u bytes asked)\n", (unsigned)(s_used >> 10),
+                 (unsigned)(s_arena_size >> 10), (unsigned)n);
+    }
+    errno = ENOMEM;
+}
+
+static void *arena_memalign(size_t a, size_t n)
+{
+    lock_take();
+    void *p = NULL;
+    if (s_tlsf || arena_init()) {
+        for (int tries = 0; tries < 8; tries++) {
+            p = a > tlsf_align_size() ? tlsf_memalign(s_tlsf, a, n ? n : 1) : tlsf_malloc(s_tlsf, n ? n : 1);
+            if (p || !arena_grow(n + a + tlsf_pool_overhead() + 4096))
+                break;
+        }
+        if (p) s_used += tlsf_block_size(p);
+        else arena_full(n);
+    }
+    lock_give();
+    return p;
+}
+
+void *__wrap_malloc(size_t n) { return arena_memalign(0, n); }
+void *__wrap_memalign(size_t a, size_t n) { return arena_memalign(a, n); }
+
+void __wrap_free(void *p)
+{
+    if (!p) return;
+    lock_take();
+    s_used -= tlsf_block_size(p);
+    tlsf_free(s_tlsf, p);
+    lock_give();
+}
+
+void *__wrap_realloc(void *p, size_t n)
+{
+    if (!p) return arena_memalign(0, n);
+    if (!n) { __wrap_free(p); return NULL; }
+    lock_take();
+    size_t old = tlsf_block_size(p);
+    void *q = tlsf_realloc(s_tlsf, p, n);
+    if (!q && arena_grow(n + tlsf_pool_overhead() + 4096))
+        q = tlsf_realloc(s_tlsf, p, n);
+    if (q) s_used += tlsf_block_size(q) - old;
+    else arena_full(n);
+    lock_give();
+    return q;
+}
+
+void *__wrap_calloc(size_t c, size_t n)
+{
+    size_t total;
+    if (__builtin_mul_overflow(c, n, &total)) { errno = ENOMEM; return NULL; }
+    void *p = arena_memalign(0, total);
+    if (p) memset(p, 0, total);
+    return p;
+}
+
+size_t papp_heap_arena_used(void) { return s_used; }
+
+void *_sbrk(ptrdiff_t incr)
+{
+    errno = ENOMEM;
+    return (void *)-1;
+}
+void *__wrap__malloc_r(struct _reent *r, size_t n)            { return __wrap_malloc(n); }
+void  __wrap__free_r(struct _reent *r, void *p)               { __wrap_free(p); }
+void *__wrap__realloc_r(struct _reent *r, void *p, size_t n)  { return __wrap_realloc(p, n); }
+void *__wrap__calloc_r(struct _reent *r, size_t c, size_t n)  { return __wrap_calloc(c, n); }
+void *__wrap__memalign_r(struct _reent *r, size_t a, size_t n){ return __wrap_memalign(a, n); }
+#else
 void *__wrap_malloc(size_t n)                      { return papp_alloc(n, PAPP_MEM_ANY, 0); }
 void  __wrap_free(void *p)                         { papp_free(p); }
 void *__wrap_realloc(void *p, size_t n)            { return papp_realloc(p, n); }
@@ -80,17 +272,17 @@ void *__wrap_calloc(size_t c, size_t n)
     return p;
 }
 
-void *__wrap__malloc_r(struct _reent *r, size_t n)            { return __wrap_malloc(n); }
-void  __wrap__free_r(struct _reent *r, void *p)               { __wrap_free(p); }
-void *__wrap__realloc_r(struct _reent *r, void *p, size_t n)  { return __wrap_realloc(p, n); }
-void *__wrap__calloc_r(struct _reent *r, size_t c, size_t n)  { return __wrap_calloc(c, n); }
-void *__wrap__memalign_r(struct _reent *r, size_t a, size_t n){ return __wrap_memalign(a, n); }
-
 void *_sbrk(ptrdiff_t incr)
 {
     errno = ENOMEM;
     return (void *)-1;
 }
+void *__wrap__malloc_r(struct _reent *r, size_t n)            { return __wrap_malloc(n); }
+void  __wrap__free_r(struct _reent *r, void *p)               { __wrap_free(p); }
+void *__wrap__realloc_r(struct _reent *r, void *p, size_t n)  { return __wrap_realloc(p, n); }
+void *__wrap__calloc_r(struct _reent *r, size_t c, size_t n)  { return __wrap_calloc(c, n); }
+void *__wrap__memalign_r(struct _reent *r, size_t a, size_t n){ return __wrap_memalign(a, n); }
+#endif
 
 /* ── Locks ──────────────────────────────────────────────────────────────────
  * Every newlib lock (stdio files, sfp list, env, tz, at-exit...) maps to one

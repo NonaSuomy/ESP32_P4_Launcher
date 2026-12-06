@@ -4,7 +4,7 @@ Launcher firmware for ESP32-P4 boards that loads **relocatable PAPP v2 apps** fr
 PSRAM and runs them with a DLL-style interface layer. Successor to the PAPP concept in
 `C:\ESPIDFprojects\RetroESP32_P4` (reference project: drivers, ports, history).
 
-Design: `docs/ARCHITECTURE.md`. Plan + status: `docs/WORKPLAN.md`. Which boards qualify (supported / community / retired): `docs/BOARD_SUPPORT.md`.
+Design: `docs/ARCHITECTURE.md`. Plan + status: `docs/WORKPLAN.md` (history). Features and upgrades to pick from next: `docs/ROADMAP.md`. Which boards qualify (supported / community / retired): `docs/BOARD_SUPPORT.md`.
 
 ## Layout
 
@@ -19,17 +19,20 @@ boards/<id>/board/        BSP implementation (component "board", pins esp_hosted
                           rev v3.x chips, BOARD_CHIP_V3 picks the id), guition_p4_7 (7" 1024x600; guition_p4_7_v3 = v3.x chip, which comes with
                           the 2026 "New Panel" (rear label V2; some v1.x boards have it too: guition_p4_7 detects it at a power-on, kept in RTC memory
                           over restarts): other JD9165 table/timing (Guition's V2 demo: RGB565, 52 MHz) + COLMOD 0x55 (without it faint
-                          vertical lines), reset GPIO 0,
+                          vertical lines), reset GPIO 0; such boards are the newer JC1060P470C_I_W_Y: speaker amp on GPIO 11, not 20 (board_is_y),
                           C6 SDIO 10 MHz on both 7" images), m5stack_tab5 (720x1280,
                           power rails on two PI4IOE5V6408 I2C expanders, esp_hosted 2.12.13 (Tab5 preset, C6 reset active high;
                           runs M5Stack's 1.4.1 C6 firmware too, Settings > Update offers 2.12.13, #48); INA226 battery + charging (board_power.c,
                           PWR interface); clip-on Tab5 Keyboard at 0x6D on I2C port 0, G0/G1 (board_keyboard.c, BSP_CAP_KEYBOARD);
-                          BMI270 accelerometer = PAPP_ANALOG_ACCEL_X/Y/Z 16..18 via bsp_analog_read, started on an app's first read, board_imu.c),
+                          BMI270 accelerometer = PAPP_ANALOG_ACCEL_X/Y/Z 16..18 via bsp_analog_read, started on an app's first read, board_imu.c;
+                          SC202CS camera 1280x720 RAW8, board_camera.c: 24 MHz LEDC clock on GPIO 36, the backlight timer on the same
+                          LEDC source; sensors/sc202cs = esp-video-components' newer driver + IPA file, README_LAUNCHER.md there),
                           waveshare_p4_rpi_dsi (RETIRED after 0.30.0, make_release.py RETIRED; example port: Waveshare dev kit + RPi Touch Display V1-style 800x480 panel: TC358762, ATTINY88
                           power/backlight at 0x45, FT5x06 touch; RGB565 shadow buffers converted to the RGB888 scan-out
                           by the PPA, docs/PORT_WAVESHARE_P4.md), elecrow_p4_aio (Elecrow All-in-one Starter Kit SEE00804D:
                           7" 1024x600 EK79007, scan direction on GPIO 32/33 = rotation 0, I2S amp without codec (software
-                          volume), 1-bit SD, ADC button ladder, C6 over SPI full duplex (no release C6 image: that one is SDIO); untested,
+                          volume), 1-bit SD, ADC button ladder, C6 over SPI full duplex (no release C6 image: that one is SDIO); SC2336 camera
+                          1024x600 RAW8 on its own I2C (port 1, SDA 45 / SCL 46, not app pins), board_camera.c; untested,
                           docs/PORT_ELECROW_AIO.md)
 components/bsp/           BSP contract (bsp.h) — the core only talks to hardware through it
 components/papp_abi/      papp_abi.h — .papp v2 format + interfaces (shared with apps; no IDF includes)
@@ -46,7 +49,10 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           task, internal stack; users = app + speaker; controller = a USB Bluetooth dongle when plugged in and LE-capable,
                           else the C6 over esp_hosted VHCI (LE only; lx_bt.c fakes the C6's missing 0x1005/0x1004 replies); bonds in
                           Bluedroid's NVS store). lx_bt_usb.c = USB HCI transport (class E0/01/01: commands as control transfers,
-                          events on interrupt IN, ACL on bulk); a dongle without LE (Bluetooth 1.x-3.0) gets LE answered by the transport
+                          events on interrupt IN, ACL on bulk); also the project's own ESP32 dongle (giltal/ESP32_BT_Dongle,
+                          classic ESP32, controller-only, H4 on UART0) behind its CH34x/CP210x: 921600 8N1 set with the chip's
+                          vendor requests, DTR/RTS off, H4 over the bulk endpoints (h4_feed), taken only after identify 0xFC7E
+                          answers "LXBT" (other serial gadgets left alone); speaker + DualShock 4 together work; a dongle without LE (Bluetooth 1.x-3.0) gets LE answered by the transport
                           (Classic only; an old genuine CSR also gets its unknown start-up commands answered), answers features page 1
                           for counterfeit CSR8510s (0A12:0001, last page 0), board = master of every accepted link; the counterfeit
                           CSR8510 can't run a speaker + Classic pad together (an old genuine CSR does); Realtek dongles need a firmware
@@ -69,14 +75,29 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           gptimers, interrupts on the app's core: GPIO line 1 = core 0, line 2 = core 1 (IDF's ISR service has line 0),
                           allocated/freed on a task pinned to the core; deferred (event ring, wait) or direct (app's PAPP_FAST code in
                           the ISR, FAST must be in SRAM); PAPP_IRQ_AWAKE = priority-1 spinner on the core (an idle core on a v1.x chip takes
-                          ~17 us longer to enter an ISR; not on v3.x); ARCHITECTURE §7.9
+                          ~17 us longer to enter an ISR; not on v3.x); ARCHITECTURE §7.9;
+                          CODC (lx_svc_codec.c) = decoders (open/send/receive_frame|receive_audio/flush/close, cores 1|2): MP3 + AAC
+                          built in (esp_audio_codec 2.5.0, ~200 KB), H.264 = codec module /sd/launcher/codecs/h264.papp (apps/codecs/h264:
+                          FFmpeg 7.1.1, LGPL; papp_build --module, module_crt0.c, libc_glue -DPAPP_MODULE = own reent per thread),
+                          loaded by lx_module_load (lx_app.c) on the first open, unloaded at teardown; + hardware JPEG info/decode/
+                          encode in RGB565 (bounce buffers, engines per run; decode needs sizes that are multiples of 8); CODC v2 demux_* = lx_demux.c,
+                          set_speed = less deblocking (module table caps PAPP_CODEC_MOD_SPEED; the player raises it when frames come out late)
+                          (MP4/MOV/M4A, MP3, ADTS -> packets for the decoders, seek, tags + cover; 4 per app, closed at teardown); DISP v5 blit_yuv = I420 frame -> PPA YUV420 (packed
+                          "U Y Y / V Y Y" lines, repacked by the CPU) -> RGB565 scaled into the surface (lx_comp_blit_yuv); §7.11;
+                          ESPN (lx_svc_espn.c) = ESP-NOW in the C6: needs the launcher's own C6 firmware ("2.12.13-lx1" =
+                          esp_hosted's slave + c6_ext/lx_espnow_c6.c, built by tools/build_c6_fw.py), carried by esp_hosted's
+                          peer data messages (lx_net/lx_espnow.c, protocol lx_espnow_proto.h); C6 calls on task "lx_espn",
+                          send = queued, recv/sent rings; lx_c6_query probes it (HELLO) and adds "-lx1" to the version; §7.12
 components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1, + FF_USE_LABEL fix): overrides IDF's;
                           diskio_sdmmc.c: a 4-bit SD transfer that times out moves the card to 1-bit (CMD12 + ACMD6, no
                           re-init or controller reset: the C6 shares it) until reboot (v3.2 7" with bad D1-D3);
                           ff_sdmmc_bus_width() / ff_sdmmc_bus_fell_back() = home SD panel "SD Card (4-bit)" (orange
                           "(1-bit)" after a fallback), Settings "(1-bit, 4-bit failed)", DevLink info sd_bits / sd_1bit;
                           README_LAUNCHER.md = the changes, to redo when moving to another IDF version
-components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h)
+components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h); CONFIG_LX_DEVLINK_TCP (built in) = the same over
+                          the network on port 3234, only while Settings -> Wi-Fi -> DevLink is on (off by default, /sd/config/devlink.txt): 6-digit PIN in NVS (`papp_dev.py pin` reads it over USB),
+                          `papp_dev.py --host IP [--token PIN | PAPP_DEVLINK_TOKEN]`; 10 s to send the PIN, lockouts after 5 wrong ones
+                          double from 1 min to 1 h; keeps Wi-Fi up while apps run
 components/lx_common/     crc32, launcher version; lx_zip = zipped ROMs (central directory + the chip ROM's miniz tinfl):
                           an app opening "dir/X.nes" that isn't there gets the .nes member of "dir/X.zip" (lx_services.c
                           fs_open/fs_size): unpacked into PSRAM behind fopencookie, or for .gba/too big into
@@ -87,20 +108,37 @@ components/lx_comp/       compositor: app surfaces → PPA scale/rotate → pane
                           present is async with 2 buffers (task "lx_present" scales + flips while the app runs;
                           present_ext copies the app's frame into the spare buffer first), synchronous with 1 buffer
 components/lx_audio/      audio engine: per-stream rings → resample → mix → BSP codec (fixed rate)
-components/lx_ui/         launcher-drawn screens for apps: content browser (pick_file) + message box; UI v4 wifi() = Wi-Fi picker
+components/lx_ui/         launcher-drawn screens for apps: content browser (pick_file; <root>/gamenames.txt "mslug=Metal Slug" = the
+                          names shown, sorted and searched: the Neo Geo set, SDcard/roms/neogeo, downloaded by the Store) + message box; UI v4 wifi() = Wi-Fi picker
                           (scan list, password keyboard, joins with lx_net_connect = saved to wifi.txt; lx_net_restore on fail/cancel)
 components/lx_input/      input manager: USB HID gamepads/keyboards, XInput (Xbox 360) pads (lx_input_xinput) + board buttons (merged into P1) → players + event queue; HOME chord;
                           USB hubs (CONFIG_USB_HOST_HUBS_SUPPORTED, every board): no TT in IDF, so lx_input_usb.c wraps hcd_port_command
                           to keep the root port full speed (FSLS only, 30 MHz clock, frint 29999, UTMI fc_06 FS EOP + LS preamble bits);
                           lx_hid_parse = HID descriptor parser; lx_padmap = per-pad button mapping as text on the card:
                           /sd/config/gamepads_mine.txt (Map controller) wins over /sd/config/gamepads.txt (shared database,
-                          SDcard/config/gamepads.txt, downloaded by the Store); NVS "padmap" = pre-0.23, read-only fallback
+                          SDcard/config/gamepads.txt, downloaded by the Store); NVS "padmap" = pre-0.23, read-only fallback;
+                          0.38 (docs/GAMEPAD_PLAN.md): axes by role, kinds (flight stick/throttle/wheel/Wii; a throttle joins
+                          the stick's player), INPT v4 joystick/motion/rumble, INPT v5 wheel range/force/spring, INPT v6 mouse (USB mice + receivers'
+                          mouse parts, hid_mouse_parse; papp_input_mouse; DevLink input mouse) (Logitech G25 & co: native-mode switch
+                          + lg4ff commands in lx_input_usb.c; gamepads.txt range=/spring=; Map controller = Rotation + Force strength,
+                          the strength scales apps' forces; DevLink input range|force|spring), output task lx_padout (rumble + lights: Sony,
+                          Switch, XInput, Wii), lx_pad_wii.c, gamepads.txt kind=/pic=/axis remaps; pictures in /sd/config/pads
+                          (tools/make_pad_pictures.py -> SDcard/config/pads, Store "pads") shown by Map controller;
+                          lx_input's pad tables are in PSRAM (internal RAM is short at start-up on v1.x chips)
 components/lx_update/     self-update from /sd/update/launcher.bin + rollback confirm; online update (latest.json);
-                          lx_appstore = app catalogue for the Store (apps.json on the "apps" release; icons cached in /sd/launcher/store)
+                          lx_layout.c = one-time move from the pre-0.38 table (factory + 3 MB slots) to launcher/partitions.csv
+                          (two 6.5 MB slots, ota_0 at 0x20000), after the confirm; DevLink info slot/slot_size shows which;
+                          tests/host/test_layout.py = its table vs the csv; latest.json "boards_big" = what 0.38+ on the new
+                          layout installs, "boards" = old launchers (a bridge <= 3 MB release once images grow: make_release --bridge);
+                          lx_appstore = app catalogue for the Store (apps.json on the "apps" release; icons cached in /sd/launcher/store;
+                          codec modules: an app's "needs" installs them in /sd/launcher/codecs, a fetch updates the ones there)
 components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_hosted 2.12.13 on the Guition boards, Tab5 and waveshare_p4_rpi_dsi, 1.4 on the Waveshare 3.5");
                           lx_c6 = the C6's firmware: version (DevLink info c6_fw) and update from /sd/update/c6.bin or the release;
                           saved network = /sd/config/wifi.txt (ssid=/password= lines; NVS "net" = pre-0.24, moved to the card at boot)
                           join = all-channel scan, strongest AP of the SSID (mesh/repeaters share one); no address 20 s after joining = rejoin
+components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
+                          and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
+                          DHCP, route preferred over Wi-Fi; DNS servers per interface (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF: unplugged = the Wi-Fi's again, `net` shows "dns in use"); esp_eth_start on its own task (no cable = 4 s auto-negotiation)
 components/lx_web/        Wi-Fi file manager: web page for the SD card, on request, with a PIN per start
 papp-sdk/                 App SDK: include/papp/papp.h, runtime/ (crt0, libc glue), ld/papp.ld,
                           tools/papp_build.py, tools/papp_pack.py. App version: apps/<app>/version.txt
@@ -114,9 +152,21 @@ apps/                     Test/demo apps (hello, libc_test, gfx_demo: DISP test,
                           ble_test: BLE test (--libc), args periph [secs]|scan [secs]|central [name] [secs]|hang;
                           periph = "gution-p4" for ESP32P4_Gution4_7project/tools/ble_client.py;
                           ppa_test: DISP v4 blit/fill self-check against a CPU model (--libc), exit code = failures;
+                          espnow_test: ESPN between two boards (--libc), args info|pong [secs]|ping [count] [size]|
+                          flood [secs] [size] (+ channel, enc, rate=N)|say text [n]|remote what mode level led [msg]|hang: run pong on one board, ping/flood on the other;
                           irq_test: IRQ test (--libc), args all|leave|hang [pin]: toggles a free pin (no wiring, it sees its own
-                          edges) — all test apps are
-                          PAPP_MF_HIDDEN: shown on the home screen only with Settings → Show developer apps)
+                          edges); codec_test: blit_yuv vs a CPU model + JPEG round trips and timings + the decoders on /sd/codec_test
+                          media (make_media.py, transcode.ps1 = Windows Media Foundation encodes MP3/M4A/MP4, mp4_to_packets.py)
+                          (--libc), arg secs, in the Store under Tools — the other test apps are
+                          PAPP_MF_HIDDEN: shown on the home screen only with Settings → Show developer apps;
+                          player = Media Player (tool.player, CODC v2 0.40+, not in the Store yet): MP4/MOV/M4V
+                          (H.264) + M4A/MP3/AAC; reader / audio / video threads (video draws at once, main presents when due), clock pulled to the audio, video-sized
+                          surface + PPA-scaled control bars; args <file> [secs] [seek=S] [pause=S]; docs/MEDIA_PLAN.md
+                          camera = Camera (tool.camera, Store Tools, CAM 0.39+): preview, touch buttons shutter / record / close /
+                          settings or A / Y / B / X, /sd/DCIM IMG_nnnn.jpg + VID_nnnn.mp4 (+ the mic as AAC: bsp_audio_in_*, task lx_mic); settings panel (edu_ui at 1024x600, drawn
+                          into its own buffer, one ARGB8888 PPA blend a frame): Picture = CAM v2 controls (lx_camctl.c: esp_video's
+                          ISP hook rescales the AE statistics for EV, overrides exposure / WB / colour), Video = size, quality, sound,
+                          photo quality, mirror, fill, grid; /sd/config/camera.txt; message box without CAM or camera; test args in main.c)
 apps/education/<app>/     Education apps for students (ids edu.*): `python apps/education/build.py` (build_all runs it too)
                           builds them into build/education and copies .papp + icon to SDcard/apps/Education/<app>/ (committed;
                           the "Education" home screen folder, icon from apps/common/icons/folder_education.png). Also in the Store
@@ -144,7 +194,9 @@ apps/education/<app>/     Education apps for students (ids edu.*): `python apps/
                           canvas, flood fill, undo, BMP save/open in /sd/pictures (arg selftest); physics = balls as
                           ARGB8888 PPA blits (papp_disp_fill clears the box; CPU fallback), energy bar; dashboard =
                           LVGL tiles + chart: Wi-Fi RSSI/networks, BLE devices, free memory from a measuring thread,
-                          Record = CSV in /sd/logs. Plan and ideas: docs/EDUCATION_PLAN.md
+                          Record = CSV in /sd/logs; espnow_remote = ESP-NOW Remote (ESPN, 0.39 + C6 "-lx1"): the remote
+                          state shared by every board on the channel (broadcast "LXRS" state, highest rev wins; "LXRC" node
+                          command, "LXRH" hello, other packets = node text), Nodes tab. Plan and ideas: docs/EDUCATION_PLAN.md
 apps/<emu>/               Emulators, cores copied from RetroESP32_P4, each with a build.py:
                           nes (own glue), gb+gbc, sms+gg+col, pce, a78, spectrum, genesis, snes, lynx (C++),
                           a26 (C++), a800 (C++), neogeo. No args = ROM browser, or `-- <rom> [resume]`.
@@ -157,6 +209,12 @@ apps/<emu>/               Emulators, cores copied from RetroESP32_P4, each with 
                           showed 2 fps). The 5 s log line has fps, frames shown, ROM pages read and JIT flushes. Needs CONFIG_FATFS_USE_FASTSEEK (paging). In internal SRAM (PAPP_FAST_BSS, 128 KB): GBA iwram and the first 64 KB chunk of RAM JIT code (code chunks 64 KB; needs launcher >= 0.29.2, whose code_sync takes the FAST region; file nofastjit = off): Doom II 42 -> 47 fps; GBA_BENCH=1 or =JIT_DETAIL,INSTRET builds the profiler (5 s log lines). core/ patches: memalign'd
                           gamepak blocks, 32 KB aligned stdio buffer + seek return value in vfs_implementation.c
                           `python apps/build_all.py [name ...]` builds every app with a build.py
+apps/netsurf/             NetSurf 3.11 web browser from upstream source (README.md: sources, patches marked NETSURF_PAPP,
+                          controls); libnsfb surface on DISP, http(s) fetcher on NET (2 workers), stb_image PNG/JPEG, SVG via
+                          libsvgtiny + expat + own path plotter; JavaScript = QuickJS (src/quickjs, quickjs-ng 0.18) under NetSurf's
+                          Duktape DOM bindings through qjs/duk_qjs.c (Duktape's C API on QuickJS; build.py --duktape = the old engine),
+                          module scripts skipped; gen/ = host-tool output (tools/regen.sh);
+                          heap = -DPAPP_HEAP_ARENA_MB (SDK libc_glue: TLSF in PSRAM, runtime/tlsf; newlib's nano malloc went quadratic)
 apps/common/odroid/       RetroESP32 odroid_* / app_common / FreeRTOS / ESP-IDF shims on the SDK, so the cores
                           and their *_run.c build unchanged; emu_main.c (browser → EMU_RUN; Exit game → PAPP_EXIT_RELAUNCH = back to the browser), emubuild.py;
                           in-game menu = odroid_menu.h (odroid_emu_menu / odroid_emu_volume, drawn by the launcher like
@@ -173,7 +231,10 @@ tools/perf_bench.py       Benchmark (apps/perf_bench: CoreMark, PSRAM/SRAM bandw
                           encodings: each faults on the other generation; SYS v4 papp_chip_rev() = major*100+minor tells
                           apps which, -1 before 0.33). e3d builds its SIMD set twice (e3d_simd_pie.c / _espv.c) and picks
                           one at e3d_create: one .papp for both. perf_bench = engine in C (-DE3D_NO_SIMD), perf_bench_simd
-tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted -> build/c6_fw/c6_<version>.bin (make_release adds it)
+tools/make_pad_pictures.py  Controller pictures by layout family + button positions -> SDcard/config/pads (Pillow)
+tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted + the launcher's c6_ext/ (ESP-NOW) ->
+                          build/c6_fw/c6_<version>-lx<n>.bin (make_release adds it); install by hand: papp_dev put it to
+                          /sd/update/<file>, then `papp_dev.py c6 update /sd/update/<file>` (board restarts; `c6` = status)
 tools/make_release.py     Release files: launcher.bin per board (Settings → Update) + launcher_<id>_full.bin (first install at 0x0,
                           ESP Tool web page) + latest.json, prints the gh command
 tools/make_apps_release.py  Catalogue for the Store from build/apps + community/ (+ apps/store.json: category and one-line
@@ -244,6 +305,14 @@ Input without touching the board: `input state [--watch 10]`, `input pad A+START
   reads whole files uses `lx_file_fast_io` (free its buffer after `fclose`).
 - `CONFIG_LX_APP_TEST_BASE_SHIFT_PAGES` must be 0 in normal builds (relocation test aid).
 - Flash writes (NVS, OTA) must run on a task with an internal stack, never on an app thread: PSRAM stacks abort.
+- malloc under 16 KB lands in internal RAM (SPIRAM_MALLOC_ALWAYSINTERNAL), which is short: many small blocks
+  (parsed JSON, lists) go to PSRAM explicitly. cJSON does (hooks in main.c: the Store's catalogue ran internal RAM
+  out), and so does LVGL (CONFIG_LV_USE_CUSTOM_MALLOC, launcher/main/lv_mem_psram.c: the home screen at boot left
+  145 KB internal free, now 215 KB; the Store open 58 KB, now 207 KB; no more fragmentation after it). A panic after a failed allocation logs it at the next boot ("before the panic", `papp_dev.py bootlog`).
+- Before the scheduler starts, a v1.x chip has only the internal RAM below 0x4ff3afc0 left after the static data (the rest
+  holds the start-up stacks): constructors (esp_hosted's) and FreeRTOS's timer/idle tasks must fit there. esp_hosted's
+  62 KB buffer pools are in PSRAM for that (CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM); without it 0.39.0 stopped at boot on
+  the 7" v1.x (assert in vApplicationGetTimerTaskMemory). More static internal RAM (IRAM code, .bss) eats this margin.
 - After temporarily editing and restoring a source file, touch it: an old timestamp keeps the stale object.
 - `ESP_SYSTEM_PMP_IDRAM_SPLIT` stays off (FAST region needs executable heap SRAM). After copying an
   sdkconfig file back, touch it: an old timestamp makes the build silently keep the previous config.

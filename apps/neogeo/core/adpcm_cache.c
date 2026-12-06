@@ -31,6 +31,10 @@ int adpcm_cache_init(adpcm_cache_t *c, FILE *file, uint32_t file_size, uint32_t 
 }
 
 void adpcm_cache_free(adpcm_cache_t *c) {
+    if (c->alias) {                         /* the owner frees them */
+        memset(c, 0, sizeof(*c));
+        return;
+    }
     if (c->data) { free(c->data); c->data = NULL; }
     if (c->slot_tag) { free(c->slot_tag); c->slot_tag = NULL; }
     if (c->file) { fclose(c->file); c->file = NULL; }

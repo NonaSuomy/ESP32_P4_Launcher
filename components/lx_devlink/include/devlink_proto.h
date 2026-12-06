@@ -22,6 +22,7 @@ enum {
     DL_PING        = 0x01,
     DL_INFO        = 0x02,
     DL_TIME        = 0x03,   /* i64 local wall-clock seconds (the host's)        */
+    DL_AUTH        = 0x04,   /* TCP: six-digit PIN; serial with empty payload reads the PIN */
     DL_LS          = 0x10,   /* path                         -> JSON list        */
     DL_STAT        = 0x11,   /* path                         -> JSON             */
     DL_MKDIR       = 0x12,   /* path (mkdir -p)                                  */
@@ -42,6 +43,7 @@ enum {
     DL_NET         = 0x52,   /* [mode: start] -> busy flag + text of the network test */
     DL_DISPLAY     = 0x53,   /* u8 on: panel scan-out + backlight (bsp_display_scanout) */
     DL_BT          = 0x54,   /* text command (lx_bt_devlink)  -> text / JSON     */
+    DL_C6          = 0x55,   /* "" = version + progress; "update [path]" = install a C6 image */
     DL_INPUT       = 0x51,   /* dl_input_* request; STATE      -> JSON            */
     DL_LOG         = 0x70,   /* async: text                                      */
     DL_EVENT       = 0x71,   /* async: JSON                                      */
@@ -53,7 +55,11 @@ enum {
 #define DL_SHOT_FMT_RGB565_RLE16  1
 
 /* INPUT: first byte selects the request */
-enum { DL_INPUT_PAD = 1, DL_INPUT_KEY = 2, DL_INPUT_STATE = 3, DL_INPUT_UNMAP = 4 };   /* UNMAP: u8 player */
+enum { DL_INPUT_PAD = 1, DL_INPUT_KEY = 2, DL_INPUT_STATE = 3, DL_INPUT_UNMAP = 4,   /* UNMAP: u8 player */
+       DL_INPUT_RUMBLE = 5,     /* RUMBLE: u8 player, u16 strong, u16 weak, u32 ms; reply "ok" or "no motors" */
+       DL_INPUT_WHEEL = 6,
+       DL_INPUT_MOUSE = 7 };    /* MOUSE: dl_input_mouse_t; the injected mouse counts as attached for 10 s */    /* WHEEL: u8 player, u8 what (0 range, 1 force, 2 spring), i32 value; reply "ok" or
+                                   "no force feedback" (as an app's INPT v5 calls: undone by the next app's end) */
 
 typedef struct __attribute__((packed)) {
     uint8_t  kind;            /* DL_INPUT_PAD                 */
@@ -68,6 +74,14 @@ typedef struct __attribute__((packed)) {
     uint16_t mods;            /* PAPP_MOD_*                   */
     uint32_t hold_ms;
 } dl_input_key_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t  kind;            /* DL_INPUT_MOUSE               */
+    int16_t  dx, dy;          /* movement, +y = down          */
+    int8_t   wheel;           /* steps, + = away from the user */
+    uint8_t  buttons;         /* PAPP_MOUSE_* held for hold_ms */
+    uint32_t hold_ms;
+} dl_input_mouse_t;
 
 typedef struct __attribute__((packed)) {
     uint16_t width, height;   /* panel, native orientation   */

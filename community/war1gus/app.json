@@ -1,0 +1,7 @@
+{
+  "author": "PAX / Stratagus",
+  "description": "Warcraft I RTS engine. Needs converted game data in /sd/roms/war1gus/ (not included)",
+  "category": "games",
+  "license": "GPL-2.0-or-later",
+  "source": "https://github.com/Wargus/stratagus/tree/3d87c93f7fd8c0b62ee1be5df0a6d9efc72ca6cc"
+}

@@ -62,6 +62,30 @@ typedef struct {
 } lx_blit_t;
 esp_err_t     lx_comp_blit(lx_surface_t *s, const lx_blit_t *b);
 esp_err_t     lx_comp_fill(lx_surface_t *s, int x, int y, int w, int h, uint16_t color);
+/* A planar YUV 4:2:0 frame (I420) turned into RGB565 and scaled by the PPA into the buffer lock() returns,
+ * replacing what is there; the scaled frame must lie inside the surface. */
+typedef struct {
+    const uint8_t *y, *u, *v;
+    int w, h;                   /* even */
+    int stride_y, stride_uv;    /* bytes, 0 = w, w / 2 */
+    int x, y0;                  /* top left of the scaled frame */
+    int scale_x16, scale_y16;   /* sixteenths: 16 = 1.0 */
+    bool bt709, full_range;
+} lx_yuv_t;
+esp_err_t     lx_comp_blit_yuv(lx_surface_t *s, const lx_yuv_t *f);
+/* A camera frame already in a PPA layout (packed YUV420 "U Y Y / V Y Y", or RGB565; DMA-capable, cache
+ * written back) scaled into x, y, w, h of the buffer lock() returns, aspect kept: fitted inside (fill =
+ * false; the bars are left as they were) or filling the box (cropped). mirror = left-right. */
+/* The block bx, by, bw x bh of a camera frame (as lx_comp_blit_frame takes it) as an RGB565 picture
+ * bw x bh in out (DMA-capable, 64-byte aligned, out_size rounded up to 64): for photos. */
+esp_err_t     lx_comp_frame_rgb565(const void *frame, int fw, int fh, bool rgb565, int bx, int by, int bw, int bh,
+                                   uint16_t *out, size_t out_size);
+/* A packed YUV420 camera frame scaled (by an even number of sixteenths: what YUV420 output allows) to
+ * cover w x h and cropped to it, into out (YUV420 w x h, DMA-capable, 64-byte aligned): a smaller
+ * recording. ESP_ERR_INVALID_ARG when the frame is smaller than w x h. */
+esp_err_t     lx_comp_frame_scale_yuv(const void *frame, int fw, int fh, void *out, int w, int h, size_t out_size);
+esp_err_t     lx_comp_blit_frame(lx_surface_t *s, const void *frame, int fw, int fh, bool rgb565,
+                                 int x, int y, int w, int h, bool fill, bool mirror);
 /* Touch points mapped into surface coordinates; points outside it are dropped. */
 int           lx_comp_touch_read(lx_surface_t *s, bsp_touch_point_t *pts, int max);
 
