@@ -3,7 +3,9 @@
  *   args: [seconds] (default 15)
  * Logs every input event (device added/removed, button and key down/up with
  * text) and, once a second while a pad moves, player 1's sticks and triggers.
- * The paddle (if the board has one) is logged when it moves by >1/32.
+ * The paddle (if the board has one) is logged when it moves by >1/32. A mouse (INPT v6): attached /
+ * removed, clicks, wheel, and its summed position when it moved (at most 5 times a second); each counts
+ * as an event.
  * Typed text is echoed as one line at the end. Exit code = events seen.
  */
 #include "papp/papp.h"
@@ -31,6 +33,12 @@ int main(int argc, char **argv)
     papp_gamepad_t prev = { 0 };
     int paddle = papp_input_analog(PAPP_ANALOG_PADDLE);
     if (paddle >= 0) papp_log("paddle %d\n", paddle);
+    papp_mouse_t m;
+    bool mouse = papp_input_mouse(&m);
+    if (mouse) papp_log("mouse attached\n");
+    int mx = 0, my = 0, mwheel = 0;
+    bool mmoved = false;
+    int64_t last_mouse = 0;
     while (!papp_exit_requested() && papp_time_us() - t0 < (int64_t)seconds * 1000000) {
         papp_input_event_t ev;
         while (papp_input_poll_event(&ev)) {
@@ -64,6 +72,35 @@ int main(int argc, char **argv)
                 papp_log("P1 sticks L(%d,%d) R(%d,%d) triggers %u %u\n", g.lx, g.ly, g.rx, g.ry, g.lt, g.rt);
                 prev = g;
                 last_axes = papp_time_us();
+            }
+        }
+        bool mc = papp_input_mouse(&m);
+        if (mc != mouse) {
+            papp_log("mouse %s\n", mc ? "attached" : "removed");
+            mouse = mc;
+            events++;
+        }
+        if (mc) {
+            mx += m.dx;
+            my += m.dy;
+            mmoved |= m.dx || m.dy;
+            if (m.clicks) {
+                papp_log("mouse click%s%s%s%s%s at (%d,%d), held %02X\n", m.clicks & PAPP_MOUSE_LEFT ? " left" : "",
+                         m.clicks & PAPP_MOUSE_RIGHT ? " right" : "", m.clicks & PAPP_MOUSE_MIDDLE ? " middle" : "",
+                         m.clicks & PAPP_MOUSE_BACK ? " back" : "", m.clicks & PAPP_MOUSE_FORWARD ? " forward" : "",
+                         mx, my, m.buttons);
+                events++;
+            }
+            if (m.wheel || m.hwheel) {
+                mwheel += m.wheel;
+                papp_log("mouse wheel %+d (sum %d) hwheel %+d\n", m.wheel, mwheel, m.hwheel);
+                events++;
+            }
+            if (mmoved && papp_time_us() - last_mouse > 200000) {
+                papp_log("mouse at (%d,%d)\n", mx, my);
+                mmoved = false;
+                last_mouse = papp_time_us();
+                events++;
             }
         }
         int pv = papp_input_analog(PAPP_ANALOG_PADDLE);

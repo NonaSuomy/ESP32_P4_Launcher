@@ -30,6 +30,11 @@
 #define BOARD_TP_RST        40
 #define BOARD_TP_INT        41
 
+/* Camera connector: its own I2C bus (J8, "I2C2"; the module has 2.2K pull-ups) */
+#define BOARD_CAM_I2C_PORT  1
+#define BOARD_CAM_I2C_SDA   45
+#define BOARD_CAM_I2C_SCL   46
+
 #define BOARD_I2S_BCLK      22
 #define BOARD_I2S_WS        21
 #define BOARD_I2S_DOUT      23
@@ -42,3 +47,10 @@
 #define BOARD_SD_LDO_CHAN   4       /* 3.3 V, the SD pins' supply (Elecrow sets LDO4 to 3300 mV) */
 
 #define BOARD_KEY_ADC_CHAN  0       /* ADC1 channel 0 = GPIO16: resistor ladder */
+
+/* On-board IP101 RMII PHY; its 50 MHz reference clock is driven by the PHY. */
+#define BOARD_ETH_MDC       31
+#define BOARD_ETH_MDIO      52
+#define BOARD_ETH_RESET     51
+#define BOARD_ETH_CLOCK     50
+#define BOARD_ETH_PHY_ADDR  1

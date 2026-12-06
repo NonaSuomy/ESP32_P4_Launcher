@@ -51,6 +51,12 @@ uint16_t *ui_pixels(int *stride)
     return s_px;
 }
 
+void ui_target(uint16_t *px, int stride)
+{
+    s_px = px;
+    s_stride = stride;
+}
+
 /* ── Shapes ────────────────────────────────────────────────────────────── */
 
 uint16_t ui_mix(uint16_t a, uint16_t b, int t)

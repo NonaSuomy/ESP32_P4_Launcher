@@ -20,6 +20,9 @@ papp_import_t __papp_imports[] = {
     { PAPP_IF_PWR, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* battery and charging */
     { PAPP_IF_HIDD, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* USB HID device on the device port */
     { PAPP_IF_IRQ, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* GPIO pins, timers, interrupts (0.35+) */
+    { PAPP_IF_CODC, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* hardware JPEG (0.37+) */
+    { PAPP_IF_CAM, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* camera (0.39+, boards with one) */
+    { PAPP_IF_ESPN, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* ESP-NOW (0.39+, a C6 with launcher firmware) */
 };
 
 #define SYS ((const papp_if_sys_t *)__papp_imports[0].iface)
@@ -36,6 +39,9 @@ papp_import_t __papp_imports[] = {
 #define PWR  ((const papp_if_pwr_t *)__papp_imports[11].iface)
 #define HIDD ((const papp_if_hidd_t *)__papp_imports[12].iface)
 #define IRQ  ((const papp_if_irq_t *)__papp_imports[13].iface)
+#define CODC ((const papp_if_codc_t *)__papp_imports[14].iface)
+#define CAM  ((const papp_if_cam_t *)__papp_imports[15].iface)
+#define ESPN ((const papp_if_espn_t *)__papp_imports[16].iface)
 
 const papp_if_sys_t *papp_if_sys(void) { return SYS; }
 const papp_if_mem_t *papp_if_mem(void) { return MEM; }
@@ -120,6 +126,10 @@ int   papp_disp_fill(papp_surface_t *s, int x, int y, int w, int h, uint16_t col
 {
     return DISP->hdr.version >= 4 ? DISP->fill(s, x, y, w, h, color) : PAPP_E_UNSUPPORTED;
 }
+int   papp_disp_blit_yuv(papp_surface_t *s, const papp_yuv_t *f)
+{
+    return DISP->hdr.version >= 5 ? DISP->blit_yuv(s, f) : PAPP_E_UNSUPPORTED;
+}
 int   papp_disp_present(papp_surface_t *s)                    { return DISP->present(s, 0); }
 int   papp_disp_touch(papp_surface_t *s, papp_touch_point_t *pts, int max)
 {
@@ -167,6 +177,60 @@ bool papp_input_keyboard(void)
 int papp_input_analog(int ch)
 {
     return INPT && INPT->hdr.version >= 2 ? INPT->analog(ch) : -1;
+}
+
+bool papp_input_joystick(int player, papp_joystick_t *out)
+{
+    if (INPT && INPT->hdr.version >= 4 && INPT->joystick) return INPT->joystick(player, out);
+    *out = (papp_joystick_t){ .hat = { -1, -1 } };
+    papp_gamepad_t g;
+    if (!papp_input_gamepad(player, &g)) return false;     /* an older launcher: the standard view */
+    static const uint8_t roles[6] = { PAPP_AXIS_X, PAPP_AXIS_Y, PAPP_AXIS_RX, PAPP_AXIS_RY, PAPP_AXIS_LT, PAPP_AXIS_RT };
+    const int16_t v[6] = { g.lx, g.ly, g.rx, g.ry, (int16_t)(g.lt - 32768), (int16_t)(g.rt - 32768) };
+    out->connected = 1;
+    out->naxes = 6;
+    for (int i = 0; i < 6; i++) { out->role[i] = roles[i]; out->axis[i] = v[i]; }
+    out->nbuttons = 20;
+    out->flags = PAPP_JOY_STD_BUTTONS;
+    out->buttons = g.buttons;
+    out->vid = g.vid;
+    out->pid = g.pid;
+    for (int i = 0; i < (int)sizeof(out->name) - 1 && g.name[i]; i++) out->name[i] = g.name[i];
+    return true;
+}
+
+bool papp_input_motion(int player, papp_motion_t *out)
+{
+    if (INPT && INPT->hdr.version >= 4 && INPT->motion) return INPT->motion(player, out);
+    *out = (papp_motion_t){ 0 };
+    return false;
+}
+
+bool papp_input_rumble(int player, uint16_t strong, uint16_t weak, uint32_t ms)
+{
+    return INPT && INPT->hdr.version >= 4 && INPT->rumble && INPT->rumble(player, strong, weak, ms);
+}
+
+bool papp_input_wheel_range(int player, uint16_t degrees)
+{
+    return INPT && INPT->hdr.version >= 5 && INPT->wheel_range && INPT->wheel_range(player, degrees);
+}
+
+bool papp_input_force(int player, int16_t force)
+{
+    return INPT && INPT->hdr.version >= 5 && INPT->force && INPT->force(player, force);
+}
+
+bool papp_input_spring(int player, int32_t strength)
+{
+    return INPT && INPT->hdr.version >= 5 && INPT->spring && INPT->spring(player, strength);
+}
+
+bool papp_input_mouse(papp_mouse_t *out)
+{
+    if (INPT && INPT->hdr.version >= 6 && INPT->mouse) return INPT->mouse(out);
+    *out = (papp_mouse_t){ 0 };
+    return false;
 }
 
 /* ── Threads ────────────────────────────────────────────────────────────── */
@@ -281,6 +345,9 @@ const papp_if_usbh_t *papp_usbh(void) { return USBH; }
 const papp_if_pwr_t *papp_pwr(void) { return PWR; }
 const papp_if_hidd_t *papp_hidd(void) { return HIDD; }
 const papp_if_irq_t  *papp_irq(void)  { return IRQ; }
+const papp_if_codc_t *papp_codc(void) { return CODC; }
+const papp_if_cam_t  *papp_cam(void)  { return CAM; }
+const papp_if_espn_t *papp_espn(void) { return ESPN; }
 
 /* papp_irq_thread: a thread on the interrupt's core that calls fn per event until h is detached or the
  * app is asked to exit */

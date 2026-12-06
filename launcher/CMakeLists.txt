@@ -11,6 +11,16 @@ if(NOT EXISTS "${LX_ROOT}/boards/${LX_BOARD}/board/CMakeLists.txt")
 endif()
 
 set(EXTRA_COMPONENT_DIRS "${LX_ROOT}/components" "${LX_ROOT}/boards/${LX_BOARD}")
+# Drivers only some boards have (the camera stack): boards/<id>/extra_components.txt names them
+set(LX_EXTRA_LIST "${LX_ROOT}/boards/${LX_BOARD}/extra_components.txt")
+if(EXISTS "${LX_EXTRA_LIST}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LX_EXTRA_LIST}")
+    file(STRINGS "${LX_EXTRA_LIST}" LX_EXTRA_DIRS REGEX "^[^#]")
+    foreach(d ${LX_EXTRA_DIRS})
+        string(STRIP "${d}" d)
+        list(APPEND EXTRA_COMPONENT_DIRS "${LX_ROOT}/${d}")
+    endforeach()
+endif()
 set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${LX_ROOT}/boards/${LX_BOARD}/sdkconfig.board")
 set(SDKCONFIG "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.${LX_BOARD}")
 # The component manager's "newer versions?" check solves each manifest alone, so it sees

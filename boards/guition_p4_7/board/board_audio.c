@@ -1,6 +1,10 @@
 /*
  * ES8311 codec + I2S0 (NS4150 amplifier on GPIO 20, or 11 on a _Y board: board_pins.h), configured once at BOARD_AUDIO_RATE (16-bit stereo) and
- * never reconfigured. Output only for now; the PA is switched by esp_codec_dev.
+ * never reconfigured; the PA is switched by esp_codec_dev. The ES8311's ADC (the board's microphone, set up at
+ * boot: registers only) comes in on DIN (GPIO 48 on a _Y board, 11 on an I_W one). The RX channel exists only
+ * between bsp_audio_in_start and _stop: its DMA buffers are internal RAM, which the launcher is short of (an
+ * RX channel kept from boot made the Store run out). IDF pairs it with the running TX channel as its
+ * full-duplex slave (same BCLK / WS / rate).
  */
 #include "board_internal.h"
 #include "board_pins.h"
@@ -16,8 +20,10 @@ static const char *TAG = "audio";
 
 #define MCLK_MULTIPLE 256
 
-static i2s_chan_handle_t s_tx;
+static i2s_chan_handle_t s_tx, s_rx;
+static bool s_rx_on;
 static esp_codec_dev_handle_t s_codec;
+static const audio_codec_if_t *s_codec_if;
 
 esp_err_t bsp_audio_init(void)
 {
@@ -65,7 +71,7 @@ esp_err_t bsp_audio_init(void)
     es8311_codec_cfg_t es_cfg = {
         .ctrl_if = ctrl_if,
         .gpio_if = gpio_if,
-        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+        .codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH,
         .pa_pin = pa,
         .use_mclk = true,
         .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
@@ -78,6 +84,7 @@ esp_err_t bsp_audio_init(void)
         .data_if = data_if,
     };
     s_codec = codec_if ? esp_codec_dev_new(&dev_cfg) : NULL;
+    s_codec_if = codec_if;
     esp_codec_dev_sample_info_t fs = {
         .bits_per_sample = 16,
         .channel = 2,
@@ -89,8 +96,9 @@ esp_err_t bsp_audio_init(void)
         return ESP_FAIL;
     }
     esp_codec_dev_set_out_vol(s_codec, 60);
+    bsp_audio_in_gain(BOARD_MIC_GAIN_DB);
 
-    board_set_cap(BSP_CAP_AUDIO);
+    board_set_cap(BSP_CAP_AUDIO | BSP_CAP_MIC);
     ESP_LOGI(TAG, "ES8311 ready, %d Hz 16-bit stereo, amplifier on GPIO %d", BOARD_AUDIO_RATE, pa);
     return ESP_OK;
 }
@@ -114,4 +122,73 @@ void bsp_audio_volume(int percent)
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
     esp_codec_dev_set_out_vol(s_codec, percent);
+}
+
+/* ── Microphone ── */
+static int16_t s_in_buf[2 * 256];       /* stereo frames read from the I2S, the left slot kept */
+
+esp_err_t bsp_audio_in_start(void)
+{
+    if (!s_codec) return ESP_ERR_INVALID_STATE;
+    if (s_rx_on) return ESP_OK;
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);   /* IDF makes it the slave */
+    chan_cfg.dma_desc_num = 4;
+    chan_cfg.dma_frame_num = 480;       /* 40 ms at 48 kHz, 7.5 KB */
+    esp_err_t err = i2s_new_channel(&chan_cfg, NULL, &s_rx);
+    if (err != ESP_OK) return err;
+    i2s_std_config_t std_cfg = {
+        .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(BOARD_AUDIO_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = I2S_GPIO_UNUSED,    /* TX drives MCLK, BCLK and WS */
+            .bclk = BOARD_I2S_BCLK,
+            .ws   = BOARD_I2S_WS,
+            .dout = I2S_GPIO_UNUSED,
+            .din  = board_is_y() ? BOARD_AUDIO_MIC_Y : BOARD_AUDIO_MIC_I_W,
+        },
+    };
+    std_cfg.clk_cfg.mclk_multiple = MCLK_MULTIPLE;
+    err = i2s_channel_init_std_mode(s_rx, &std_cfg);
+    if (err == ESP_OK) err = i2s_channel_enable(s_rx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "microphone channel: %s", esp_err_to_name(err));
+        i2s_del_channel(s_rx);
+        s_rx = NULL;
+        return err;
+    }
+    s_rx_on = true;
+    return ESP_OK;
+}
+
+void bsp_audio_in_stop(void)
+{
+    if (!s_rx_on) return;
+    s_rx_on = false;
+    i2s_channel_disable(s_rx);
+    i2s_del_channel(s_rx);
+    s_rx = NULL;
+}
+
+size_t bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
+{
+    if (!s_rx_on) return 0;
+    size_t done = 0;
+    TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+    while (done < frames) {
+        size_t n = frames - done, got = 0;
+        if (n > 256) n = 256;
+        TickType_t now = xTaskGetTickCount();
+        TickType_t wait = (int32_t)(end - now) > 0 ? end - now : 0;
+        if (i2s_channel_read(s_rx, s_in_buf, n * 4, &got, wait) != ESP_OK && got == 0) break;
+        got /= 4;
+        for (size_t i = 0; i < got; i++) mono[done + i] = s_in_buf[2 * i];
+        done += got;
+        if (got < n && wait == 0) break;
+    }
+    return done;
+}
+
+void bsp_audio_in_gain(int db)
+{
+    if (s_codec_if && s_codec_if->set_mic_gain) s_codec_if->set_mic_gain(s_codec_if, (float)db);
 }
