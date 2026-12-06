@@ -342,6 +342,14 @@ int papp_ui_open_app(const char *path, const char *arg)
     papp_exit(PAPP_EXIT_OPEN_APP);
 }
 
+int papp_ui_open_store(const char *app_id)
+{
+    if (!UI || UI->hdr.version < 6 || !UI->open_store) return PAPP_E_UNSUPPORTED;
+    int e = UI->open_store(app_id);
+    if (e != PAPP_E_OK) return e;
+    papp_exit(PAPP_EXIT_OPEN_APP);
+}
+
 /* ── NET ────────────────────────────────────────────────────────────────── */
 
 const papp_if_net_t *papp_net(void) { return NET; }

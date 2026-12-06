@@ -76,6 +76,11 @@ static int ui_open_app(const char *path, const char *arg)
     return lx_app_request_handoff(path, arg);
 }
 
+static int ui_open_store(const char *app_id)
+{
+    return lx_app_request_store_open(app_id);
+}
+
 const papp_if_ui_t lx_if_ui = {
     .hdr = { PAPP_IF_UI, PAPP_IF_UI_VER, sizeof(papp_if_ui_t) },
     .pick_file = ui_pick_file,
@@ -84,6 +89,7 @@ const papp_if_ui_t lx_if_ui = {
     .volume    = ui_volume,
     .wifi      = ui_wifi,
     .open_app  = ui_open_app,
+    .open_store = ui_open_store,
 };
 
 /* ── In-game overlay ───────────────────────────────────────────────────── */

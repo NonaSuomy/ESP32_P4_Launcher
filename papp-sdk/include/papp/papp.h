@@ -243,6 +243,9 @@ int  papp_ui_wifi(void);
  * exits and the target starts with arg as argv[1]; returns an error if the
  * launcher doesn't support the hand-off or cannot queue the target. */
 int  papp_ui_open_app(const char *path, const char *arg);
+/* Return to the launcher and open the Store detail page for app_id (for
+ * example "emu.gbc"). Returns unsupported on older launcher firmware. */
+int  papp_ui_open_store(const char *app_id);
 
 /* ── Network ────────────────────────────────────────────────────────────── */
 /* Wi-Fi, sockets, TLS and HTTP(S): the NET interface (papp_abi.h has the calls). NULL on a

@@ -3340,6 +3340,10 @@ static void home_task(void *arg)
         }
         wifi_tick();
         bt_tick();
+        if (lx_app_state() == LX_APP_IDLE) {
+            char store_id[32];
+            if (lx_app_take_store_request(store_id, sizeof(store_id))) store_open(store_id);
+        }
         store_tick();
         if (store_updates() != s_badge_shown) badge_update();
         if (files_changed() != s_web_seen && lv_screen_active() == s_home &&

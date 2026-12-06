@@ -655,7 +655,7 @@ typedef struct {
  * next present. They return early (CANCEL) when the app is asked to exit. */
 
 #define PAPP_IF_UI        PAPP_FOURCC('U', 'I', ' ', ' ')
-#define PAPP_IF_UI_VER    5      /* v2: menu, v3: volume, v4: wifi, v5: app hand-off */
+#define PAPP_IF_UI_VER    6      /* v2: menu, v3: volume, v4: wifi, v5: app hand-off, v6: Store hand-off */
 
 typedef struct {
     const char *title;           /* header, e.g. "NES"                               */
@@ -712,6 +712,9 @@ typedef struct {
      * launcher starts path with arg as argv[1]. A successful SDK call does not
      * return to the caller. */
     int  (*open_app)(const char *path, const char *arg);
+    /* v6: return to the launcher and open the Store detail page for app_id.
+     * The current app exits before Store UI is opened. */
+    int  (*open_store)(const char *app_id);
 } papp_if_ui_t;
 
 #define PAPP_EXIT_OPEN_APP 0x4F50454E   /* 'OPEN': launch the queued app after teardown */

@@ -76,7 +76,9 @@ static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
 static char                      s_handoff_path[128];
 static char                      s_handoff_arg[256];
+static char                      s_store_request_id[32];
 static bool                      s_handoff_pending;
+static portMUX_TYPE              s_handoff_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Survives a panic reboot so the next boot can say which app crashed and where. */
 #define CRASH_MAGIC 0xC0DEDEADu
@@ -670,11 +672,48 @@ esp_err_t lx_app_request_handoff(const char *path, const char *arg)
         arg_len >= sizeof(s_handoff_arg)) return ESP_ERR_INVALID_SIZE;
     if (strncmp(path, "/sd/apps/", 9) != 0 || strstr(path, "..") || path_len < 5 ||
         strcmp(path + path_len - 5, ".papp") != 0) return ESP_ERR_INVALID_ARG;
-    if (__atomic_load_n(&s_handoff_pending, __ATOMIC_ACQUIRE)) return ESP_ERR_INVALID_STATE;
+    taskENTER_CRITICAL(&s_handoff_mux);
+    if (__atomic_load_n(&s_handoff_pending, __ATOMIC_ACQUIRE) || s_store_request_id[0]) {
+        taskEXIT_CRITICAL(&s_handoff_mux);
+        return ESP_ERR_INVALID_STATE;
+    }
     strlcpy(s_handoff_path, path, sizeof(s_handoff_path));
     strlcpy(s_handoff_arg, arg ? arg : "", sizeof(s_handoff_arg));
     __atomic_store_n(&s_handoff_pending, true, __ATOMIC_RELEASE);
+    taskEXIT_CRITICAL(&s_handoff_mux);
     return ESP_OK;
+}
+
+esp_err_t lx_app_request_store_open(const char *app_id)
+{
+    if (!app_id || !app_id[0] || strlen(app_id) >= sizeof(s_store_request_id) ||
+        !s_app || s_state != LX_APP_RUNNING) return ESP_ERR_INVALID_ARG;
+    for (const char *p = app_id; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_'))
+            return ESP_ERR_INVALID_ARG;
+    taskENTER_CRITICAL(&s_handoff_mux);
+    if (s_handoff_pending || s_store_request_id[0]) {
+        taskEXIT_CRITICAL(&s_handoff_mux);
+        return ESP_ERR_INVALID_STATE;
+    }
+    strlcpy(s_store_request_id, app_id, sizeof(s_store_request_id));
+    taskEXIT_CRITICAL(&s_handoff_mux);
+    return ESP_OK;
+}
+
+bool lx_app_take_store_request(char *out, size_t out_size)
+{
+    if (!out || out_size == 0 || s_state != LX_APP_IDLE) return false;
+    bool have_request = false;
+    taskENTER_CRITICAL(&s_handoff_mux);
+    if (s_store_request_id[0]) {
+        strlcpy(out, s_store_request_id, out_size);
+        s_store_request_id[0] = '\0';
+        have_request = true;
+    }
+    taskEXIT_CRITICAL(&s_handoff_mux);
+    return have_request;
 }
 
 lx_app_state_t lx_app_state(void)

@@ -56,6 +56,9 @@ esp_err_t lx_app_stop(uint32_t grace_ms);
 /* Queue a PAPP2-to-PAPP2 hand-off. The caller then exits with
  * PAPP_EXIT_OPEN_APP; the app manager starts this target after teardown. */
 esp_err_t lx_app_request_handoff(const char *path, const char *arg);
+/* Queue a return to Home followed by opening the Store detail page. */
+esp_err_t lx_app_request_store_open(const char *app_id);
+bool lx_app_take_store_request(char *out, size_t out_size);
 
 /* HOME during a run: asks for the in-game menu, which the app's next present
  * opens. False when it can't come up (the app is in a launcher screen, or never
