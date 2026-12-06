@@ -9,7 +9,7 @@ pressing what is highlighted. Before the bigger-app-slots migration (`docs/ROADM
 | Part | Today | Limit |
 |---|---|---|
 | USB HID pads (`lx_hid_parse.c`) | Descriptor parser for joystick (0x04) and gamepad (0x05) collections | 6 axes (X Y Z Rx Ry Rz), 16 buttons, 1 hat, the first report id only. No Slider, Dial or Wheel; no Simulation page (throttle, rudder, steering, accelerator, brake). A flight stick's throttle and most of its buttons are lost |
-| Known pads | Sony, Switch Pro, XInput read by model | Xbox One (GIP) not supported |
+| Known pads | Sony, Switch Pro, XInput read by model | Xbox One / Series (GIP) since 0.40.3, USB only |
 | What apps see (INPT v3) | `papp_gamepad_t`: 2 sticks, 2 triggers, 18 standard buttons | No place for twist, throttle, rudder, a second hat or button 19+; no motion data from pads; no vibration (nothing is ever sent to a pad) |
 | Mapping (`gamepads.txt`) | Button remaps per VID:PID | No axis mapping, no device kind, no picture |
 | Bluetooth pads (`lx_bt_pads.c`) | Classic HID host (USB dongle) + BLE HID (dongle or C6) | Wii Remote: needs its own setup (report mode, LEDs, PIN pairing), not done |

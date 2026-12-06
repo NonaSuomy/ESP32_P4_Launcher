@@ -2069,25 +2069,6 @@ static void on_find_changed(lv_event_t *ev) { find_update(); }
 static void on_find_none(lv_event_t *ev)    { autostart_pick(""); }
 static void on_find_back(lv_event_t *ev)    { find_close(); }
 
-static void find_insert_char(uint32_t c)
-{
-    const char *text = lv_textarea_get_text(s_find_text);
-    size_t len = strlen(text);
-    uint32_t cursor = lv_textarea_get_cursor_pos(s_find_text);
-    if (cursor > len) cursor = len;
-    if (len >= 31 || c < 32 || c >= 127) return;
-
-    /* Rebuild around LVGL's insertion point so hardware-key input preserves caret placement too. */
-    char updated[32];
-    memcpy(updated, text, cursor);
-    updated[cursor] = (char)c;
-    memcpy(updated + cursor + 1, text + cursor, len - cursor);
-    updated[len + 1] = '\0';
-    lv_textarea_set_text(s_find_text, updated);
-    lv_textarea_set_cursor_pos(s_find_text, cursor + 1);
-    lv_obj_add_state(s_find_text, LV_STATE_FOCUSED);
-}
-
 static void on_find_text_pressed(lv_event_t *ev)
 {
     /* Keep the caret visibly active when touch or a mouse places it in the query. */
@@ -3083,7 +3064,7 @@ static void poll_keys(void)
                 else if (ev.code == 0x4A) lv_textarea_set_cursor_pos(s_find_text, 0);
                 else if (ev.code == 0x4D) lv_textarea_set_cursor_pos(s_find_text, LV_TEXTAREA_CURSOR_LAST);
                 else if (ev.code == 0x29) find_close();
-                else if (ev.text >= 32 && ev.text < 127) find_insert_char(ev.text);
+                else if (ev.text >= 32 && ev.text < 127) lv_textarea_add_char(s_find_text, ev.text);   /* at the caret */
                 continue;
             }
             if (lv_screen_active() == s_home && !s_menu && !s_crash_box && isalnum(ev.text) &&

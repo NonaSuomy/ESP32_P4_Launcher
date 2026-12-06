@@ -72,7 +72,6 @@ My short list, in order. Change it freely.
 | Item | Size | Why / notes |
 |---|---|---|
 | Realtek USB Bluetooth dongles | M | They need a firmware download at start, which isn't done. Common, cheap dongles |
-| Xbox One / Series pads (GIP) | M | XInput (Xbox 360) works; GIP is another protocol |
 | Wired Switch Pro pad | S–M | PR #22 (NonaSuomy) has a version; review it |
 | CherryUSB (issue #58) | ? | Requested. Evaluate what it would give over IDF's USB host (hub TT? classes?) before anything else |
 

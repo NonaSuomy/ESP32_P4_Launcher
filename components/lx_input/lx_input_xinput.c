@@ -508,7 +508,9 @@ static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
     }
 }
 
+#ifdef CONFIG_LX_INPUT_GIP_VERBOSE
 static void dump_bus(void);     /* defined below, used by the client loop */
+#endif
 
 static void client_task(void *arg)
 {
@@ -519,6 +521,7 @@ static void client_task(void *arg)
     for (;;) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(50));
         while (s_nnew) open_pad(s_new[--s_nnew]);   /* opening isn't allowed in the callback */
+#ifdef CONFIG_LX_INPUT_GIP_VERBOSE
         /* Dump at ~1 s, ~2 s and ~3 s: late enough for slow enumeration, early enough to catch a
          * device that is attached at boot rather than hot-plugged. */
         static int dumps = 0;
@@ -528,6 +531,7 @@ static void client_task(void *arg)
             dump_bus();
             dumps++;
         }
+#endif
         const int64_t now = esp_timer_get_time();
         for (int i = 0; i < MAX_PADS; i++)
             if (s_pads[i].dev && s_pads[i].gip && !s_pads[i].gone) gip_tick(&s_pads[i], now);
@@ -561,6 +565,7 @@ void lx_input_usb_dev_close(usb_device_handle_t dev)
     if (dev && s_client) usb_host_device_close(s_client, dev);
 }
 
+#ifdef CONFIG_LX_INPUT_GIP_VERBOSE
 /* The bus as the host sees it: every enumerated address, its parent and port. A device that never
  * appears here did not enumerate at all, which is a wiring/power answer rather than a driver one. */
 static void dump_bus(void)
@@ -596,6 +601,7 @@ static void dump_bus(void)
         usb_host_device_close(s_client, dev);
     }
 }
+#endif
 
 esp_err_t lx_input_xinput_start(void)
 {
