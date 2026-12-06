@@ -30,6 +30,8 @@
 #include "esp_cache.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -449,6 +451,34 @@ static char **build_argv(const char *path, int argc, const char *const *argv, in
     return v;
 }
 
+/* The task watchdog's idle-task check is off while an app runs: an app may keep a core busy for good
+ * (a game drawing as fast as it can, PAPP_IRQ_AWAKE's spinner). Left on, it fired every 5 s and printed
+ * its warning and both cores' backtraces to the 115200 baud UART from its ISR: ~100 ms with interrupts off
+ * on both cores, a 100 ms hold of the app every 5 s (Space Karting's ESP-NOW race on the v3.2 7" and Tab5). */
+static void watch_idle(bool on)
+{
+#if CONFIG_ESP_TASK_WDT_INIT
+    uint32_t mask = 0;
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+    mask |= 1u << 0;
+#endif
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    mask |= 1u << 1;
+#endif
+    const esp_task_wdt_config_t c = {
+        .timeout_ms = CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000,
+        .idle_core_mask = on ? mask : 0,
+#if CONFIG_ESP_TASK_WDT_PANIC
+        .trigger_panic = true,
+#endif
+    };
+    esp_err_t e = esp_task_wdt_reconfigure(&c);
+    if (e != ESP_OK) ESP_LOGW(TAG, "task watchdog: %s", esp_err_to_name(e));
+#else
+    (void)on;
+#endif
+}
+
 esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
                         char *err, size_t err_len)
 {
@@ -495,6 +525,7 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
     s_crash_rec.ctx.fast_base = (uint32_t)(uintptr_t)a->fast_exec;
     s_crash_rec.ctx.fast_size = a->hdr.fast_image_size + a->hdr.fast_bss_size;
 
+    watch_idle(false);
     a->task = xTaskCreateStaticPinnedToCore(app_task, "papp_main", stack / sizeof(StackType_t),
                                             a, APP_TASK_PRIO, a->stack, a->tcb, APP_TASK_CORE);
     return ESP_OK;
@@ -544,6 +575,7 @@ static void teardown(int code, bool forced)
         esp_restart();
     }
     if (threads) ESP_LOGW(TAG, "stopped %d app thread(s) still running at exit", threads);
+    watch_idle(true);
 
     uint32_t na, nb, nf;
     lx_svc_end_run(&na, &nb, &nf);

@@ -33,6 +33,7 @@ My short list, in order. Change it freely.
 | ABI freeze 1.0 | M | Drop "2.0-preview", write the versioning policy (interface minor/major rules). Needs a pass over every interface for what we'd regret |
 | Conformance test app | M | Calls every interface and reports per board. Speeds up porting and catches a broken board early |
 | Regression run covers more | M | `tests/board/smoke.py` runs the relocation test and 4 apps. Add emulators, forced stop, the codec test and a Store install from a local catalogue |
+| Two images instead of one per board | L | One launcher per chip generation (v1.x / v3.x), board picked at boot or from a config partition. Options, feedback and a suggested path: [ARCH_FEWER_IMAGES.md](ARCH_FEWER_IMAGES.md) |
 | PC simulator | L | Run apps on Windows or Linux over SDL2, built as native DLLs: fast iteration without a board |
 
 ## Media and codecs
