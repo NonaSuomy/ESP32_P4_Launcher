@@ -71,14 +71,20 @@ static int ui_wifi(void)
     return r < 0 && lx_svc_exit_flag ? PAPP_E_EXIT : r;
 }
 
-static int ui_open_app(const char *path, const char *arg)
+static int ui_open_app(const char *target, const char *arg)
 {
-    return lx_app_request_handoff(path, arg);
+    SVC_ENTER();                        /* reads the card: a forced stop waits for it */
+    int r = lx_app_request_handoff(target, arg);
+    SVC_LEAVE();
+    return r;
 }
 
 static int ui_open_store(const char *app_id)
 {
-    return lx_app_request_store_open(app_id);
+    SVC_ENTER();
+    int r = lx_app_request_store_open(app_id);
+    SVC_LEAVE();
+    return r;
 }
 
 const papp_if_ui_t lx_if_ui = {

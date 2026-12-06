@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <dirent.h>
 
 #include "esp_log.h"
 #include "esp_attr.h"
@@ -80,6 +82,7 @@ static char                      s_handoff_path[128];
 static char                      s_handoff_arg[256];
 static char                      s_store_request_id[32];
 static bool                      s_handoff_pending;
+static char                      s_handoff_error[192]; /* a hand-off target that failed to start, for home */
 static portMUX_TYPE              s_handoff_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Survives a panic reboot so the next boot can say which app crashed and where. */
@@ -573,8 +576,13 @@ static bool kill_app_tasks(app_t *a, int *threads)
 static void teardown(int code, bool forced)
 {
     app_t *a = s_app;
+    /* The hand-off target was copied out before this; a Store request survives only a clean
+     * hand-off exit (code 0 from the manager), not a crash, a forced stop or another exit. */
+    taskENTER_CRITICAL(&s_handoff_mux);
     __atomic_store_n(&s_handoff_pending, false, __ATOMIC_RELEASE);
     s_handoff_path[0] = s_handoff_arg[0] = 0;
+    if (forced || code != 0) s_store_request_id[0] = 0;
+    taskEXIT_CRITICAL(&s_handoff_mux);
     int threads = 0;
     lx_svc_request_exit();          /* blocking service calls (audio write) give up */
     if (!kill_app_tasks(a, &threads)) {
@@ -630,21 +638,28 @@ static void manager_task(void *arg)
                 relaunch(path);
                 s_relaunching = false;
             } else if (m.code == PAPP_EXIT_OPEN_APP) {
+                /* A hand-off reports a clean exit (0) to DevLink and the home screen. */
                 if (__atomic_exchange_n(&s_handoff_pending, false, __ATOMIC_ACQ_REL)) {
                     char path[sizeof(s_handoff_path)];
                     char arg[sizeof(s_handoff_arg)];
                     strlcpy(path, s_handoff_path, sizeof(path));
                     strlcpy(arg, s_handoff_arg, sizeof(arg));
-                    s_handoff_path[0] = s_handoff_arg[0] = 0;
-                    teardown(m.code, false);
+                    s_relaunching = true;           /* home stays away until the next app runs */
+                    teardown(0, false);
                     char err[128];
                     const char *argv[] = { arg };
                     esp_err_t e = lx_app_launch(path, arg[0] ? 1 : 0,
                                                 arg[0] ? argv : NULL,
                                                 err, sizeof(err));
-                    if (e != ESP_OK) ESP_LOGE(TAG, "app hand-off to %s failed: %s", path, err);
+                    if (e != ESP_OK) {
+                        ESP_LOGE(TAG, "app hand-off to %s failed: %s", path, err);
+                        taskENTER_CRITICAL(&s_handoff_mux);
+                        strlcpy(s_handoff_error, err, sizeof(s_handoff_error));
+                        taskEXIT_CRITICAL(&s_handoff_mux);
+                    }
+                    s_relaunching = false;
                 } else {
-                    teardown(m.code, false);
+                    teardown(s_store_request_id[0] ? 0 : m.code, false);
                 }
             } else {
                 teardown(m.code, false);
@@ -695,43 +710,112 @@ esp_err_t lx_app_stop(uint32_t grace_ms)
     return xQueueSend(s_queue, &m, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t lx_app_request_handoff(const char *path, const char *arg)
+/* An app in /sd/apps/<dir>/ or /sd/apps/<folder>/<dir>/ whose manifest id is id (as the home screen
+ * and the Store find them). Hidden apps count: the caller asked for this one by name. */
+static bool find_in_dir(const char *dir, const char *id, char *out, size_t out_size)
 {
-    if (s_state != LX_APP_RUNNING || !s_app || !path) return ESP_ERR_INVALID_ARG;
-    const size_t path_len = strnlen(path, sizeof(s_handoff_path));
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *fe;
+    bool found = false;
+    while (!found && (fe = readdir(d))) {
+        size_t n = strlen(fe->d_name);
+        if (n < 6 || strcasecmp(fe->d_name + n - 5, ".papp") != 0) continue;
+        char path[160];
+        if (snprintf(path, sizeof(path), "%s/%s", dir, fe->d_name) >= (int)sizeof(path)) continue;
+        papp_manifest_t m;
+        if (lx_app_read_manifest(path, &m) == ESP_OK && strcmp(m.id, id) == 0 &&
+            strlen(path) < out_size) {
+            strlcpy(out, path, out_size);
+            found = true;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static bool find_app_by_id(const char *id, char *out, size_t out_size)
+{
+    DIR *d = opendir("/sd/apps");
+    if (!d) return false;
+    struct dirent *fe;
+    bool found = false;
+    char dir[128];
+    while (!found && (fe = readdir(d))) {
+        if (fe->d_name[0] == '.' || fe->d_type == DT_REG) continue;
+        if (snprintf(dir, sizeof(dir), "/sd/apps/%s", fe->d_name) >= (int)sizeof(dir)) continue;
+        if (find_in_dir(dir, id, out, out_size)) { found = true; break; }
+        DIR *f = opendir(dir);                         /* a folder of apps: one level more */
+        if (!f) continue;
+        struct dirent *ie;
+        while (!found && (ie = readdir(f))) {
+            if (ie->d_name[0] == '.' || ie->d_type == DT_REG) continue;
+            char inner[160];
+            if (snprintf(inner, sizeof(inner), "%s/%s", dir, ie->d_name) >= (int)sizeof(inner)) continue;
+            found = find_in_dir(inner, id, out, out_size);
+        }
+        closedir(f);
+    }
+    closedir(d);
+    return found;
+}
+
+static bool valid_app_id(const char *id, size_t max)
+{
+    if (!id || !id[0] || strnlen(id, max) >= max) return false;
+    for (const char *p = id; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_'))
+            return false;
+    return true;
+}
+
+int lx_app_request_handoff(const char *target, const char *arg)
+{
+    if (s_state != LX_APP_RUNNING || !s_app) return PAPP_E_UNSUPPORTED;
+    if (!target || !target[0]) return PAPP_E_ARG;
     const size_t arg_len = arg ? strnlen(arg, sizeof(s_handoff_arg)) : 0;
-    if (path_len == 0 || path_len >= sizeof(s_handoff_path) ||
-        arg_len >= sizeof(s_handoff_arg)) return ESP_ERR_INVALID_SIZE;
-    if (strncmp(path, "/sd/apps/", 9) != 0 || strstr(path, "..") || path_len < 5 ||
-        strcmp(path + path_len - 5, ".papp") != 0) return ESP_ERR_INVALID_ARG;
+    if (arg_len >= sizeof(s_handoff_arg)) return PAPP_E_ARG;
+
+    char path[sizeof(s_handoff_path)];
+    if (target[0] == '/') {                            /* a path: an app on the card, nowhere else */
+        const size_t len = strnlen(target, sizeof(path));
+        if (len >= sizeof(path) || strncmp(target, "/sd/apps/", 9) != 0 || strstr(target, "..") ||
+            len < 6 || strcasecmp(target + len - 5, ".papp") != 0) return PAPP_E_ARG;
+        strlcpy(path, target, sizeof(path));
+        FILE *f = fopen(path, "rb");
+        if (!f) return PAPP_E_NOT_FOUND;
+        fclose(f);
+    } else {                                           /* an app id, e.g. "emu.nes" */
+        if (!valid_app_id(target, sizeof(((papp_manifest_t *)0)->id))) return PAPP_E_ARG;
+        if (!find_app_by_id(target, path, sizeof(path))) return PAPP_E_NOT_FOUND;
+    }
+
     taskENTER_CRITICAL(&s_handoff_mux);
     if (__atomic_load_n(&s_handoff_pending, __ATOMIC_ACQUIRE) || s_store_request_id[0]) {
         taskEXIT_CRITICAL(&s_handoff_mux);
-        return ESP_ERR_INVALID_STATE;
+        return PAPP_E_LIMIT;
     }
     strlcpy(s_handoff_path, path, sizeof(s_handoff_path));
     strlcpy(s_handoff_arg, arg ? arg : "", sizeof(s_handoff_arg));
     __atomic_store_n(&s_handoff_pending, true, __ATOMIC_RELEASE);
     taskEXIT_CRITICAL(&s_handoff_mux);
-    return ESP_OK;
+    ESP_LOGI(TAG, "hand-off queued: %s%s%s", path, arg_len ? " " : "", arg_len ? arg : "");
+    return PAPP_E_OK;
 }
 
-esp_err_t lx_app_request_store_open(const char *app_id)
+int lx_app_request_store_open(const char *app_id)
 {
-    if (!app_id || !app_id[0] || strlen(app_id) >= sizeof(s_store_request_id) ||
-        !s_app || s_state != LX_APP_RUNNING) return ESP_ERR_INVALID_ARG;
-    for (const char *p = app_id; *p; p++)
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-              (*p >= '0' && *p <= '9') || *p == '.' || *p == '-' || *p == '_'))
-            return ESP_ERR_INVALID_ARG;
+    if (s_state != LX_APP_RUNNING || !s_app) return PAPP_E_UNSUPPORTED;
+    if (!valid_app_id(app_id, sizeof(s_store_request_id))) return PAPP_E_ARG;
     taskENTER_CRITICAL(&s_handoff_mux);
     if (s_handoff_pending || s_store_request_id[0]) {
         taskEXIT_CRITICAL(&s_handoff_mux);
-        return ESP_ERR_INVALID_STATE;
+        return PAPP_E_LIMIT;
     }
     strlcpy(s_store_request_id, app_id, sizeof(s_store_request_id));
     taskEXIT_CRITICAL(&s_handoff_mux);
-    return ESP_OK;
+    return PAPP_E_OK;
 }
 
 bool lx_app_take_store_request(char *out, size_t out_size)
@@ -746,6 +830,20 @@ bool lx_app_take_store_request(char *out, size_t out_size)
     }
     taskEXIT_CRITICAL(&s_handoff_mux);
     return have_request;
+}
+
+bool lx_app_take_handoff_error(char *out, size_t out_size)
+{
+    if (!out || out_size == 0 || lx_app_state() != LX_APP_IDLE) return false;
+    bool have = false;
+    taskENTER_CRITICAL(&s_handoff_mux);
+    if (s_handoff_error[0]) {
+        strlcpy(out, s_handoff_error, out_size);
+        s_handoff_error[0] = 0;
+        have = true;
+    }
+    taskEXIT_CRITICAL(&s_handoff_mux);
+    return have;
 }
 
 lx_app_state_t lx_app_state(void)

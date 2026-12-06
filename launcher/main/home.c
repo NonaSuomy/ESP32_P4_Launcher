@@ -3497,9 +3497,14 @@ static void home_task(void *arg)
         }
         wifi_tick();
         bt_tick();
-        if (lx_app_state() == LX_APP_IDLE) {
-            char store_id[32];
+        if (lx_app_state() == LX_APP_IDLE) {            /* what an app's UI v5 hand-off left */
+            char store_id[32], why[192];
             if (lx_app_take_store_request(store_id, sizeof(store_id))) store_open(store_id);
+            else if (!s_crash_box && lx_app_take_handoff_error(why, sizeof(why))) {
+                char text[256];
+                snprintf(text, sizeof(text), "The app asked to start another app, which could not start:\n%s", why);
+                upd_message(LV_SYMBOL_WARNING "  App not started", text);
+            }
         }
         store_tick();
         if (store_updates() != s_badge_shown) badge_update();

@@ -239,12 +239,16 @@ int  papp_ui_volume(void);
  * cancelled, < 0 no Wi-Fi or a launcher before 0.29 (PAPP_E_UNSUPPORTED).
  *   if (papp_net()->up() < 0 && papp_ui_wifi() == 1) ... connected */
 int  papp_ui_wifi(void);
-/* Hand the device to another installed PAPP2 app. On success the current app
- * exits and the target starts with arg as argv[1]; returns an error if the
- * launcher doesn't support the hand-off or cannot queue the target. */
-int  papp_ui_open_app(const char *path, const char *arg);
-/* Return to the launcher and open the Store detail page for app_id (for
- * example "emu.gbc"). Returns unsupported on older launcher firmware. */
+/* Hand over to another installed app: target = its app id ("emu.nes") or a
+ * /sd/apps/.../x.papp path, arg = its argv[1] (NULL = none). On success this app
+ * exits (like papp_exit) and the other one starts; it does not return. Errors
+ * leave this app running: PAPP_E_NOT_FOUND (not installed: papp_ui_open_store
+ * offers it), PAPP_E_ARG, PAPP_E_UNSUPPORTED (an older launcher).
+ *   papp_ui_open_app("emu.nes", "/sd/roms/nes/game.nes"); */
+int  papp_ui_open_app(const char *target, const char *arg);
+/* Exit to the launcher's Store, on the page of app_id ("emu.gbc"), e.g. to
+ * install a missing app. Does not return on success; PAPP_E_ARG,
+ * PAPP_E_UNSUPPORTED (an older launcher). */
 int  papp_ui_open_store(const char *app_id);
 
 /* ── Network ────────────────────────────────────────────────────────────── */

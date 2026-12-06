@@ -746,6 +746,13 @@ Every ABI call that creates something registers it in the context; destroy calls
    unmap, release PPA/DMA jobs. Safe because app threads can only be blocked on launcher-owned
    primitives — never inside a driver.
 3. Teardown verifies `heap_caps_get_free_size()` returns to the pre-launch value (debug builds assert).
+4. Hand-off (UI v5, PR #106): `papp_ui_open_app(target, arg)` checks and queues the next app (an app id,
+   looked up by manifest in `/sd/apps/<dir>` and `/sd/apps/<folder>/<dir>`, or a `/sd/apps/...papp` path)
+   and exits with `PAPP_EXIT_OPEN_APP`; the app manager tears the app down (exit code 0) and starts the
+   target with `arg` as argv[1], the home screen staying away meanwhile. A target that then fails to load
+   is reported in a message box on the home screen. `papp_ui_open_store(id)` exits the same way and the
+   home screen opens the Store on that app's page. Errors (`PAPP_E_ARG`, `PAPP_E_NOT_FOUND`,
+   `PAPP_E_LIMIT`) come back before anything happens, so the app keeps running.
 
 ### 8.3 Crashes
 

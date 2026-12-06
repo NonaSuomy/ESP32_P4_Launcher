@@ -655,7 +655,7 @@ typedef struct {
  * next present. They return early (CANCEL) when the app is asked to exit. */
 
 #define PAPP_IF_UI        PAPP_FOURCC('U', 'I', ' ', ' ')
-#define PAPP_IF_UI_VER    6      /* v2: menu, v3: volume, v4: wifi, v5: app hand-off, v6: Store hand-off */
+#define PAPP_IF_UI_VER    5      /* v2: menu, v3: volume, v4: wifi, v5: open_app / open_store (hand-offs) */
 
 typedef struct {
     const char *title;           /* header, e.g. "NES"                               */
@@ -708,16 +708,21 @@ typedef struct {
      * password. Returns 1 connected, 0 the user cancelled, or PAPP_E_EXIT /
      * PAPP_E_UNSUPPORTED (no Wi-Fi). Holds Wi-Fi for the run, like a NET call. */
     int  (*wifi)(void);
-    /* v5: hand the device to another PAPP2 app. The current app exits and the
-     * launcher starts path with arg as argv[1]. A successful SDK call does not
-     * return to the caller. */
-    int  (*open_app)(const char *path, const char *arg);
-    /* v6: return to the launcher and open the Store detail page for app_id.
-     * The current app exits before Store UI is opened. */
+    /* v5: queue a hand-off to another app; the caller then exits with PAPP_EXIT_OPEN_APP
+     * (papp_ui_open_app does both). target = an app id ("emu.nes": the installed app with that
+     * manifest id, wherever it is in /sd/apps) or the path of a .papp under /sd/apps/. arg ("" =
+     * none) becomes the new app's argv[1]. Checked here, so the caller keeps running on an
+     * error: PAPP_E_ARG (bad target or arg over 255 chars), PAPP_E_NOT_FOUND (not installed),
+     * PAPP_E_LIMIT (a hand-off already queued). If the new app then fails to load, the home
+     * screen says why. Exit code reported for the caller: 0. */
+    int  (*open_app)(const char *target, const char *arg);
+    /* v5: queue the Store's page of app_id (to install or update it), then exit with
+     * PAPP_EXIT_OPEN_APP: the launcher's home screen opens the Store on that page.
+     * PAPP_E_ARG (bad id), PAPP_E_LIMIT (something already queued). */
     int  (*open_store)(const char *app_id);
 } papp_if_ui_t;
 
-#define PAPP_EXIT_OPEN_APP 0x4F50454E   /* 'OPEN': launch the queued app after teardown */
+#define PAPP_EXIT_OPEN_APP 0x4F50454E   /* 'OPEN': exit, then run what UI v5 open_app / open_store queued */
 
 /* ── NET interface ──────────────────────────────────────────────────────── */
 /* Wi-Fi, sockets, TLS and HTTP(S) through the launcher's network stack.
@@ -747,6 +752,8 @@ enum {                                   /* results: >= 0 success, these on fail
     PAPP_E_UNSUPPORTED = -12,            /* not on this board / C6 firmware          */
     PAPP_E_IO = -13,
     PAPP_E_HTTP = -14,                   /* malformed HTTP reply, too many redirects */
+    /* -15 = PAPP_E_EOF (CODC) */
+    PAPP_E_NOT_FOUND = -16,              /* UI v5 open_app: no such app on the card    */
 };
 
 #define PAPP_NET_MAX_SOCKETS  8          /* TLS and HTTP use one each                */
