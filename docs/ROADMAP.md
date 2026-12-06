@@ -10,7 +10,7 @@ A living list of what could come next. Look here when deciding what to build; no
   isn't proposed again without new facts.
 - Sizes are rough: **S** = up to 2 days, **M** = about a week, **L** = 2+ weeks.
 
-Last reviewed: 2026-11-26 (launcher 0.37.1).
+Last reviewed: 2026-12-06 (launcher 0.40.3; review queue only).
 
 ## Suggested next
 
@@ -18,8 +18,8 @@ My short list, in order. Change it freely.
 
 1. **Bigger app slots** (Platform): done in 0.38 (two 6.5 MB slots; the launcher moves an old board itself,
    tested on the 7" v1.x, 7" v3.2 and Tab5). Release images stay under 3 MB until most boards have moved.
-2. **Community PR queue** (Review queue): 17 PRs are open. Most are community apps, which reach the Store
-   without a launcher release once merged.
+2. **Community PR queue** (Review queue): 7 PRs are open (2026-12-06), all waiting on their author after a
+   review. Community apps reach the Store without a launcher release once merged.
 3. **MP4 demuxer for apps** (Media): CODC decodes packets, but every player has to parse MP4 itself. A shared
    demuxer is what makes the media player (#70) and future video apps easy.
 4. **Signed updates** (Store and updates): updates are checked against a SHA-256 from the same release, so
@@ -72,8 +72,6 @@ My short list, in order. Change it freely.
 | Item | Size | Why / notes |
 |---|---|---|
 | Realtek USB Bluetooth dongles | M | They need a firmware download at start, which isn't done. Common, cheap dongles |
-| Wired Switch Pro pad | S–M | PR #22 (NonaSuomy) has a version; review it |
-| CherryUSB (issue #58) | ? | Requested. Evaluate what it would give over IDF's USB host (hub TT? classes?) before anything else |
 
 ## Network and developer tools
 
@@ -88,23 +86,35 @@ My short list, in order. Change it freely.
 | Item | Size | Why / notes |
 |---|---|---|
 | Elecrow AIO: test on hardware | S | The port has never run on the board here; NonaSuomy has one |
-| Waveshare Nano DSI | M | PR #25 (NonaSuomy) |
+| Waveshare Nano DSI | M | PR #25 (NonaSuomy) closed 2026-11-30; its author asks for panel-generic display support instead (ESPHome-style). Revisit with [ARCH_FEWER_IMAGES.md](ARCH_FEWER_IMAGES.md) |
 | A board with HDMI | M | First real test of portability beyond DSI panels |
 | Battery calibration | S | Check the battery readings against a measured cell, per board |
 
 ## Review queue
 
-Open external PRs and issues (2026-11-26). Community apps (`community/`) reach the Store through CI with no launcher
-release; project apps and launcher changes wait for one.
+Open external PRs and issues (2026-12-06). Community apps (`community/`) reach the Store through CI with no launcher
+release; project apps and launcher changes wait for one. Every PR below has our review and waits on its author.
 
-| What | Notes |
+| What | Waiting for |
 |---|---|
-| Community apps: #71 NetSurf, #72 MicroSSH, #73 Scratch, #74 LED Switch (AboZaher), #75 Tulip CC, #76 Workspace | Check with `tools/community.py`, run each on a board |
-| Emulators and interpreters: #59 C64, #60 Game & Watch, #61 Neo Geo Pocket, #62 AZIP, #63 WonderSwan, #64 Arduboy | Same questions as #69: does it build from this repo, licence, id, tested on which board? |
-| #69 ScummVM | Waiting for NonaSuomy: build from this repo, or move to `community/` (comment posted) |
-| #70 Media player | Black screen and no sound on the 7" v3.2; drop the 4 MB `.papp` from the PR (comment posted). Could move to CODC |
-| #24 `.pax` suffix, #22 Switch Pro, #25 Nano DSI, #2 Elecrow AIO | Older PRs; #2 is probably superseded by the Elecrow port in the tree |
+| #107 Internet Archive browser (draft) | Drop its own launcher hand-off API (use UI v5 `papp_ui_open_app` by app id), build from this repo, a licence; credentials out of `/sd/roms/pax`. Also our call: an app built to download ROMs, in the repo / Store or community only? |
+| #83 Red Alert | Same NULL crash at start (`.papp` unchanged since 2026-12-01); description over 120 characters |
+| #81 Performous (draft) | Which item has the pad focus isn't visible; description over 120 characters |
+| #78 Recipe Installer (draft) | Reopened for its author; needs PAX's "GET GAME DATA" step to have something to install |
+| #75 Tulip CC (draft) | Install restarts on every launch (~3 KB/s), a 4 MB allocation aborts, no way to exit (`papp_exit_requested()`) |
+| #102 USB host: selective endpoint claims | The IDF change as a `components/usb` override with a README_LAUNCHER.md, and which device needs it |
+| #63 WonderSwan | Licence; runs here, no game tested (no ROM) |
+| Issues #93 ESP-IDF 6.1.1, #94 esp-hosted 3.1.0 | Requests; each means retesting every board. Not started |
 | Issue #1 "PSRAM APP's" | NonaSuomy's list of ported apps; a source of candidates |
+
+Handled since the last review (2026-11-26):
+- Merged: #59 C64, #60 Game & Watch, #61 Neo Geo Pocket, #62 AZIP, #64 Arduboy, #71 NetSurf, #72 MicroSSH,
+  #73 Scratch, #76 Workspace, #104 ScummVM AGI + SCI (community, replaces #69), #106 app hand-off (UI v5,
+  finished in main).
+- In with changes, PR closed: #105 mouse pointer, #109 Xbox One / Series pads (0.40.3).
+- Closed: #74 LED Switch (LVGL Demo does it), #70 media player (built in: Media Player), #22 Switch Pro (main has its
+  own), #2 Elecrow AIO (superseded by the port), #24 `.pax` suffix (declined), #25 Nano DSI, issue #58 CherryUSB
+  (IDF's USB host covers it: hubs, HID, XInput / GIP, BT dongles, USBH, HIDD).
 
 ## Parked
 
