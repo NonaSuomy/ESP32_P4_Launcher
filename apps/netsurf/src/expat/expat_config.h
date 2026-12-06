@@ -1,0 +1,15 @@
+/* expat build settings for the ESP32-P4 Launcher (RISC-V, little endian, newlib). */
+#ifndef EXPAT_CONFIG_H
+#define EXPAT_CONFIG_H 1
+#define BYTEORDER 1234
+#define HAVE_ARC4RANDOM_BUF 1      /* frontend/posix_papp.c: the launcher's random source */
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_INTTYPES_H 1
+#define STDC_HEADERS 1
+#define XML_NS 1
+#define XML_DTD 1
+#define XML_GE 1
+#define XML_CONTEXT_BYTES 1024
+#endif

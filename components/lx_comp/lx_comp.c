@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include "driver/ppa.h"
 #include "esp_cache.h"
+
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -21,6 +22,7 @@
 #include "freertos/semphr.h"
 
 static const char *TAG = "lx_comp";
+
 
 #define MAX_BUFFERS   2
 #define FLIP_WAIT_MS  100
@@ -45,6 +47,37 @@ static void *s_tmp;                        /* lx_comp_blit: the scaled/turned pi
 static size_t s_tmp_size;
 static uint8_t *s_yuv;                     /* lx_comp_blit_yuv: the frame in the PPA's YUV420 layout */
 static size_t s_yuv_size;
+static SemaphoreHandle_t s_yuv_lock;      /* s_yuv: taken before s_lock, never inside it */
+#define STRIP_BYTES 16384
+static uint8_t *s_strip[2];                /* blit_yuv at scale 1: strips of packed rows (internal RAM) */
+static ppa_client_handle_t s_srm_strip;    /* their SRM, not blocking: the next strip is packed meanwhile */
+static SemaphoreHandle_t s_strip_done;
+
+static bool IRAM_ATTR strip_done_cb(ppa_client_handle_t c, ppa_event_data_t *e, void *arg)
+{
+    BaseType_t woke = pdFALSE;
+    xSemaphoreGiveFromISR(s_strip_done, &woke);
+    return woke == pdTRUE;
+}
+
+static bool strip_init(void)
+{
+    if (!s_strip_done) s_strip_done = xSemaphoreCreateBinary();
+    if (!s_strip_done) return false;
+    if (!s_srm_strip) {
+        ppa_client_config_t cfg = { .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1 };
+        if (ppa_register_client(&cfg, &s_srm_strip) != ESP_OK) return false;
+        ppa_event_callbacks_t cbs = { .on_trans_done = strip_done_cb };
+        if (ppa_client_register_event_callbacks(s_srm_strip, &cbs) != ESP_OK) {
+            ppa_unregister_client(s_srm_strip);
+            s_srm_strip = NULL;
+            return false;
+        }
+    }
+    for (int i = 0; i < 2; i++)
+        if (!s_strip[i]) s_strip[i] = heap_caps_aligned_alloc(64, STRIP_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    return s_strip[0] && s_strip[1];
+}
 static lx_surface_t *s_surface;           /* v1: one surface at a time */
 static bool s_fb_clean[2];                /* fb holds only black outside the surface rect */
 static int s_dw, s_dh;                    /* landscape display size */
@@ -69,6 +102,10 @@ static void present_worker(void *arg)
 {
     for (;;) {
         xSemaphoreTake(s_go, portMAX_DELAY);
+        /* the flip first, without s_lock: a vsync wait under it held the app's blit_yuv / blit / fill
+         * (their CPU work included) for up to a frame. present_job waits again under the lock: at once,
+         * unless another flip came in between */
+        bsp_display_wait_flip(FLIP_WAIT_MS);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (s_job.s && s_job.s == s_surface) present_job(s_job.s, s_job.src);
         s_job.s = NULL;
@@ -90,6 +127,7 @@ esp_err_t lx_comp_init(void)
     esp_err_t err = ppa_register_client(&cfg, &s_srm);
     if (err != ESP_OK) return err;
     s_lock = xSemaphoreCreateMutex();
+    s_yuv_lock = xSemaphoreCreateMutex();
     s_go = xSemaphoreCreateBinary();
     SemaphoreHandle_t idle = xSemaphoreCreateBinary();
     if (s_go && idle) {
@@ -196,6 +234,10 @@ static void destroy_locked(lx_surface_t *s)
     heap_caps_free(s_yuv);
     s_yuv = NULL;
     s_yuv_size = 0;
+    for (int i = 0; i < 2; i++) {
+        heap_caps_free(s_strip[i]);
+        s_strip[i] = NULL;
+    }
     if (s->frames > 1) {
         int64_t dt = esp_timer_get_time() - s->t_first;
         ESP_LOGI(TAG, "surface %dx%d: %lu frames, %.1f fps, PPA %.2f + flip wait %.2f ms/frame", s->w, s->h,
@@ -211,18 +253,22 @@ void lx_comp_surface_destroy(lx_surface_t *s)
 {
     if (!s || !s_lock) return;
     wait_idle();                            /* a queued frame still uses the surface */
+    xSemaphoreTake(s_yuv_lock, portMAX_DELAY);  /* s_yuv: before s_lock, as blit_yuv */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s == s_surface) destroy_locked(s);
     xSemaphoreGive(s_lock);
+    xSemaphoreGive(s_yuv_lock);
 }
 
 void lx_comp_destroy_all(void)
 {
     if (!s_lock) return;
     wait_idle();
+    xSemaphoreTake(s_yuv_lock, portMAX_DELAY);  /* s_yuv: before s_lock, as blit_yuv */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_surface) destroy_locked(s_surface);
     xSemaphoreGive(s_lock);
+    xSemaphoreGive(s_yuv_lock);
 }
 
 uint16_t *lx_comp_lock(lx_surface_t *s, int *stride_px)
@@ -372,14 +418,14 @@ out:
  * its Y samples in pairs, each pair after one chroma sample of those two columns: U on even lines, V on odd ones
  * ("O_UYY_E_VYY"): line 2k = U Y Y U Y Y ..., line 2k+1 = V Y Y V Y Y ... */
 /* Bound by PSRAM's speed (it reads and writes about 1.5 bytes a pixel each): 640x360 ~9 ms, 1280x720 ~38 ms */
-static __attribute__((optimize("O2"))) void pack_yuv420(const lx_yuv_t *f, uint8_t *out)
+static __attribute__((optimize("O2"))) void pack_rows(const lx_yuv_t *f, uint8_t *out, int r0, int nrows)
 {
     int sy = f->stride_y ? f->stride_y : f->w, suv = f->stride_uv ? f->stride_uv : f->w / 2;
     int line = f->w * 3 / 2;
-    for (int r = 0; r < f->h; r++) {
+    for (int r = r0; r < r0 + nrows; r++) {
         const uint8_t *y = f->y + (size_t)r * sy;
         const uint8_t *c = ((r & 1) ? f->v : f->u) + (size_t)(r >> 1) * suv;
-        uint8_t *o = out + (size_t)r * line;
+        uint8_t *o = out + (size_t)(r - r0) * line;
         int i = 0, n = f->w / 2;            /* pixel pairs */
         if (!(((uintptr_t)y | (uintptr_t)c | (uintptr_t)o) & 3)) {
             /* eight pixels a step, in words: in Y Y Y Y, Y Y Y Y and C C C C; out C Y Y C, Y Y C Y, Y C Y Y */
@@ -405,7 +451,7 @@ static __attribute__((optimize("O2"))) void pack_yuv420(const lx_yuv_t *f, uint8
 
 esp_err_t lx_comp_blit_yuv(lx_surface_t *s, const lx_yuv_t *f)
 {
-    if (!s || !s_lock || !f || !f->y || !f->u || !f->v || f->w < 2 || f->h < 2 || (f->w & 1) || (f->h & 1) ||
+    if (!s || !s_lock || !s_yuv_lock || !f || !f->y || !f->u || !f->v || f->w < 2 || f->h < 2 || (f->w & 1) || (f->h & 1) ||
         (f->stride_y && f->stride_y < f->w) || (f->stride_uv && f->stride_uv < f->w / 2) ||
         f->x < 0 || f->y0 < 0 || (f->x & 1) || (f->y0 & 1))
         return ESP_ERR_INVALID_ARG;
@@ -414,43 +460,96 @@ esp_err_t lx_comp_blit_yuv(lx_surface_t *s, const lx_yuv_t *f)
     int ow = (qx >> 4) * f->w + (qx & 15) * f->w / 16;      /* as the driver works it out */
     int oh = (qy >> 4) * f->h + (qy & 15) * f->h / 16;
 
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    esp_err_t err = ESP_ERR_INVALID_ARG;
-    if (s != s_surface || ow < 1 || oh < 1 || f->x + ow > s->w || f->y0 + oh > s->h) goto out;
-    size_t need = ((size_t)f->w * f->h * 3 / 2 + 63) & ~(size_t)63;
-    if (need > s_yuv_size) {
-        heap_caps_free(s_yuv);
-        s_yuv = heap_caps_aligned_alloc(64, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
-        s_yuv_size = s_yuv ? need : 0;
-        err = ESP_ERR_NO_MEM;
-        if (!s_yuv) goto out;
-    }
-    pack_yuv420(f, s_yuv);
-    esp_cache_msync(s_yuv, need, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-
-    /* The SRM only invalidates its output when it is done: write the CPU's drawing in the surface out
-     * first, or the invalidate drops it from the lines the frame shares with it */
-    uint16_t *buf = s->buf[s->cur];
-    size_t bytes = ((size_t)s->w * s->h * 2 + 63) & ~(size_t)63;
-    esp_cache_msync(buf, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-
+    if (ow < 1 || oh < 1) return ESP_ERR_INVALID_ARG;
     ppa_srm_oper_config_t op = {
-        .in = { .buffer = s_yuv, .pic_w = f->w, .pic_h = f->h, .block_w = f->w, .block_h = f->h,
-                .srm_cm = PPA_SRM_COLOR_MODE_YUV420,
+        .in = { .pic_w = f->w, .block_w = f->w, .srm_cm = PPA_SRM_COLOR_MODE_YUV420,
                 .yuv_range = f->full_range ? PPA_COLOR_RANGE_FULL : PPA_COLOR_RANGE_LIMIT,
                 .yuv_std = f->bt709 ? PPA_COLOR_CONV_STD_RGB_YUV_BT709 : PPA_COLOR_CONV_STD_RGB_YUV_BT601 },
-        .out = { .buffer = buf, .buffer_size = bytes, .pic_w = s->w, .pic_h = s->h,
-                 .block_offset_x = f->x, .block_offset_y = f->y0, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
+        .out = { .block_offset_x = f->x, .srm_cm = PPA_SRM_COLOR_MODE_RGB565 },
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
         .scale_x = qx / 16.0f,
         .scale_y = qy / 16.0f,
         .alpha_update_mode = PPA_ALPHA_NO_CHANGE,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
+    int line = f->w * 3 / 2;
+    esp_err_t err;
+    xSemaphoreTake(s_yuv_lock, portMAX_DELAY);
+
+    /* At scale 1: in strips of rows through two small buffers in internal RAM. The repack reads the planes
+     * from PSRAM but writes to SRAM (no PSRAM write-allocate traffic, no msync of a whole frame), and the
+     * SRM converts one strip while the CPU packs the next. */
+    int rows = (STRIP_BYTES / line) & ~1;
+    if (qx == 16 && qy == 16 && rows >= 2 && strip_init()) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        err = ESP_ERR_INVALID_ARG;
+        if (s == s_surface && f->x + ow <= s->w && f->y0 + oh <= s->h) {
+            /* the SRM invalidates its output when done: the CPU's drawing in the surface goes out first */
+            uint16_t *buf = s->buf[s->cur];
+            size_t bytes = ((size_t)s->w * s->h * 2 + 63) & ~(size_t)63;
+            esp_cache_msync(buf, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+            op.out.buffer = buf;
+            op.out.buffer_size = bytes;
+            op.out.pic_w = s->w;
+            op.out.pic_h = s->h;
+            op.mode = PPA_TRANS_MODE_NON_BLOCKING;
+            xSemaphoreTake(s_strip_done, 0);        /* no stale give */
+            bool busy = false;
+            err = ESP_OK;
+            for (int r = 0, k = 0; r < f->h; r += rows, k ^= 1) {
+                int n = f->h - r < rows ? f->h - r : rows;
+                pack_rows(f, s_strip[k], r, n);      /* the other buffer may still be in the SRM */
+                esp_cache_msync(s_strip[k], ((size_t)n * line + 63) & ~(size_t)63,
+                                ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+                if (busy && xSemaphoreTake(s_strip_done, pdMS_TO_TICKS(200)) != pdTRUE) { err = ESP_ERR_TIMEOUT; busy = false; break; }
+                op.in.buffer = s_strip[k];
+                op.in.pic_h = op.in.block_h = n;
+                op.out.block_offset_y = f->y0 + r;
+                err = ppa_do_scale_rotate_mirror(s_srm_strip, &op);
+                busy = err == ESP_OK;
+                if (err != ESP_OK) break;
+            }
+            if (busy && xSemaphoreTake(s_strip_done, pdMS_TO_TICKS(200)) != pdTRUE) err = ESP_ERR_TIMEOUT;
+            if (err != ESP_OK) ESP_LOGE(TAG, "blit_yuv: PPA SRM failed: %s", esp_err_to_name(err));
+        }
+        xSemaphoreGive(s_lock);
+        xSemaphoreGive(s_yuv_lock);
+        return err;
+    }
+
+    /* Scaled: the whole frame repacked into PSRAM, one SRM (strips would show seams when scaling). The repack
+     * runs under s_yuv_lock only: the presenter's scaling of the previous frame (s_lock) goes on meanwhile. */
+    size_t need = ((size_t)f->w * f->h * 3 / 2 + 63) & ~(size_t)63;
+    if (need > s_yuv_size) {
+        heap_caps_free(s_yuv);
+        s_yuv = heap_caps_aligned_alloc(64, need, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+        s_yuv_size = s_yuv ? need : 0;
+        if (!s_yuv) {
+            xSemaphoreGive(s_yuv_lock);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    pack_rows(f, s_yuv, 0, f->h);
+    esp_cache_msync(s_yuv, need, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    err = ESP_ERR_INVALID_ARG;
+    if (s != s_surface || f->x + ow > s->w || f->y0 + oh > s->h) goto out;
+    uint16_t *buf = s->buf[s->cur];
+    size_t bytes = ((size_t)s->w * s->h * 2 + 63) & ~(size_t)63;
+    esp_cache_msync(buf, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    op.in.buffer = s_yuv;
+    op.in.pic_h = op.in.block_h = f->h;
+    op.out.buffer = buf;
+    op.out.buffer_size = bytes;
+    op.out.pic_w = s->w;
+    op.out.pic_h = s->h;
+    op.out.block_offset_y = f->y0;
     err = ppa_do_scale_rotate_mirror(s_srm, &op);
     if (err != ESP_OK) ESP_LOGE(TAG, "blit_yuv: PPA SRM failed: %s", esp_err_to_name(err));
 out:
     xSemaphoreGive(s_lock);
+    xSemaphoreGive(s_yuv_lock);
     return err;
 }
 
@@ -606,7 +705,7 @@ static esp_err_t present_job(lx_surface_t *s, const void *src)
 {
     const bsp_info_t *b = bsp_info();
     int64_t t_w = esp_timer_get_time();
-    bsp_display_wait_flip(FLIP_WAIT_MS);
+    bsp_display_wait_flip(FLIP_WAIT_MS);       /* at once when the worker waited already (and no flip came since) */
     s->t_wait += esp_timer_get_time() - t_w;
     int back = bsp_display_visible() ^ 1;
     uint16_t *fb = bsp_display_fb(back);
