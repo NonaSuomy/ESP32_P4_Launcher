@@ -143,6 +143,7 @@ typedef struct {
     uint16_t vid, pid;
     bool waking;                    /* DS3 asleep: its wake-up press isn't HOME */
     bool has_layout;
+    bool boot_mouse_compat;         /* boot-subclass receivers may send boot reports in report mode */
     hid_layout_t layout;            /* from the report descriptor */
     hid_state_t raw;                /* its controls, kept across reports (they may come in several) */
     hid_mouse_layout_t mouse;       /* DEV_MOUSE: from the report descriptor (no layout: boot protocol) */
@@ -508,7 +509,16 @@ static void parse_mouse(dev_t *d, const uint8_t *p, int len)
     int dx, dy, wheel = 0, pan = 0;
     uint8_t b;
     if (d->has_layout) {
-        if (!hid_mouse_decode(&d->mouse, p, (size_t)len, &dx, &dy, &wheel, &pan, &b)) return;
+        if (!hid_mouse_decode(&d->mouse, p, (size_t)len, &dx, &dy, &wheel, &pan, &b)) {
+            /* Some boot-compatible receivers advertise a report-ID descriptor
+             * but still emit the standard boot mouse packet. In that packet,
+             * byte 0 is buttons rather than the descriptor's report ID. */
+            if (!d->boot_mouse_compat || len < 3 || len > 4) return;
+            b = p[0];
+            dx = (int8_t)p[1];
+            dy = (int8_t)p[2];
+            if (len >= 4) wheel = (int8_t)p[3];
+        }
     } else {                        /* boot protocol: buttons, X, Y (and often the wheel) */
         if (len < 3) return;
         b = p[0];
@@ -642,6 +652,7 @@ static void open_device(hid_host_device_handle_t h)
         size_t dlen = 0;
         const uint8_t *desc = hid_host_get_report_descriptor(h, &dlen);
         d->kind = DEV_MOUSE;
+        d->boot_mouse_compat = params.sub_class == HID_SUBCLASS_BOOT_INTERFACE;
         d->has_layout = desc && hid_mouse_parse(desc, dlen, &d->mouse);
         if (!d->has_layout && params.sub_class == HID_SUBCLASS_BOOT_INTERFACE)
             hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_BOOT);

@@ -1110,6 +1110,12 @@ static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_
 static lv_obj_t *s_wifi_scan, *s_wifi_forget, *s_wifi_back, *s_pw_scr, *s_pw_title, *s_pw_text;
 static lv_obj_t *s_pw_kb, *s_find_kb;   /* the on-screen keyboards (onscreen_keyboards) */
 static lv_obj_t *s_web_btn, *s_web_info, *s_dl_btn, *s_dl_info;
+
+/* On-screen keyboard navigation (defined next to onscreen_keyboards, used from the builders) */
+static void kb_shape(lv_obj_t *kb);
+static lv_obj_t *screen_keyboard(void);
+static void kb_move(lv_obj_t *kb, uint32_t key);
+static void kb_enter(lv_obj_t *kb);
 static bool s_wifi_scanning;
 enum { PW_WIFI, PW_NEW_FOLDER, PW_RENAME };     /* s_pw_scr also asks for folder names */
 static int s_pw_mode;
@@ -1317,6 +1323,7 @@ static void build_wifi_screens(void)
     lv_obj_set_style_text_font(kb, &lv_font_montserrat_28, LV_PART_ITEMS);    /* the default is tiny on keys this big */
     lv_obj_set_style_text_font(s_pw_text, &lv_font_montserrat_24, 0);
     lv_keyboard_set_textarea(kb, s_pw_text);
+    kb_shape(kb);
     lv_obj_add_event_cb(kb, on_pw_key, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(kb, on_pw_key, LV_EVENT_CANCEL, NULL);
 }
@@ -2062,6 +2069,12 @@ static void on_find_changed(lv_event_t *ev) { find_update(); }
 static void on_find_none(lv_event_t *ev)    { autostart_pick(""); }
 static void on_find_back(lv_event_t *ev)    { find_close(); }
 
+static void on_find_text_pressed(lv_event_t *ev)
+{
+    /* Keep the caret visibly active when touch or a mouse places it in the query. */
+    lv_obj_add_state(s_find_text, LV_STATE_FOCUSED);
+}
+
 static void on_find_key(lv_event_t *ev)
 {
     if (lv_event_get_code(ev) == LV_EVENT_READY) find_go();
@@ -2086,7 +2099,17 @@ static void build_find(void)
     lv_textarea_set_max_length(s_find_text, 31);
     lv_textarea_set_placeholder_text(s_find_text, "Search apps");
     lv_obj_set_style_text_font(s_find_text, &lv_font_montserrat_24, 0);
+    lv_textarea_set_cursor_click_pos(s_find_text, true);
+    lv_obj_set_style_border_color(s_find_text, lv_color_hex(0x000000), LV_PART_CURSOR);
+    /* The active textarea theme has a more specific cursor style selector. */
+    lv_obj_set_style_border_color(s_find_text, lv_color_hex(0x000000), LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_width(s_find_text, 2, LV_PART_CURSOR);
+    lv_obj_set_style_border_side(s_find_text, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+    lv_obj_set_style_pad_left(s_find_text, -1, LV_PART_CURSOR);
+    lv_obj_set_style_bg_opa(s_find_text, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(s_find_text, 500, LV_PART_CURSOR);
     lv_obj_add_event_cb(s_find_text, on_find_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_find_text, on_find_text_pressed, LV_EVENT_PRESSED, NULL);
     s_find_note = label(s_find_scr, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_pos(s_find_note, 644 + s_dx, 24);
     s_find_none = wifi_button(s_find_scr, 640 + s_dx, 8, 148, "None", on_find_none);   /* pick mode only */
@@ -2106,6 +2129,7 @@ static void build_find(void)
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_text_font(kb, &lv_font_montserrat_28, LV_PART_ITEMS);
     lv_keyboard_set_textarea(kb, s_find_text);
+    kb_shape(kb);
     lv_obj_add_event_cb(kb, on_find_key, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(kb, on_find_key, LV_EVENT_CANCEL, NULL);
 }
@@ -2119,6 +2143,7 @@ static void find_open(const char *text)
     if (s_focused) lv_obj_remove_state(s_focused, LV_STATE_FOCUSED);
     s_focused = NULL;
     lv_textarea_set_text(s_find_text, text);
+    lv_obj_add_state(s_find_text, LV_STATE_FOCUSED);
     lv_screen_load(s_find_scr);
     find_update();
 }
@@ -2837,6 +2862,80 @@ static int64_t s_touch_quiet_until;
 static bool s_touch_wait_lift;
 static int s_back_draws;            /* lv_timer_handler calls still to go before the grid counts as drawn */
 
+/* A USB mouse is also an LVGL pointer in the launcher. Keep its cursor out of the way while idle. */
+#define MOUSE_CURSOR_HIDE_US (1800LL * 1000)
+static lv_indev_t *s_mouse_indev;
+static lv_obj_t *s_mouse_cursor;
+static int32_t s_mouse_x, s_mouse_y;
+static int64_t s_mouse_last_activity;
+static bool s_mouse_positioned;
+
+static void mouse_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    papp_mouse_t mouse;
+    lx_input_mouse(&mouse);
+
+    int w, h;
+    lx_comp_display_size(&w, &h);
+    if (!s_mouse_positioned) {
+        s_mouse_x = w / 2;
+        s_mouse_y = h / 2;
+        s_mouse_positioned = true;
+    }
+
+    int64_t now = esp_timer_get_time();
+    bool moved = mouse.dx || mouse.dy;
+    bool pressed = (mouse.buttons | mouse.clicks) & PAPP_MOUSE_LEFT;
+    if (mouse.connected && (moved || mouse.buttons || mouse.clicks || mouse.wheel || mouse.hwheel)) {
+        /* Touchpad counts are small; a modest gain makes the full 1024x600 panel reachable. */
+        s_mouse_x = LV_CLAMP(0, s_mouse_x + (int64_t)mouse.dx * 2, w - 1);
+        s_mouse_y = LV_CLAMP(0, s_mouse_y + (int64_t)mouse.dy * 2, h - 1);
+        s_mouse_last_activity = now;
+        s_last_input = now;
+        if (s_mouse_cursor) lv_obj_remove_flag(s_mouse_cursor, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (s_mouse_cursor && now - s_mouse_last_activity >= MOUSE_CURSOR_HIDE_US)
+        lv_obj_add_flag(s_mouse_cursor, LV_OBJ_FLAG_HIDDEN);
+
+    data->point.x = s_mouse_x;
+    data->point.y = s_mouse_y;
+    data->state = mouse.connected && pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void mouse_cursor_create(void)
+{
+    static const lv_point_precise_t cursor_points[] = {
+        { 0, 0 }, { 0, 22 }, { 6, 16 }, { 10, 24 }, { 13, 22 }, { 9, 14 }, { 17, 14 }, { 0, 0 }
+    };
+
+    s_mouse_cursor = lv_obj_create(lv_layer_sys());
+    lv_obj_remove_style_all(s_mouse_cursor);
+    lv_obj_set_size(s_mouse_cursor, 20, 26);
+    lv_obj_remove_flag(s_mouse_cursor, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_mouse_cursor, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *outline = lv_line_create(s_mouse_cursor);
+    lv_line_set_points(outline, cursor_points, sizeof(cursor_points) / sizeof(cursor_points[0]));
+    lv_obj_set_style_line_color(outline, lv_color_hex(0x07111F), 0);
+    lv_obj_set_style_line_width(outline, 4, 0);
+    lv_obj_set_style_line_rounded(outline, true, 0);
+    lv_obj_remove_flag(outline, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *face = lv_line_create(s_mouse_cursor);
+    lv_line_set_points(face, cursor_points, sizeof(cursor_points) / sizeof(cursor_points[0]));
+    lv_obj_set_style_line_color(face, lv_color_white(), 0);
+    lv_obj_set_style_line_width(face, 1, 0);
+    lv_obj_set_style_line_rounded(face, true, 0);
+    lv_obj_remove_flag(face, LV_OBJ_FLAG_CLICKABLE);
+
+    s_mouse_indev = lv_indev_create();
+    lv_indev_set_type(s_mouse_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_mouse_indev, mouse_read);
+    lv_indev_set_cursor(s_mouse_indev, s_mouse_cursor);
+}
+
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     bsp_touch_point_t p[1];
@@ -2858,6 +2957,43 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 
 /* The on-screen keyboards of the password and search screens: hidden while a real keyboard is attached
  * (a USB one, or the board's own), which types into those screens itself (poll_keys). */
+/* The on-screen keyboard is an lv_keyboard, i.e. a button matrix whose keys are not in s_focusable[],
+ * so the launcher's spatial focus had nothing to land on and the pad could not type a password. Drive
+ * the matrix instead: directions move its own selection, A replays the value-changed event LVGL sends
+ * when a key is touched, and the keyboard's own handler does the rest (char, backspace, ready, cancel). */
+static void kb_shape(lv_obj_t *kb)
+{
+    lv_obj_set_style_bg_color(kb, C_ACCENT, LV_PART_ITEMS | LV_STATE_FOCUSED);
+    lv_obj_set_style_text_color(kb, C_BG_TOP, LV_PART_ITEMS | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_width(kb, 2, LV_PART_ITEMS | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_color(kb, C_TEXT, LV_PART_ITEMS | LV_STATE_FOCUSED);
+}
+
+static lv_obj_t *screen_keyboard(void)
+{
+    lv_obj_t *kb = NULL;
+    if (lv_screen_active() == s_pw_scr) kb = s_pw_kb;
+    else if (s_find_scr && lv_screen_active() == s_find_scr) kb = s_find_kb;
+    if (!kb || lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN)) return NULL;   /* a real keyboard types instead */
+    return kb;
+}
+
+static void kb_move(lv_obj_t *kb, uint32_t key)
+{
+    lv_obj_add_state(kb, LV_STATE_FOCUSED);          /* the selected key inherits the matrix's state */
+    lv_obj_send_event(kb, LV_EVENT_KEY, &key);
+}
+
+static void kb_enter(lv_obj_t *kb)
+{
+    lv_obj_add_state(kb, LV_STATE_FOCUSED);
+    if (lv_buttonmatrix_get_selected_button(kb) == LV_BUTTONMATRIX_BUTTON_NONE) {
+        uint32_t right = LV_KEY_RIGHT;               /* first press lands on the first key, not nowhere */
+        lv_obj_send_event(kb, LV_EVENT_KEY, &right);
+    }
+    lv_obj_send_event(kb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
 static void onscreen_keyboards(void)
 {
     const bool real = lx_input_keyboard_attached();
@@ -2879,6 +3015,18 @@ static void poll_keys(void)
         s_last_input = esp_timer_get_time();
         int dx = 0, dy = 0, ok = 0, back = 0, menu = 0;
         if (ev.type == PAPP_EV_BUTTON_DOWN) {
+            lv_obj_t *kb = screen_keyboard();
+            if (kb) {
+                switch (ev.code) {
+                case 16: kb_move(kb, LV_KEY_UP);    continue;
+                case 17: kb_move(kb, LV_KEY_DOWN);  continue;
+                case 18: kb_move(kb, LV_KEY_LEFT);  continue;
+                case 19: kb_move(kb, LV_KEY_RIGHT); continue;
+                case 0:  kb_enter(kb);              continue;   /* A types the selected key */
+                case 9:  kb_enter(kb);              continue;   /* START does the same */
+                default: break;                                 /* B still closes the screen */
+                }
+            }
             switch (ev.code) {
             case 16: dy = -1; break;
             case 17: dy = 1; break;
@@ -2903,11 +3051,20 @@ static void poll_keys(void)
                 continue;
             }
             bool arrow = ev.code >= 0x4F && ev.code <= 0x52;
+            if (s_find_scr && lv_screen_active() == s_find_scr &&
+                (ev.code == 0x4F || ev.code == 0x50)) { /* Left / Right move the query caret */
+                if (ev.code == 0x4F) lv_textarea_cursor_right(s_find_text);
+                else lv_textarea_cursor_left(s_find_text);
+                continue;
+            }
             if (s_find_scr && lv_screen_active() == s_find_scr && !arrow) {   /* typing the search */
                 if (ev.code == 0x28 || ev.code == 0x58) find_go();
                 else if (ev.code == 0x2A) lv_textarea_delete_char(s_find_text);
+                else if (ev.code == 0x4C) lv_textarea_delete_char_forward(s_find_text);
+                else if (ev.code == 0x4A) lv_textarea_set_cursor_pos(s_find_text, 0);
+                else if (ev.code == 0x4D) lv_textarea_set_cursor_pos(s_find_text, LV_TEXTAREA_CURSOR_LAST);
                 else if (ev.code == 0x29) find_close();
-                else if (ev.text >= 32 && ev.text < 127) lv_textarea_add_char(s_find_text, ev.text);
+                else if (ev.text >= 32 && ev.text < 127) lv_textarea_add_char(s_find_text, ev.text);   /* at the caret */
                 continue;
             }
             if (lv_screen_active() == s_home && !s_menu && !s_crash_box && isalnum(ev.text) &&
@@ -3401,6 +3558,7 @@ esp_err_t home_start(void)
     lv_indev_t *touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, touch_read);
+    mouse_cursor_create();
 
     s_dx = w - 800;
     s_dy = h_px - 480;

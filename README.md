@@ -881,9 +881,9 @@ Further reading:
   FAST region needs it. Teardown protects against leaks, not against a malicious app.
 - **The ABI is a preview,** and may change before 1.0.
 - **PPA scaling steps are 1/16,** so stretched output can leave a few pixels unused.
-- **Xbox One pads (GIP protocol) aren't supported;** Xbox 360-style XInput pads are. Non-Sony HID pads are only tested with sample descriptors.
+- **Xbox One / Series pads work over USB only** (GIP protocol), not over Bluetooth. Non-Sony HID pads are only tested with sample descriptors.
 - **Battery percentage isn't calibrated** against a real discharge curve.
-- **Not done yet:** mouse, keyboard layouts, rumble, BLE controllers and the pull audio model.
+- **Not done yet:** keyboard layouts, BLE controllers and the pull audio model.
 - **SNES:** no SuperFX games.
 - **Emulator menus:** the 2600 and Lynx draw theirs on a black background.
 - **Under observation:** the USB HID task aborted once during testing and hasn't recurred. The cause isn't known yet.
