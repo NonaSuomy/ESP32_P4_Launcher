@@ -65,7 +65,13 @@ case("dpad and shoulders", input_packet(b0=0x00, b1=0xFF),
 case("no buttons", input_packet(), "buttons=00000000")
 
 # --- triggers and sticks ---------------------------------------------------
-case("triggers pass through", input_packet(lt=1023, rt=512), "lt=1023 rt=512")
+# The pad's triggers are 10-bit; apps get 0..65535 like from a 360 pad. Missing this scaling made a
+# fully pressed trigger read as 1.5 %, and without the button bits L2/R2 never registered at all.
+case("triggers are scaled to 0..65535", input_packet(lt=1023, rt=0), "lt=65535 rt=0")
+case("half-pressed trigger is scaled", input_packet(lt=0, rt=512), "lt=0 rt=32800")
+case("triggers past half travel press L2 / R2", input_packet(lt=1023, rt=600),
+     "buttons=%08X" % (L2 | R2))
+case("triggers at half travel are not pressed", input_packet(lt=511, rt=511), "buttons=00000000")
 case("deadzone zeroes a resting stick", input_packet(lx=1000, rx=-1000), "lx=0 ly=0 rx=0 ry=0")
 case("beyond the deadzone is kept", input_packet(lx=8000), "lx=8000")
 case("Y is flipped: raw negative means down", input_packet(ly=-10000), "ly=10000")

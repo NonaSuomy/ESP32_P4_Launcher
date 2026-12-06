@@ -41,7 +41,7 @@ typedef struct {
 
 typedef struct {
     uint32_t buttons;           /* PAPP_BTN_* bits */
-    uint16_t lt, rt;            /* analog triggers, pad units */
+    uint16_t lt, rt;            /* analog triggers, 0..65535 (the pad's 10-bit values scaled) */
     int16_t lx, ly, rx, ry;     /* sticks, deadzoned, Y down-positive like every other pad */
 } lx_gip_input_t;
 

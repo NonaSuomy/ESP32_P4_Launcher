@@ -33,6 +33,14 @@ static uint16_t le16(const uint8_t *p)
     return (uint16_t)(p[0] | (p[1] << 8));
 }
 
+/* The pad's triggers are 10-bit (0..1023); apps get 0..65535 like the 360 path (r * 257). */
+#define GIP_TRIGGER_MAX 1023
+static uint16_t trigger(uint16_t raw)
+{
+    if (raw > GIP_TRIGGER_MAX) raw = GIP_TRIGGER_MAX;
+    return (uint16_t)((raw << 6) | (raw >> 4));
+}
+
 bool lx_gip_parse_input(const uint8_t *d, size_t n, int dz, lx_gip_input_t *out)
 {
     if (!d || !out || n < LX_GIP_INPUT_LEN || d[0] != LX_GIP_CMD_INPUT) return false;
@@ -57,9 +65,14 @@ bool lx_gip_parse_input(const uint8_t *d, size_t n, int dz, lx_gip_input_t *out)
     if (b1 & 0x40) b |= PAPP_BTN_L3;
     if (b1 & 0x80) b |= PAPP_BTN_R3;
 
+    /* Triggers also count as buttons past half travel, as on the 360 path (> 0x80 of 255). */
+    const uint16_t lt = le16(d + 6), rt = le16(d + 8);
+    if (lt > GIP_TRIGGER_MAX / 2) b |= PAPP_BTN_L2;
+    if (rt > GIP_TRIGGER_MAX / 2) b |= PAPP_BTN_R2;
+
     out->buttons = b;
-    out->lt = le16(d + 6);
-    out->rt = le16(d + 8);
+    out->lt = trigger(lt);
+    out->rt = trigger(rt);
     out->lx = deadzone((int16_t)le16(d + 10), dz);
     out->ly = deadzone(flip_y((int16_t)le16(d + 12)), dz);
     out->rx = deadzone((int16_t)le16(d + 14), dz);
