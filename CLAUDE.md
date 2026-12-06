@@ -80,7 +80,9 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           built in (esp_audio_codec 2.5.0, ~200 KB), H.264 = codec module /sd/launcher/codecs/h264.papp (apps/codecs/h264:
                           FFmpeg 7.1.1, LGPL; papp_build --module, module_crt0.c, libc_glue -DPAPP_MODULE = own reent per thread),
                           loaded by lx_module_load (lx_app.c) on the first open, unloaded at teardown; + hardware JPEG info/decode/
-                          encode in RGB565 (bounce buffers, engines per run; decode needs sizes that are multiples of 8); DISP v5 blit_yuv = I420 frame -> PPA YUV420 (packed
+                          encode in RGB565 (bounce buffers, engines per run; decode needs sizes that are multiples of 8); CODC v2 demux_* = lx_demux.c,
+                          set_speed = less deblocking (module table caps PAPP_CODEC_MOD_SPEED; the player raises it when frames come out late)
+                          (MP4/MOV/M4A, MP3, ADTS -> packets for the decoders, seek, tags + cover; 4 per app, closed at teardown); DISP v5 blit_yuv = I420 frame -> PPA YUV420 (packed
                           "U Y Y / V Y Y" lines, repacked by the CPU) -> RGB565 scaled into the surface (lx_comp_blit_yuv); §7.11;
                           ESPN (lx_svc_espn.c) = ESP-NOW in the C6: needs the launcher's own C6 firmware ("2.12.13-lx1" =
                           esp_hosted's slave + c6_ext/lx_espnow_c6.c, built by tools/build_c6_fw.py), carried by esp_hosted's
@@ -92,7 +94,10 @@ components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1
                           ff_sdmmc_bus_width() / ff_sdmmc_bus_fell_back() = home SD panel "SD Card (4-bit)" (orange
                           "(1-bit)" after a fallback), Settings "(1-bit, 4-bit failed)", DevLink info sd_bits / sd_1bit;
                           README_LAUNCHER.md = the changes, to redo when moving to another IDF version
-components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h)
+components/lx_devlink/    DevLink: framed protocol over USB-Serial-JTAG (devlink_proto.h); CONFIG_LX_DEVLINK_TCP (built in) = the same over
+                          the network on port 3234, only while Settings -> Wi-Fi -> DevLink is on (off by default, /sd/config/devlink.txt): 6-digit PIN in NVS (`papp_dev.py pin` reads it over USB),
+                          `papp_dev.py --host IP [--token PIN | PAPP_DEVLINK_TOKEN]`; 10 s to send the PIN, lockouts after 5 wrong ones
+                          double from 1 min to 1 h; keeps Wi-Fi up while apps run
 components/lx_common/     crc32, launcher version; lx_zip = zipped ROMs (central directory + the chip ROM's miniz tinfl):
                           an app opening "dir/X.nes" that isn't there gets the .nes member of "dir/X.zip" (lx_services.c
                           fs_open/fs_size): unpacked into PSRAM behind fopencookie, or for .gba/too big into
@@ -131,6 +136,9 @@ components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_ho
                           lx_c6 = the C6's firmware: version (DevLink info c6_fw) and update from /sd/update/c6.bin or the release;
                           saved network = /sd/config/wifi.txt (ssid=/password= lines; NVS "net" = pre-0.24, moved to the card at boot)
                           join = all-channel scan, strongest AP of the SSID (mesh/repeaters share one); no address 20 s after joining = rejoin
+components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
+                          and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
+                          DHCP, route preferred over Wi-Fi; DNS servers per interface (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF: unplugged = the Wi-Fi's again, `net` shows "dns in use"); esp_eth_start on its own task (no cable = 4 s auto-negotiation)
 components/lx_web/        Wi-Fi file manager: web page for the SD card, on request, with a PIN per start
 papp-sdk/                 App SDK: include/papp/papp.h, runtime/ (crt0, libc glue), ld/papp.ld,
                           tools/papp_build.py, tools/papp_pack.py. App version: apps/<app>/version.txt
@@ -151,6 +159,9 @@ apps/                     Test/demo apps (hello, libc_test, gfx_demo: DISP test,
                           media (make_media.py, transcode.ps1 = Windows Media Foundation encodes MP3/M4A/MP4, mp4_to_packets.py)
                           (--libc), arg secs, in the Store under Tools — the other test apps are
                           PAPP_MF_HIDDEN: shown on the home screen only with Settings → Show developer apps;
+                          player = Media Player (tool.player, CODC v2 0.40+, not in the Store yet): MP4/MOV/M4V
+                          (H.264) + M4A/MP3/AAC; reader / audio / video threads (video draws at once, main presents when due), clock pulled to the audio, video-sized
+                          surface + PPA-scaled control bars; args <file> [secs] [seek=S] [pause=S]; docs/MEDIA_PLAN.md
                           camera = Camera (tool.camera, Store Tools, CAM 0.39+): preview, touch buttons shutter / record / close /
                           settings or A / Y / B / X, /sd/DCIM IMG_nnnn.jpg + VID_nnnn.mp4 (+ the mic as AAC: bsp_audio_in_*, task lx_mic); settings panel (edu_ui at 1024x600, drawn
                           into its own buffer, one ARGB8888 PPA blend a frame): Picture = CAM v2 controls (lx_camctl.c: esp_video's
@@ -198,6 +209,12 @@ apps/<emu>/               Emulators, cores copied from RetroESP32_P4, each with 
                           showed 2 fps). The 5 s log line has fps, frames shown, ROM pages read and JIT flushes. Needs CONFIG_FATFS_USE_FASTSEEK (paging). In internal SRAM (PAPP_FAST_BSS, 128 KB): GBA iwram and the first 64 KB chunk of RAM JIT code (code chunks 64 KB; needs launcher >= 0.29.2, whose code_sync takes the FAST region; file nofastjit = off): Doom II 42 -> 47 fps; GBA_BENCH=1 or =JIT_DETAIL,INSTRET builds the profiler (5 s log lines). core/ patches: memalign'd
                           gamepak blocks, 32 KB aligned stdio buffer + seek return value in vfs_implementation.c
                           `python apps/build_all.py [name ...]` builds every app with a build.py
+apps/netsurf/             NetSurf 3.11 web browser from upstream source (README.md: sources, patches marked NETSURF_PAPP,
+                          controls); libnsfb surface on DISP, http(s) fetcher on NET (2 workers), stb_image PNG/JPEG, SVG via
+                          libsvgtiny + expat + own path plotter; JavaScript = QuickJS (src/quickjs, quickjs-ng 0.18) under NetSurf's
+                          Duktape DOM bindings through qjs/duk_qjs.c (Duktape's C API on QuickJS; build.py --duktape = the old engine),
+                          module scripts skipped; gen/ = host-tool output (tools/regen.sh);
+                          heap = -DPAPP_HEAP_ARENA_MB (SDK libc_glue: TLSF in PSRAM, runtime/tlsf; newlib's nano malloc went quadratic)
 apps/common/odroid/       RetroESP32 odroid_* / app_common / FreeRTOS / ESP-IDF shims on the SDK, so the cores
                           and their *_run.c build unchanged; emu_main.c (browser → EMU_RUN; Exit game → PAPP_EXIT_RELAUNCH = back to the browser), emubuild.py;
                           in-game menu = odroid_menu.h (odroid_emu_menu / odroid_emu_volume, drawn by the launcher like

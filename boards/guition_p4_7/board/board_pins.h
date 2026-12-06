@@ -39,3 +39,11 @@
 
 #define BOARD_I2C_PORT      1       /* shared by GT911 and ES8311 */
 #define BOARD_AUDIO_RATE    48000
+
+/* RJ45: IP101 RMII PHY wired like Espressif's P4 Function EV board (RMII data pins 28-30, 34, 35, 49 are
+ * the EMAC's own); its 50 MHz reference clock comes from the PHY */
+#define BOARD_ETH_MDC       31
+#define BOARD_ETH_MDIO      52
+#define BOARD_ETH_RESET     51
+#define BOARD_ETH_CLOCK     50
+#define BOARD_ETH_PHY_ADDR  -1      /* found at start-up */

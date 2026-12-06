@@ -286,8 +286,16 @@ const papp_if_hidd_t *papp_hidd(void);
  *   if (irq->gpio_attach(5, PAPP_IRQ_FALLING, &c, &h) == PAPP_E_OK)
  *       papp_irq_thread(h, on_press, NULL, PAPP_PRIO_HIGH); */
 const papp_if_irq_t *papp_irq(void);
-/* The hardware JPEG engine (papp_abi.h has the calls): decode and encode RGB565 pictures, MJPEG frames.
- * NULL on launchers before 0.37. */
+/* Codecs (papp_abi.h has the calls): the hardware JPEG engine, video and audio decoders, and (hdr.version >= 2,
+ * launcher 0.40) the demuxer: MP4 / MOV / M4A, MP3, ADTS files as packets with times for the decoders.
+ * NULL on launchers before 0.37.
+ *   const papp_if_codc_t *c = papp_codc();
+ *   papp_demux_t *dm; papp_demux_info_t in; papp_demux_packet_t pk;
+ *   if (c && c->hdr.version >= 2 && c->demux_open("/sd/DCIM/VID_0001.mp4", &dm, &in) == PAPP_E_OK) {
+ *       // open a decoder per track: codec = in.track[in.video].codec, extra = in.track[in.video].extra
+ *       while (c->demux_read(dm, 0, &pk) == 1) { ... c->send(dec[pk.track], pk.data, pk.len, pk.pts) ... }
+ *       c->demux_close(dm);
+ *   }                                                                                              */
 const papp_if_codc_t *papp_codc(void);
 /* The camera (papp_abi.h has the calls): preview onto a surface, frames, JPEG photos, MP4 recordings.
  * NULL on launchers before 0.39; on a board without one, info() says present = 0.
