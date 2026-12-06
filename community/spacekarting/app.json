@@ -1,0 +1,7 @@
+{
+  "author": "Gil Tal",
+  "description": "3D kart race in the air: fly a canyon against computer drivers or up to 3 friends over ESP-NOW, fire bonuses",
+  "category": "games",
+  "license": "MIT",
+  "source": "https://github.com/giltal/ESP32_P4_3D_Engine/tree/main/game/spacekarting"
+}
