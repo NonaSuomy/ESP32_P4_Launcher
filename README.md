@@ -114,6 +114,10 @@ Think of a `.papp` as a **DLL with a `main()`**:
 
 Two rules keep this portable: apps only see the ABI, and the launcher core only sees `bsp.h`.
 
+For an illustrated walk-through of the whole concept, see [docs/papp_concept.html](docs/papp_concept.html). It
+covers the `.papp` file, how it is loaded, relocated and linked, the interfaces, teardown, the SDK, DevLink and the
+Store, with diagrams. GitHub shows HTML as source, so download the file and open it in a browser.
+
 ## What's included
 
 **Launcher**
