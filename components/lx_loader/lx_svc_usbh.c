@@ -286,7 +286,7 @@ static int usbh_config_descriptor(papp_usb_dev_t *d, void *buf, size_t len)
 }
 
 /* The endpoints of interface `intf` (alternate `alt`) go in the device's packet-size table. */
-static void note_endpoints(papp_usb_dev_t *d, uint8_t intf, uint8_t alt)
+static void note_endpoints(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uint8_t endpoint_filter)
 {
     const usb_config_desc_t *cd = NULL;
     if (usb_host_get_active_config_descriptor(d->h, &cd) != ESP_OK || !cd) return;
@@ -296,7 +296,8 @@ static void note_endpoints(papp_usb_dev_t *d, uint8_t intf, uint8_t alt)
     for (int e = 0; e < id->bNumEndpoints; e++) {
         int eoff = off;
         const usb_ep_desc_t *ep = usb_parse_endpoint_descriptor_by_index(id, e, cd->wTotalLength, &eoff);
-        if (ep) d->mps[ep->bEndpointAddress & 0x0F][ep->bEndpointAddress & 0x80 ? 1 : 0] = ep->wMaxPacketSize & 0x7FF;
+        if (ep && (!endpoint_filter || ep->bEndpointAddress == endpoint_filter))
+            d->mps[ep->bEndpointAddress & 0x0F][ep->bEndpointAddress & 0x80 ? 1 : 0] = ep->wMaxPacketSize & 0x7FF;
     }
 }
 
@@ -312,7 +313,7 @@ static int usbh_claim(papp_usb_dev_t *d, uint8_t intf, uint8_t alt)
     esp_err_t e = usb_host_interface_claim(s_client, d->h, intf, alt);
     if (e == ESP_OK) {
         d->claimed |= 1u << intf;
-        note_endpoints(d, intf, alt);
+        note_endpoints(d, intf, alt, 0);
     } else {
         ESP_LOGW(TAG, "claiming interface %u of address %u failed: %s", intf, d->addr, esp_err_to_name(e));
         r = e == ESP_ERR_NOT_FOUND ? PAPP_E_ARG : PAPP_E_IO;
@@ -332,7 +333,7 @@ static int usbh_claim_endpoint(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uin
     int r = PAPP_E_OK;
     if (e == ESP_OK) {
         d->claimed |= 1u << intf;
-        note_endpoints(d, intf, alt);
+        note_endpoints(d, intf, alt, ep);
     } else {
         ESP_LOGW(TAG, "claiming endpoint 0x%02x of interface %u at address %u failed: %s",
                  ep, intf, d->addr, esp_err_to_name(e));
