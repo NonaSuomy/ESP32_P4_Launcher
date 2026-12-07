@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include "esp_err.h"
 
-#define LX_APPSTORE_MAX 64
+#define LX_APPSTORE_MAX 256             /* project + community apps (79 in Dec 2026: 64 hid the last 15) */
 #define LX_APPSTORE_COMMUNITY "Community"     /* folder of the community apps */
 #define LX_APPSTORE_CODEC_DIR "/sd/launcher/codecs"  /* <name>.papp: what CODC loads */
 
