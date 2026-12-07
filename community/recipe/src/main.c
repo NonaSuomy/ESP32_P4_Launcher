@@ -559,6 +559,10 @@ static bool make_parent_dirs(const char *path)
   char *slash = strrchr(parent, '/');
   if (slash == NULL || slash == parent) return false;
   *slash = '\0';
+  if (g_svc->file_stat != NULL) {
+    recipe_file_stat_t existing = {0};
+    if (g_svc->file_stat(parent, &existing) == 0) return existing.is_dir != 0;
+  }
   return g_svc->file_mkdir != NULL && g_svc->file_mkdir(parent) == 0;
 }
 
@@ -1393,7 +1397,19 @@ static bool download_one(recipe_file_t *mapping,uint32_t done,uint32_t total)
     if(existing.is_dir || existing.size==0){report("An empty file or directory occupies the target. Remove it before retrying.",done,total,COL_WARN);return false;}
     report("Keeping an existing file.",done,total,COL_TEXT);return true;
   }
-  if(!make_parent_dirs(mapping->target) || g_svc->archive_download_start(mapping->url,mapping->target)!=0){report("Could not start download. Retry or use local files.",done,total,COL_WARN);return false;}
+  if (!make_parent_dirs(mapping->target)) {
+    report("Could not create the download folder. Retry or use local files.", done, total, COL_WARN);
+    return false;
+  }
+  if (g_svc->archive_download_start(mapping->url, mapping->target) != 0) {
+    recipe_install_progress_t failed = {0};
+    const char *message = "Could not start download. Retry or use local files.";
+    if (g_svc->store_install_status != NULL &&
+        g_svc->store_install_status(&failed) == 0 && failed.status[0] != '\0')
+      message = failed.status;
+    report(message, done, total, COL_WARN);
+    return false;
+  }
   bool complete=false;uint64_t last=0;
   for(;;){recipe_install_progress_t progress={0};
     if(g_svc->store_install_status(&progress)!=0){g_svc->delay_ms(100);continue;}

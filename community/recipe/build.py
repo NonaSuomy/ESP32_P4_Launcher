@@ -35,7 +35,19 @@ def generate_builtin_catalog() -> None:
             raise SystemExit(f"{path}: recipe must have app and title fields")
         if any(existing[0] == app_id for existing in recipes):
             raise SystemExit(f"{path}: duplicate recipe id {app_id}")
-        recipes.append((app_id, title, path.read_text(encoding="utf-8").rstrip() + "\n"))
+        # The community catalog uses app metadata at the JSON root. The legacy
+        # extraction engine consumes the recipe body under `extract`; generate
+        # that documented launch format when serializing a selected recipe.
+        extract_keys = ("version", "archive_dir", "folders", "instructions", "media")
+        extraction = {key: document[key] for key in extract_keys if key in document}
+        if not all(key in extraction for key in ("version", "archive_dir", "instructions", "media")):
+            raise SystemExit(f"{path}: recipe is missing extraction fields")
+        launch_recipe = json.dumps(
+            {"title": title, "extract": extraction},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        recipes.append((app_id, title, launch_recipe))
     if not recipes:
         raise SystemExit("No built-in recipes found")
 

@@ -273,6 +273,11 @@ static int zip_first(const char *a, const char *e, const char *d, const char *s,
 static int zip_first_progress(const char *a,const char *e,const char *d,const char *s,char *o,size_t n,recipe_file_progress_fn_t cb,void *ctx)
 { return extract_first(a,e,d,s,o,n,cb,ctx); }
 static papp_thread_t *s_download_thread;
+static void set_download_error(const char *message)
+{
+    s_progress = {3, 0, 0, -1, ""};
+    if (message) std::strncpy(s_progress.status, message, sizeof(s_progress.status) - 1);
+}
 static void reap_download(void)
 {
     if (!s_download_thread || s_progress.state == 1) return;
@@ -304,15 +309,27 @@ static int download_worker(void *opaque)
 }
 static int download_archive(const char *url, const char *dest)
 {
-    if (!url || !dest || !s_net || !s_net->http_open) return -1;
-    reap_download(); if (s_progress.state == 1) return -1;
-    DownloadJob *job=(DownloadJob *)papp_alloc(sizeof(*job),PAPP_MEM_LARGE,16); if (!job) return -1;
-    if (std::strlen(url)>=sizeof(job->url) || std::strlen(dest)>=sizeof(job->dest)) { papp_free(job); return -1; }
+    if (!url || !dest) { set_download_error("Invalid download request"); return -1; }
+    if (!s_net || !s_net->http_open) {
+        set_download_error("This launcher does not provide HTTP downloads");
+        return -1;
+    }
+    reap_download();
+    if (s_progress.state == 1) { set_download_error("A download is already running"); return -1; }
+    DownloadJob *job=(DownloadJob *)papp_alloc(sizeof(*job),PAPP_MEM_LARGE,16);
+    if (!job) { set_download_error("Not enough memory to start the download"); return -1; }
+    if (std::strlen(url)>=sizeof(job->url) || std::strlen(dest)>=sizeof(job->dest)) {
+        papp_free(job); set_download_error("Download URL or path is too long"); return -1;
+    }
     std::strcpy(job->url,url); std::strcpy(job->dest,dest);
     s_progress={1,0,0,0,"Downloading archive"};
-    const papp_thread_cfg_t cfg={.name="recipe_dl",.stack_size=8192,.prio=PAPP_PRIO_NORMAL,.core=-1};
+    const papp_thread_cfg_t cfg={.name="recipe_dl",.stack_size=24 * 1024,.prio=PAPP_PRIO_NORMAL,.core=-1};
     s_download_thread=papp_thread_create(download_worker,job,&cfg);
-    if (!s_download_thread) { papp_free(job); s_progress.state=3; s_progress.result=-1; std::strncpy(s_progress.status,"Could not start download",sizeof(s_progress.status)-1); return -1; }
+    if (!s_download_thread) {
+        papp_free(job);
+        set_download_error("Could not start the download task (thread service or memory unavailable)");
+        return -1;
+    }
     return 0;
 }
 static int app_arg(char *out, int cap)
