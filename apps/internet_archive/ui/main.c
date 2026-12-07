@@ -79,6 +79,8 @@
 #define LIST_LABEL_BYTES (NAME_BYTES + 120)
 #define DETAIL_ACTION_COUNT 5
 #define DETAIL_ACTIONS_DEFAULT 4
+#define RECIPE_APP_PAPP "/sd/apps/Tools/recipe/recipe.papp"
+#define RECIPE_APP_ID "tool.recipe"
 #define MAX_ROM_CHOICES 128
 #define ROM_PICKER_VISIBLE_ROWS 6
 #define MAX_DETAIL_FILES 24
@@ -12231,6 +12233,7 @@ int app_entry(const internet_archive_services_t *svc)
   }
   for (int i = 0; i < PAX_INPUT_MAX; i++) g_pad_last[i] = false;
   int chosen = -2;
+  bool launch_recipe_app = false;
   bool detail_mode = false;
   bool built_plain_list=false;
   unsigned built_layout=~0U;
@@ -12893,10 +12896,16 @@ int app_entry(const internet_archive_services_t *svc)
       continue;
     }
     if (detail_mode && chosen == 3 && g_detail_extract_recipe.valid) {
-      (void)detail_extract_recipe_run();
-      (void)svc->ui_call_sync(update_selection_on_host, NULL, 1000);
-      wait_for_input_release();
-      continue;
+      /* Recipe owns the game-data acquisition workflow. Pass its JSON recipe
+       * as argv[1] so it can download and extract the files it describes. */
+      launch_recipe_app = g_detail_recipe_path[0] != '\0';
+      if (!launch_recipe_app) {
+        copy_text(g_install_status, sizeof(g_install_status),
+                  "This listing has no usable Recipe file.");
+        wait_for_input_release();
+        continue;
+      }
+      break;
     }
     if (detail_mode && chosen == g_detail_action_count - 1) {
       g_catalog_stale=true;
@@ -12946,7 +12955,34 @@ int app_entry(const internet_archive_services_t *svc)
   log_timing("action_to_flush",&g_action_time);log_timing("image_job",&g_image_time);log_timing("storage_scan",&g_scan_time);
   svc->log_printf("launcher_ui render: builds=%u rows=%u labels=%u styles=%u keyboard=%u metadata=%u\n",g_ui_builds,g_row_updates,g_label_updates,g_button_updates,g_keyboard_transitions,g_metadata_flushes);
   svc->log_printf("launcher_ui I/O: %u jobs, %u cancelled\n",g_io_jobs,g_io_cancelled);
-  if (chosen == ARCHIVE_ACTION_PLAY && g_archive_play_app[0] != '\0' &&
+  if (launch_recipe_app) {
+#ifdef INTERNET_ARCHIVE_STANDALONE
+    pax_file_stat_t recipe_app_stat = {0};
+    const bool recipe_app_installed = svc->file_stat != NULL &&
+        svc->file_stat(RECIPE_APP_PAPP, &recipe_app_stat) == 0 &&
+        !recipe_app_stat.is_dir && recipe_app_stat.size > 0;
+    if (!recipe_app_installed) {
+      svc->log_printf("Internet Archive: Recipe app missing; opening Store listing\n");
+      if (papp_ui_open_store(RECIPE_APP_ID) != PAPP_E_OK)
+        papp_ui_message("Recipe app required",
+                        "Install Recipe from the Store, then choose Get Game Data again.");
+    } else {
+      svc->log_printf("Internet Archive: opening Recipe app %s with %s\n",
+                      RECIPE_APP_PAPP, g_detail_recipe_path);
+      const int result = papp_ui_open_app(RECIPE_APP_PAPP, g_detail_recipe_path);
+      if (result == PAPP_E_NOT_FOUND) {
+        if (papp_ui_open_store(RECIPE_APP_ID) != PAPP_E_OK)
+          papp_ui_message("Recipe app required",
+                          "Install Recipe from the Store, then choose Get Game Data again.");
+      } else if (result != PAPP_E_OK) {
+        papp_ui_message("Could not open Recipe",
+                         "Update P4 Launcher and try opening Recipe again.");
+      }
+    }
+#else
+    svc->log_printf("Internet Archive: Recipe PAPP2 hand-off is unavailable in this build\n");
+#endif
+  } else if (chosen == ARCHIVE_ACTION_PLAY && g_archive_play_app[0] != '\0' &&
       g_archive_play_rom[0] != '\0') {
 #ifdef INTERNET_ARCHIVE_STANDALONE
     svc->log_printf("Internet Archive hand-off: emulator=%s rom=%s\n",
