@@ -1,0 +1,7 @@
+{
+  "author": "NonaSuomy",
+  "description": "Red Alert PAPP2 port. Bring your own game files; setup instructions appear when required files are missing.",
+  "category": "games",
+  "license": "GPL-3.0-or-later",
+  "source": "https://github.com/NonaSuomy/Vanilla-Conquer/tree/bcce972e66b95b86a6dfd7e17697ca296bc66486/redalert"
+}

@@ -1,0 +1,10 @@
+{
+  "author": "NonaSuomy",
+  "description": "ScummVM SCI interpreter for classic Sierra adventures. Bring your own game files.",
+  "category": "emulators",
+  "license": "GPL-3.0-or-later",
+  "source": "https://github.com/NonaSuomy/ESP32_P4_Launcher/tree/d476dd45b685ab19ddbda95630ad789db25fb66b/scummvm-community-assets/source",
+  "url": "https://raw.githubusercontent.com/NonaSuomy/ESP32_P4_Launcher/d476dd45b685ab19ddbda95630ad789db25fb66b/scummvm-community-assets/scummvm_sci.papp",
+  "sha256": "7c1feca21f33eb1c1f306346a6d61c8d91de539cb9dffb35db143044c551b228",
+  "size": 6284120
+}

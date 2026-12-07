@@ -53,6 +53,17 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
 /* Ask the running app to exit; force-stop it after grace_ms. Non-blocking. */
 esp_err_t lx_app_stop(uint32_t grace_ms);
 
+/* UI v5 open_app, on the running app's thread: target = app id or /sd/apps/...papp path,
+ * resolved and checked now. The app then exits with PAPP_EXIT_OPEN_APP and the app manager
+ * starts the target after teardown. PAPP_E_OK or a PAPP_E_* code. */
+int lx_app_request_handoff(const char *target, const char *arg);
+/* UI v5 open_store: queue the Store page of app_id for after the app exits. PAPP_E_* code. */
+int lx_app_request_store_open(const char *app_id);
+/* Home screen, while no app runs: the queued Store page (true + id), or a hand-off whose
+ * target failed to start (true + the reason, to show). Each is handed out once. */
+bool lx_app_take_store_request(char *out, size_t out_size);
+bool lx_app_take_handoff_error(char *out, size_t out_size);
+
 /* HOME during a run: asks for the in-game menu, which the app's next present
  * opens. False when it can't come up (the app is in a launcher screen, or never
  * presented since the last request): then the caller stops the app. */

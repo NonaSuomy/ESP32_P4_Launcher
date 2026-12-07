@@ -8,6 +8,7 @@
  * it on the app's own task, so the game is frozen while it shows.
  */
 #include "lx_services.h"
+#include "lx_app.h"
 #include <string.h>
 #include "bsp.h"
 #include "esp_heap_caps.h"
@@ -70,6 +71,22 @@ static int ui_wifi(void)
     return r < 0 && lx_svc_exit_flag ? PAPP_E_EXIT : r;
 }
 
+static int ui_open_app(const char *target, const char *arg)
+{
+    SVC_ENTER();                        /* reads the card: a forced stop waits for it */
+    int r = lx_app_request_handoff(target, arg);
+    SVC_LEAVE();
+    return r;
+}
+
+static int ui_open_store(const char *app_id)
+{
+    SVC_ENTER();
+    int r = lx_app_request_store_open(app_id);
+    SVC_LEAVE();
+    return r;
+}
+
 const papp_if_ui_t lx_if_ui = {
     .hdr = { PAPP_IF_UI, PAPP_IF_UI_VER, sizeof(papp_if_ui_t) },
     .pick_file = ui_pick_file,
@@ -77,6 +94,8 @@ const papp_if_ui_t lx_if_ui = {
     .menu      = ui_menu,
     .volume    = ui_volume,
     .wifi      = ui_wifi,
+    .open_app  = ui_open_app,
+    .open_store = ui_open_store,
 };
 
 /* ── In-game overlay ───────────────────────────────────────────────────── */

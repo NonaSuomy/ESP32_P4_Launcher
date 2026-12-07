@@ -334,6 +334,22 @@ int papp_ui_wifi(void)
     return UI && UI->hdr.version >= 4 ? UI->wifi() : PAPP_E_UNSUPPORTED;
 }
 
+int papp_ui_open_app(const char *target, const char *arg)
+{
+    if (!UI || UI->hdr.version < 5 || !UI->open_app) return PAPP_E_UNSUPPORTED;
+    int e = UI->open_app(target, arg ? arg : "");
+    if (e != PAPP_E_OK) return e;
+    papp_exit(PAPP_EXIT_OPEN_APP);
+}
+
+int papp_ui_open_store(const char *app_id)
+{
+    if (!UI || UI->hdr.version < 5 || !UI->open_store) return PAPP_E_UNSUPPORTED;
+    int e = UI->open_store(app_id);
+    if (e != PAPP_E_OK) return e;
+    papp_exit(PAPP_EXIT_OPEN_APP);
+}
+
 /* ── NET ────────────────────────────────────────────────────────────────── */
 
 const papp_if_net_t *papp_net(void) { return NET; }
