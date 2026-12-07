@@ -1,25 +1,13 @@
 static struct {
 	struct {
-		WREGS *w;
-		BREGS *b;
+		WREGS w[256];
+		BREGS b[256];
 	} reg;
 	struct {
-		WREGS *w;
-		BREGS *b;
+		WREGS w[256];
+		BREGS b[256];
 	} RM;
 } Mod_RM;
-
-void init_ModRM_tables(void)
-{
-	Mod_RM.reg.w = malloc(256 * sizeof(WREGS));
-	Mod_RM.reg.b = malloc(256 * sizeof(BREGS));
-	Mod_RM.RM.w = malloc(256 * sizeof(WREGS));
-	Mod_RM.RM.b = malloc(256 * sizeof(BREGS));
-	memset(Mod_RM.reg.w, 0, 256 * sizeof(WREGS));
-	memset(Mod_RM.reg.b, 0, 256 * sizeof(BREGS));
-	memset(Mod_RM.RM.w, 0, 256 * sizeof(WREGS));
-	memset(Mod_RM.RM.b, 0, 256 * sizeof(BREGS));
-}
 
 #define RegWord(ModRM) I.regs.w[Mod_RM.reg.w[ModRM]]
 #define RegByte(ModRM) I.regs.b[Mod_RM.reg.b[ModRM]]
@@ -47,19 +35,19 @@ void init_ModRM_tables(void)
 
 #define PutImmRMWord(ModRM) 				\
 {							\
-	WORD val;					\
+	uint16_t val;					\
 	if (ModRM >= 0xc0)				\
-		FETCHWORD(I.regs.w[Mod_RM.RM.w[ModRM]]) \
+		FETCHuint16_t(I.regs.w[Mod_RM.RM.w[ModRM]]) \
 	else {						\
 		(*GetEA[ModRM])();			\
-		FETCHWORD(val)				\
+		FETCHuint16_t(val)				\
 		WriteWord( EA , val);			\
 	}						\
 }
-	
+
 #define GetRMByte(ModRM) \
 	((ModRM) >= 0xc0 ? I.regs.b[Mod_RM.RM.b[ModRM]] : ReadByte( (*GetEA[ModRM])() ))
-	
+
 #define PutRMByte(ModRM,val)				\
 {							\
 	if (ModRM >= 0xc0)				\
@@ -77,7 +65,7 @@ void init_ModRM_tables(void)
 		WriteByte( EA , FETCH );		\
 	}						\
 }
-	
+
 #define PutbackRMByte(ModRM,val)			\
 {							\
 	if (ModRM >= 0xc0)				\
@@ -87,30 +75,30 @@ void init_ModRM_tables(void)
 }
 
 #define DEF_br8							\
-	UINT32 ModRM = FETCH,src,dst;		\
+	uint32_t ModRM = FETCH,src,dst;		\
 	src = RegByte(ModRM);				\
     dst = GetRMByte(ModRM)
-    
+
 #define DEF_wr16						\
-	UINT32 ModRM = FETCH,src,dst;		\
+	uint32_t ModRM = FETCH,src,dst;		\
 	src = RegWord(ModRM);				\
     dst = GetRMWord(ModRM)
 
 #define DEF_r8b							\
-	UINT32 ModRM = FETCH,src,dst;		\
+	uint32_t ModRM = FETCH,src,dst;		\
 	dst = RegByte(ModRM);				\
     src = GetRMByte(ModRM)
 
 #define DEF_r16w						\
-	UINT32 ModRM = FETCH,src,dst;		\
+	uint32_t ModRM = FETCH,src,dst;		\
 	dst = RegWord(ModRM);				\
     src = GetRMWord(ModRM)
 
 #define DEF_ald8						\
-	UINT32 src = FETCH;					\
-	UINT32 dst = I.regs.b[AL]
+	uint32_t src = FETCH;					\
+	uint32_t dst = I.regs.b[AL]
 
 #define DEF_axd16						\
-	UINT32 src = FETCH; 				\
-	UINT32 dst = I.regs.w[AW];			\
+	uint32_t src = FETCH; 				\
+	uint32_t dst = I.regs.w[AW];			\
     src += (FETCH << 8)

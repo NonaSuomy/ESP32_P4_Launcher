@@ -13,7 +13,6 @@ static void i_or_r16w(void);
 static void i_or_ald8(void);
 static void i_or_axd16(void);
 static void i_push_cs(void);
-static void i_pre_nec(void);
 static void i_adc_br8(void);
 static void i_adc_wr16(void);
 static void i_adc_r8b(void);
@@ -97,8 +96,8 @@ static void i_pop_di(void);
 static void i_pusha(void);
 static void i_popa(void);
 static void i_chkind(void);
-static void i_repnc(void);
-static void i_repc(void);
+/*static void i_repnc(void);
+static void i_repc(void);*/
 static void i_push_d16(void);
 static void i_imul_d16(void);
 static void i_push_d8(void);
@@ -246,7 +245,7 @@ static void i_ffpre(void);
 
 static void i_wait(void);
 
-void (*const nec_instruction[256])(void) =
+void (*nec_instruction[256])(void) =
 {
     i_add_br8,          /* 0x00 */
     i_add_wr16,         /* 0x01 */
@@ -263,7 +262,7 @@ void (*const nec_instruction[256])(void) =
     i_or_ald8,          /* 0x0c */
     i_or_axd16,         /* 0x0d */
     i_push_cs,          /* 0x0e */
-	i_pre_nec			/* 0x0f */, 
+	0, 					/* 0x0f */
     i_adc_br8,          /* 0x10 */
     i_adc_wr16,         /* 0x11 */
     i_adc_r8b,          /* 0x12 */
@@ -348,8 +347,12 @@ void (*const nec_instruction[256])(void) =
     i_popa,             /* 0x61 */
     i_chkind,           /* 0x62 */
     i_invalid,			/* 0x63 */
-    i_repnc,			/* 0x64 */
-    i_repc,				/* 0x65 */
+
+    /*i_repnc,*/		/* 0x64 */
+    /*i_repc,*/			/* 0x65 */
+    0,
+    0,
+
     i_invalid,			/* 0x66 */
     i_invalid,			/* 0x67 */
     i_push_d16,         /* 0x68 */

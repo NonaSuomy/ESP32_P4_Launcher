@@ -39,7 +39,6 @@ static int s_rom_ready;
    each of 159 HBlank intervals per frame: 159 * 4 * 60 = 38,160 Hz. */
 static const uint32_t WS_AUDIO_RATE = 38160;
 
-extern "C" void init_ModRM_tables(void);
 extern "C" void WsAllocateBuffers(void);
 
 void *operator new(size_t n) noexcept { return papp_alloc(n, PAPP_MEM_LARGE, 16); }
@@ -235,7 +234,6 @@ static int play(const char *path)
 
 int main(int argc, char **argv)
 {
-    init_ModRM_tables();
     if (argc > 1) return play(argv[1]);
     papp_pick_cfg_t cfg = { .title="WonderSwan", .root="/sd/roms/ws",
         .extensions=".ws,.wsc" };
