@@ -1,10 +1,8 @@
 /*
- * μedit, a native PAPP2 text editor inspired by vgmoose/vgedit.
+ * μedit, a native PAPP2 text editor for P4 Launcher.
  *
- * The upstream application uses SDL2/Chesto, which are not part of the PAPP2
- * runtime. This port keeps its controller/touch-first text editing workflow,
- * while using P4 Launcher services directly for display, input, and SD files.
- * Original project: https://github.com/vgmoose/vgedit (GPL-3.0-or-later).
+ * It uses P4 Launcher services for display, input, and SD-card files.
+ * Licensed under GPL-3.0-or-later; see LICENSE.
  */
 #include <stdbool.h>
 #include <stdint.h>
