@@ -668,17 +668,20 @@ Include only `papp/papp.h`. The full API, with examples, is in
 | `SYS` | 5 | Logging, time, local time, UTC time, exit, board id, chip revision (v4: picks SIMD code, PIE on v1.x chips, xespv on v3.x), hardware random bytes (v5, also `getentropy`) | `papp_log`, `papp_time_us`, `papp_utc_time`, `papp_exit`, `papp_chip_rev`, `papp_random` |
 | `MEM` | 3 | Tracked allocation from PSRAM, internal or DMA memory; executable code memory for JITs (v2); the slow LP SRAM (v3) | `papp_alloc`, `papp_free`, `papp_code_alloc` |
 | `FS` | 2 | Files, also reachable through stdio with `--libc`; `stat`, `rename`, `rmdir` and folder listing (v2: `opendir`/`readdir`) | `papp_fs()`, `stat`, `opendir` |
-| `DISP` | 4 | Surfaces, scaling, tear-free present, zero-copy present, touch, PPA blits and fills (v4) | `papp_disp_surface_create`, `papp_disp_present`, `papp_disp_blit` |
+| `DISP` | 5 | Surfaces, scaling, tear-free present, zero-copy present, touch, PPA blits and fills (v4), YUV video frames scaled by the PPA (v5) | `papp_disp_surface_create`, `papp_disp_present`, `papp_disp_blit`, `papp_disp_blit_yuv` |
 | `AUDI` | 1 | Push audio streams at any rate, mixed by the launcher | `papp_audio_open`, `papp_audio_write` |
-| `INPT` | 3 | Gamepads, keyboard, events, analog inputs, whether a keyboard is attached (v3) | `papp_input_gamepad`, `papp_input_poll_event`, `papp_input_keyboard` |
+| `INPT` | 6 | Gamepads, keyboard, events, analog inputs, whether a keyboard is attached (v3); joysticks, motion and rumble (v4); wheel range and force feedback (v5); mouse (v6) | `papp_input_gamepad`, `papp_input_poll_event`, `papp_input_rumble`, `papp_input_force`, `papp_input_mouse` |
 | `THRD` | 1 | Up to 16 threads, plus mutexes, semaphores and queues | `papp_thread_create`, `papp_queue_send` |
-| `UI` | 4 | Content browser, message box, menu, volume overlay, Wi-Fi picker | `papp_ui_pick_file`, `papp_ui_menu`, `papp_ui_wifi` |
+| `UI` | 5 | Content browser, message box, menu, volume overlay, Wi-Fi picker; hand-off to another app or to its Store page (v5) | `papp_ui_pick_file`, `papp_ui_menu`, `papp_ui_wifi`, `papp_ui_open_app`, `papp_ui_open_store` |
 | `NET` | 1 | Wi-Fi, sockets, TLS, HTTP(S) | `papp_net()` |
 | `BLE` | 2 | Bluetooth LE central and peripheral; pairing with bonds kept on the SD card, encrypted characteristics, descriptors (v2) | `papp_ble()` |
-| `USBH` | 1 | Raw USB host access: control, bulk and interrupt transfers to devices the launcher's pad drivers don't hold | `papp_usbh()` |
+| `USBH` | 2 | Raw USB host access: control, bulk and interrupt transfers to devices the launcher's pad drivers don't hold; claiming single endpoints (v2) | `papp_usbh()` |
 | `PWR` | 1 | Battery voltage, current and charge; pause charging (Tab5) | `papp_pwr()` |
 | `HIDD` | 1 | The board's USB-C as the app's own USB HID device (keyboard, mouse); DevLink is away meanwhile | `papp_hidd()` |
 | `IRQ` | 1 | The board's free header pins and hardware timers, with interrupts on the core you choose: handled in a thread, or by your own `PAPP_FAST` function inside the interrupt | `papp_irq()`, `papp_irq_thread` |
+| `CODC` | 2 | MP3 and AAC decoders, H.264 through a codec module on the SD card, hardware JPEG decode and encode; demuxer for MP4/MOV/M4A, MP3 and ADTS (v2) | `papp_codc()` |
+| `CAM` | 2 | Camera preview, JPEG photos, H.264 MP4 recording with the microphone; picture controls (v2). Boards with a camera | `papp_cam()` |
+| `ESPN` | 1 | ESP-NOW between boards, through a C6 running the launcher's own C6 firmware | `papp_espn()` |
 
 Interfaces are versioned independently. New functions are only ever appended and the version bumped, and a
 breaking change gets a new id, so older apps keep working. Interfaces can be required or optional: when an
