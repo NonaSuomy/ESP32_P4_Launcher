@@ -1906,7 +1906,12 @@ static bool archive_extension_supported(const char *name)
     ".zip", ".7z", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc", ".gba", ".agb",
     ".pce", ".d64", ".t64", ".tap", ".crt", ".md", ".gen", ".sms", ".gg",
     ".a26", ".a78", ".lnx", ".ws", ".wsc", ".ngp", ".ngc", ".rom", ".iso",
-    ".cue", ".chd", ".adf", ".dsk", ".woz", ".wad", ".pak", ".grp", ".mix"
+    ".cue", ".chd", ".adf", ".dsk", ".woz", ".wad", ".pak", ".grp", ".mix",
+    /* Keep these aligned with archive_content_app_for_path() so ordinary
+     * Archive.org folders can expose files that open in VGE or Media Player. */
+    ".txt", ".text", ".md", ".markdown", ".rst", ".csv", ".json", ".xml", ".html", ".htm",
+    ".css", ".js", ".log", ".ini", ".cfg", ".yaml", ".yml", ".nfo",
+    ".mp4", ".mov", ".m4v", ".m4a", ".mp3", ".aac"
   };
   for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++)
     if (ends_with(name, extensions[i])) return true;
@@ -3845,7 +3850,7 @@ static void archive_directory_load(void)
   g_catalog_failed = false;
   memset(g_list_stats_valid, 0, sizeof(g_list_stats_valid));
   copy_text(g_archive_status, sizeof(g_archive_status), "Loading Archive.org folder...");
-  const int length = http_fetch(g_archive_directory_url, g_remote, REMOTE_BYTES);
+  int length = http_fetch(g_archive_directory_url, g_remote, REMOTE_BYTES);
   if (length < 0) {
     g_catalog_failed = true;
     g_svc->log_printf("launcher_ui Archive.org folder fetch failed (HTTP %d): %s\n",
@@ -3853,7 +3858,23 @@ static void archive_directory_load(void)
     copy_text(g_archive_status, sizeof(g_archive_status), "Archive.org folder unavailable");
     return;
   }
+  /* Archive.org's directory HTML includes stylesheet/script links before the
+   * actual file table. Restrict href parsing to its <pre><table> listing when
+   * present, otherwise adding .html/.css/.js support would surface page chrome
+   * as downloadable files. */
   int cursor = 0;
+  for (int i = 0; i + 4 <= length; ++i) {
+    if (memcmp(g_remote + i, "<pre", 4) == 0) {
+      cursor = i;
+      for (int j = i + 4; j + 6 <= length; ++j) {
+        if (memcmp(g_remote + j, "</pre>", 6) == 0) {
+          length = j;
+          break;
+        }
+      }
+      break;
+    }
+  }
   int href_count = 0, resolved_count = 0;
   char first_href[128] = "";
   while (cursor < length && g_app_count < MAX_APPS) {
