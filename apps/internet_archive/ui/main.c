@@ -81,6 +81,8 @@
 #define DETAIL_ACTIONS_DEFAULT 4
 #define RECIPE_APP_PAPP "/sd/apps/Tools/recipe/recipe.papp"
 #define RECIPE_APP_ID "tool.recipe"
+#define VGE_EDITOR_PAPP "/sd/apps/Tools/vgedit/vgedit.papp"
+#define MEDIA_PLAYER_APP_ID "tool.player"
 #define MAX_ROM_CHOICES 128
 #define ROM_PICKER_VISIBLE_ROWS 6
 #define MAX_DETAIL_FILES 24
@@ -4173,7 +4175,8 @@ static const pax_rom_profile_t *archive_profile_for_record(int index)
       if (normalized_extension[i] >= 'A' && normalized_extension[i] <= 'Z')
         normalized_extension[i] = (char)(normalized_extension[i] + ('a' - 'A'));
   }
-  if (normalized_extension[0] != '\0' && strcmp(normalized_extension, ".zip") != 0) {
+  if (normalized_extension[0] != '\0' && strcmp(normalized_extension, ".zip") != 0 &&
+      strcmp(normalized_extension, ".md") != 0) {
     if (strcmp(normalized_extension, ".nes") == 0) return archive_profile_by_id("nes");
     if (strcmp(normalized_extension, ".gbc") == 0) return archive_profile_by_id("gbc");
     if (strcmp(normalized_extension, ".gg") == 0) return archive_profile_by_id("gg");
@@ -4222,6 +4225,41 @@ static const pax_rom_profile_t *archive_profile_for_record(int index)
    * identified the system ZIP. Recover the mapping from the saved download
    * URL, which includes the collection/archive path and outer ZIP name. */
   return archive_profile_from_url(g_paths[index]);
+}
+
+/* Map downloaded documents and media to installed PAPP2 viewers. Keep this
+ * extension list aligned with VGE Editor and Media Player support. */
+static bool archive_content_app_for_path(const char *path, char *app, size_t app_capacity)
+{
+  if (path == NULL || app == NULL || app_capacity == 0) return false;
+  const char *extension = find_last_char(path, '.');
+  if (extension == NULL || strlen(extension) >= 12) return false;
+  char normalized[12];
+  copy_text(normalized, sizeof(normalized), extension);
+  for (size_t i = 0; normalized[i] != '\0'; ++i)
+    if (normalized[i] >= 'A' && normalized[i] <= 'Z')
+      normalized[i] = (char)(normalized[i] + ('a' - 'A'));
+
+  static const char *const text_extensions[] = {
+    ".txt", ".text", ".md", ".markdown", ".rst", ".csv", ".json", ".xml",
+    ".html", ".htm", ".css", ".js", ".log", ".ini", ".cfg", ".yaml", ".yml", ".nfo"
+  };
+  static const char *const media_extensions[] = {
+    ".mp4", ".mov", ".m4v", ".m4a", ".mp3", ".aac"
+  };
+  for (size_t i = 0; i < sizeof(text_extensions) / sizeof(text_extensions[0]); ++i) {
+    if (strcmp(normalized, text_extensions[i]) == 0) {
+      copy_text(app, app_capacity, VGE_EDITOR_PAPP);
+      return true;
+    }
+  }
+  for (size_t i = 0; i < sizeof(media_extensions) / sizeof(media_extensions[0]); ++i) {
+    if (strcmp(normalized, media_extensions[i]) == 0) {
+      copy_text(app, app_capacity, MEDIA_PLAYER_APP_ID);
+      return true;
+    }
+  }
+  return false;
 }
 
 static const char *archive_rom_folder(const char *id)
@@ -4454,6 +4492,17 @@ static int archive_download_choice(void)
 #endif
 }
 
+static int archive_download_open_choice(void)
+{
+#ifdef INTERNET_ARCHIVE_STANDALONE
+  static const char *const choices[] = { "Download", "Download & Open", "Cancel" };
+  const int selected = papp_ui_menu("Internet Archive", choices, 3, 0);
+  return selected == 2 ? -1 : selected;
+#else
+  return 0;
+#endif
+}
+
 static bool archive_confirm_game_download(void)
 {
 #ifdef INTERNET_ARCHIVE_STANDALONE
@@ -4566,8 +4615,12 @@ static bool archive_queue_prepare_play_selected(void)
   if (item->app[0] == '\0' || item->rom[0] == '\0') {
     const pax_rom_profile_t *profile = archive_profile_from_url(item->url);
     if (profile != NULL && archive_emulator_app_id(profile, item->app, sizeof(item->app)) &&
-        archive_play_path(profile, item->path, item->rom, sizeof(item->rom)))
+        archive_play_path(profile, item->path, item->rom, sizeof(item->rom))) {
       (void)archive_queue_save();
+    } else if (archive_content_app_for_path(item->path, item->app, sizeof(item->app))) {
+      copy_text(item->rom, sizeof(item->rom), item->path);
+      (void)archive_queue_save();
+    }
   }
   if (item->app[0] == '\0' || item->rom[0] == '\0') {
     copy_text(g_archive_status, sizeof(g_archive_status),
@@ -4861,14 +4914,16 @@ static void archive_start_download(int index, bool play,
     copy_text(g_archive_status, sizeof(g_archive_status), "Archive download is not supported by this firmware");
     return;
   }
+  const char *filename = g_archive_filenames[index];
+  if (filename[0] == '\0') filename = g_names[index];
   const pax_rom_profile_t *game_profile = profile != NULL ? profile :
                                            archive_profile_for_record(index);
+  if (game_profile != NULL && !pax_rom_profile_accepts(game_profile, filename))
+    game_profile = NULL;
   if (game_profile != NULL && !archive_confirm_game_download()) {
     copy_text(g_archive_status, sizeof(g_archive_status), "Game download cancelled");
     return;
   }
-  const char *filename = g_archive_filenames[index];
-  if (filename[0] == '\0') filename = g_names[index];
   char safe_name[128];
   copy_text(safe_name, sizeof(safe_name), filename);
   for (size_t i = 0; safe_name[i] != '\0'; i++) {
@@ -4882,7 +4937,7 @@ static void archive_start_download(int index, bool play,
     return;
   }
   char destination[PATH_BYTES];
-  const char *destination_folder = profile != NULL ? archive_rom_folder(profile->id) :
+  const char *destination_folder = game_profile != NULL ? archive_rom_folder(game_profile->id) :
                                   archive_destination(filename);
   if (g_archive_level == ARCHIVE_LEVEL_ZIP && ends_with(filename, ".zip")) {
     const char *outer_name = find_last_char(g_archive_zip_url, '/');
@@ -4906,7 +4961,7 @@ static void archive_start_download(int index, bool play,
   }
   if (play && (archive_queue_pending_count() != 0 || g_archive_download_active)) {
     copy_text(g_archive_status, sizeof(g_archive_status),
-              "Download & Play is available after queued downloads finish");
+              "Open after queued downloads finish");
     return;
   }
   if (g_archive_queue_count >= ARCHIVE_QUEUE_MAX) archive_queue_compact_finished();
@@ -4924,8 +4979,7 @@ static void archive_start_download(int index, bool play,
   item->total_estimated = item->total > 0;
   item->play = play;
   item->state = 0;
-  const pax_rom_profile_t *queue_profile = profile != NULL ? profile :
-                                           archive_profile_for_record(index);
+  const pax_rom_profile_t *queue_profile = game_profile;
   if (queue_profile != NULL) {
     (void)archive_emulator_app_id(queue_profile, item->app, sizeof(item->app));
     if (!archive_play_path(queue_profile, destination, item->rom, sizeof(item->rom)) && play) {
@@ -4934,6 +4988,13 @@ static void archive_start_download(int index, bool play,
                 "Could not determine the ROM path inside this ZIP");
       return;
     }
+  } else if (archive_content_app_for_path(destination, item->app, sizeof(item->app))) {
+    copy_text(item->rom, sizeof(item->rom), destination);
+  } else if (play) {
+    g_archive_queue_count--;
+    copy_text(g_archive_status, sizeof(g_archive_status),
+              "No compatible app is available to open this download");
+    return;
   }
   (void)archive_queue_save();
   (void)archive_queue_start_next();
@@ -4984,20 +5045,24 @@ static void archive_open_selected(void)
     g_selected = 0;
     copy_text(g_archive_status, sizeof(g_archive_status), "Loading ZIP contents...");
   } else {
+    const char *filename = g_archive_filenames[record][0] != '\0' ?
+                           g_archive_filenames[record] : g_names[record];
     const pax_rom_profile_t *profile = archive_profile_for_record(record);
-    if (profile == NULL) {
-      archive_start_download(record, false, NULL);
-      return;
+    if (profile != NULL && !pax_rom_profile_accepts(profile, filename)) profile = NULL;
+    if (profile != NULL) {
+      const int choice = archive_download_choice();
+      if (choice < 0) return;
+      archive_start_download(record, choice == 1, profile);
+    } else {
+      char target[PATH_BYTES];
+      if (archive_content_app_for_path(filename, target, sizeof(target))) {
+        const int choice = archive_download_open_choice();
+        if (choice < 0) return;
+        archive_start_download(record, choice == 1, NULL);
+      } else {
+        archive_start_download(record, false, NULL);
+      }
     }
-    const int choice = archive_download_choice();
-    if (choice < 0) return;
-    const bool play = choice == 1;
-    if (play && profile == NULL) {
-      copy_text(g_archive_status, sizeof(g_archive_status),
-                "No matching emulator was identified for this file");
-      return;
-    }
-    archive_start_download(record, play, profile);
     return;
   }
   g_archive_search_pending = false;
@@ -8086,11 +8151,11 @@ static void poll_archive_download(void)
         g_archive_queue_current < g_archive_queue_count &&
         g_archive_queue[g_archive_queue_current].play && !play_after_download;
     if (g_archive_play_requested) {
-      copy_text(g_archive_status, sizeof(g_archive_status), "Download complete; starting emulator...");
+      copy_text(g_archive_status, sizeof(g_archive_status), "Download complete; opening file...");
       g_open_index = ARCHIVE_ACTION_PLAY;
     } else if (play_unavailable) {
       copy_text(g_archive_status, sizeof(g_archive_status),
-                "Download complete; open the emulator from Home to play it.");
+                "Download complete; open this item from Downloads.");
     }
     g_archive_play_requested = false;
     g_archive_queue_current = -1;
@@ -13008,9 +13073,16 @@ int app_entry(const internet_archive_services_t *svc)
                     g_archive_play_app, g_archive_play_rom);
     const int result = papp_ui_open_app(g_archive_play_app, g_archive_play_rom);
     if (result == PAPP_E_NOT_FOUND) {
-      (void)archive_offer_emulator_store(g_archive_play_app);
+      if (strcmp(g_archive_play_app, MEDIA_PLAYER_APP_ID) == 0) {
+        if (papp_ui_open_store(MEDIA_PLAYER_APP_ID) != PAPP_E_OK)
+          papp_ui_message("Media Player required", "Install Media Player from the Store, then open this download again.");
+      } else if (strncmp(g_archive_play_app, "emu.", 4) == 0) {
+        (void)archive_offer_emulator_store(g_archive_play_app);
+      } else {
+        papp_ui_message("VGE Editor required", "Install VGE Editor at /sd/apps/Tools/vgedit/vgedit.papp, then open this download again.");
+      }
     } else if (result != PAPP_E_OK) {
-      papp_ui_message("Could not launch game", "The emulator could not be opened. Check the Store and try again.");
+      papp_ui_message("Could not open download", "The selected app could not open this file. Check that the file format is supported.");
     }
 #else
     svc->log_printf("Internet Archive: PAPP2 hand-off is not available in this build\n");
