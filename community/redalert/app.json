@@ -1,6 +1,6 @@
 {
   "author": "NonaSuomy",
-  "description": "Command & Conquer: Red Alert, native PAPP2 port with network play, USB mouse/touchpad and analog-stick pointer controls. Game data is not included; place files and saves in /sd/roms/redalert. The app shows setup instructions when required files are missing.",
+  "description": "Red Alert PAPP2 port. Bring your own game files; setup instructions appear when required files are missing.",
   "category": "games",
   "license": "GPL-3.0-or-later",
   "source": "https://github.com/NonaSuomy/Vanilla-Conquer/tree/bcce972e66b95b86a6dfd7e17697ca296bc66486/redalert"
