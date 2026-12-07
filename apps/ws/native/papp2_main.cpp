@@ -35,9 +35,9 @@ static int s_apu_ready;
 static int s_render_ready;
 static int s_rom_ready;
 
-/* The P4 display path presents at 60 Hz. Oswan emits four held samples at
-   each of 159 HBlank intervals per frame: 159 * 4 * 60 = 38,160 Hz. */
-static const uint32_t WS_AUDIO_RATE = 38160;
+/* Oswan advances one WonderSwan frame per 1/75 second. It emits four held
+   samples at each of 159 HBlank intervals: 159 * 4 * 75 = 47,700 Hz. */
+static const uint32_t WS_AUDIO_RATE = 47700;
 
 extern "C" void WsAllocateBuffers(void);
 
@@ -109,7 +109,6 @@ extern "C" void ws_graphics_paint(void)
         memcpy(s_frame + y * LCD_MAIN_W, FrameBuffer + y * SCREEN_WIDTH,
                LCD_MAIN_W * sizeof(uint16_t));
     papp_disp_present_ext(s_surface, s_frame);
-    audio_submit();
 }
 
 static void cleanup(void)
@@ -182,12 +181,13 @@ static int play(const char *path)
         s_rom_ready = 1;
         s_leave_game = 0;
         s_can_exit = 1;
-        /* Queue two emulated frames before playback. The display callback
-           feeds audio at frame boundaries, so this cushion absorbs a slow
-           render/present without letting the mixer empty the stream ring. */
+        /* Queue two emulated frames before playback so rendering startup
+           does not leave the mixer waiting for the first audio samples. */
         papp_audio_pause(s_audio, true);
-        for (int i = 0; i < 2 && !s_leave_game && !papp_exit_requested(); ++i)
+        for (int i = 0; i < 2 && !s_leave_game && !papp_exit_requested(); ++i) {
             WsRun();
+            audio_submit();
+        }
         papp_audio_pause(s_audio, false);
         uint32_t previous = (uint32_t)(papp_time_us() / 1000);
         int menu_was_down = 0, volume_was_down = 0;
@@ -208,6 +208,7 @@ static int play(const char *path)
             menu_was_down = menu_down;
             volume_was_down = volume_down;
             WsRun();
+            audio_submit();
             if (s_leave_game || papp_exit_requested()) break;
             uint32_t now = (uint32_t)(papp_time_us() / 1000);
             uint32_t elapsed = now - previous;
