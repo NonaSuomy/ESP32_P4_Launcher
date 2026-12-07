@@ -1,0 +1,120 @@
+{
+  "version": 2,
+  "app": "redalert",
+  "mode": "download",
+  "archive_dir": "/sd/roms/redalert/incoming",
+  "folders": [
+    "/sd/roms/redalert",
+    "/sd/roms/redalert/aftermath",
+    "/sd/roms/redalert/allied",
+    "/sd/roms/redalert/counterstrike",
+    "/sd/roms/redalert/soviet"
+  ],
+  "requires": [
+    {
+      "path": "/sd/roms/redalert/REDALERT.MIX",
+      "note": "Required Red Alert base game data"
+    },
+    {
+      "path": "/sd/roms/redalert/MAIN.MIX",
+      "note": "Required Red Alert base game data"
+    },
+    {
+      "path": "/sd/roms/redalert/allied/MAIN.MIX",
+      "note": "Optional Allied CD data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/soviet/MAIN.MIX",
+      "note": "Optional Soviet CD data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/counterstrike/",
+      "note": "Optional Counterstrike folder",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/counterstrike/MAIN.MIX",
+      "note": "Optional Counterstrike game data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/EXPAND.MIX",
+      "note": "Optional Counterstrike expansion data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/aftermath/",
+      "note": "Optional Aftermath folder",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/aftermath/MAIN.MIX",
+      "note": "Optional Aftermath game data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/EXPAND2.MIX",
+      "note": "Optional Aftermath expansion data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/HIRES1.MIX",
+      "note": "Optional high-resolution expansion data",
+      "optional": true
+    },
+    {
+      "path": "/sd/roms/redalert/LORES1.MIX",
+      "note": "Optional low-resolution expansion data",
+      "optional": true
+    }
+  ],
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/redalert/REDALERT.MIX — Required Red Alert base game data\n\n/sd/roms/redalert/MAIN.MIX — Required Red Alert base game data\n\n/sd/roms/redalert/allied/MAIN.MIX — Optional Allied CD data\n\n/sd/roms/redalert/soviet/MAIN.MIX — Optional Soviet CD data\n\n/sd/roms/redalert/counterstrike/ — Optional Counterstrike folder\n\n/sd/roms/redalert/counterstrike/MAIN.MIX — Optional Counterstrike game data\n\n/sd/roms/redalert/EXPAND.MIX — Optional Counterstrike expansion data\n\n/sd/roms/redalert/aftermath/ — Optional Aftermath folder\n\n/sd/roms/redalert/aftermath/MAIN.MIX — Optional Aftermath game data\n\n/sd/roms/redalert/EXPAND2.MIX — Optional Aftermath expansion data\n\n/sd/roms/redalert/HIRES1.MIX — Optional high-resolution expansion data\n\n/sd/roms/redalert/LORES1.MIX — Optional low-resolution expansion data",
+  "media": [
+    {
+      "format": "zip-iso9660",
+      "auto_entry": true,
+      "zip_name": "CD2.zip",
+      "iso_name": "CD2.iso",
+      "download_label": "Download base game (Soviet disc)",
+      "files": [
+        {
+          "source": "INSTALL/REDALERT.MIX",
+          "target": "/sd/roms/redalert/REDALERT.MIX",
+          "url": "https://archive.org/download/CCRedAlert/CD2.iso/INSTALL%2FREDALERT.MIX",
+          "size": 25046328
+        },
+        {
+          "source": "MAIN.MIX",
+          "target": "/sd/roms/redalert/MAIN.MIX",
+          "url": "https://archive.org/download/CCRedAlert/CD2.iso/MAIN.MIX",
+          "size": 500577414
+        }
+      ]
+    },
+    {
+      "format": "zip-iso9660",
+      "auto_entry": true,
+      "zip_name": "cncredalertalliedcd1.zip",
+      "iso_name": "CD1.iso",
+      "download_label": "Download Allied disc data (optional)",
+      "files": [
+        {
+          "source": "MAIN.MIX",
+          "target": "/sd/roms/redalert/allied/MAIN.MIX",
+          "optional": true,
+          "url": "https://archive.org/download/CCRedAlert/CD1.iso/MAIN.MIX",
+          "size": 454605294
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://archive.org/download/CCRedAlert",
+      "note": "MIX file members listed by View Contents; ISO/ZIP extraction remains available"
+    }
+  ],
+  "title": "Red Alert"
+}

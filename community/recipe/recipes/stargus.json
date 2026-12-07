@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "app": "stargus",
+  "mode": "processor",
+  "archive_dir": "/sd/roms/stargus/incoming",
+  "folders": [
+    "/sd/roms/stargus/graphics",
+    "/sd/roms/stargus/scripts",
+    "/sd/roms/stargus/sounds",
+    "/sd/roms/stargus/media"
+  ],
+  "requires": [
+    {
+      "path": "/sd/roms/stargus/scripts/stratagus.lua",
+      "note": "Startool-converted game scripts"
+    },
+    {
+      "path": "/sd/roms/stargus/graphics",
+      "note": "Converted palette/graphics tree"
+    },
+    {
+      "path": "/sd/roms/stargus/sounds",
+      "note": "Converted sound tree"
+    },
+    {
+      "path": "/sd/roms/stargus/media/terrain.paxtile",
+      "note": "Generate with prepare_stargus_terrain.py from the converted graphics tree"
+    },
+    {
+      "path": "/sd/roms/stargus/media/menu.paxmenu",
+      "note": "Generate with prepare_stargus_menu.py from the converted game tree"
+    },
+    {
+      "path": "/sd/roms/stargus/media/*.ogg",
+      "optional": true,
+      "note": "Converted menu soundtrack companions, if available"
+    },
+    {
+      "path": "/sd/roms/stargus/media/runtime.paxassets",
+      "note": "Generate with prepare_stargus_sd.py"
+    },
+    {
+      "path": "/sd/roms/stargus/media/stargus_intro.ogg",
+      "note": "Prepared intro soundtrack"
+    }
+  ],
+  "instructions": "HOST COMPUTER REQUIRED: Startool is not an ESP32-P4 program. On Linux, use your own StarCraft data and build/run the upstream startool extractor using the steps in pax-modules/upstream/retroesp32/GUS_GAME_RECIPES.md (Recipe 1). Then run python3 ~/code/pax/pax-recipe/tools/prepare_stargus_sd.py /path/to/converted-stargus-tree. Copy the complete prepared tree, including media/, to /sd/roms/stargus/. Recipe PAX only creates the SD folders and shows these instructions; it does not run startool. Graphics and sound remain as SD data, not in the store executable.",
+  "media": [],
+  "sources": [],
+  "title": "Stargus"
+}

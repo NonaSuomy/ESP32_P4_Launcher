@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "app": "gba",
+  "mode": "local-files",
+  "archive_dir": "/sd/roms/gba/incoming",
+  "folders": [
+    "/sd/roms/gba"
+  ],
+  "requires": [
+    {
+      "path": "/sd/roms/gba/*",
+      "note": ".gba or .agb (ZIP supported)"
+    }
+  ],
+  "instructions": "Choose a GBA game ROM you own or a homebrew release, copy it into the folder below, and use Select game in the launcher.\n\n.gba or .agb (ZIP supported)\n\nFILES / FOLDERS\n\n/sd/roms/gba/* — .gba or .agb (ZIP supported)",
+  "media": [],
+  "sources": [],
+  "title": "Game Boy Advance (gpSP)"
+}

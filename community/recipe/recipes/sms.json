@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "app": "sms",
+  "mode": "local-files",
+  "archive_dir": "/sd/roms/sms/incoming",
+  "folders": [
+    "/sd/roms/sms"
+  ],
+  "requires": [
+    {
+      "path": "/sd/roms/sms/*",
+      "note": ".sms or .gg (ZIP supported)"
+    }
+  ],
+  "instructions": "Choose a compatible game ROM you own or a homebrew release, copy it into the folder below, and use Select game in the launcher.\n\n.sms or .gg (ZIP supported)\n\nFILES / FOLDERS\n\n/sd/roms/sms/* — .sms or .gg (ZIP supported)",
+  "media": [],
+  "sources": [],
+  "title": "Sega Master System"
+}

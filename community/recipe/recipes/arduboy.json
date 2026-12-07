@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "app": "arduboy",
+  "mode": "local-files",
+  "archive_dir": "/sd/roms/arduboy/incoming",
+  "folders": [
+    "/sd/roms/arduboy"
+  ],
+  "requires": [
+    {
+      "path": "/sd/roms/arduboy/*",
+      "note": ".hex or .arduboy game"
+    }
+  ],
+  "instructions": "Copy an Arduboy game you own or a homebrew game into the folder below, then select it in the launcher. Both Intel HEX (.hex) and Ardens .arduboy packages are supported.\n\nFILES / FOLDERS\n\n/sd/roms/arduboy/* — .hex or .arduboy",
+  "media": [],
+  "sources": [],
+  "title": "Arduboy"
+}
