@@ -4454,6 +4454,19 @@ static int archive_download_choice(void)
 #endif
 }
 
+static bool archive_confirm_game_download(void)
+{
+#ifdef INTERNET_ARCHIVE_STANDALONE
+  static const char *const choices[] = { "Continue", "Cancel" };
+  const int selected = papp_ui_menu(
+      "Only download games you own or that are legally free to share. Please support the game makers.",
+      choices, 2, 1);
+  return selected == 0;
+#else
+  return true;
+#endif
+}
+
 static void archive_format_size(char *out, size_t capacity, uint32_t bytes)
 {
   if (bytes < 1024U) {
@@ -4846,6 +4859,12 @@ static void archive_start_download(int index, bool play,
 {
   if (index < 0 || index >= g_app_count || g_svc->archive_download_start == NULL) {
     copy_text(g_archive_status, sizeof(g_archive_status), "Archive download is not supported by this firmware");
+    return;
+  }
+  const pax_rom_profile_t *game_profile = profile != NULL ? profile :
+                                           archive_profile_for_record(index);
+  if (game_profile != NULL && !archive_confirm_game_download()) {
+    copy_text(g_archive_status, sizeof(g_archive_status), "Game download cancelled");
     return;
   }
   const char *filename = g_archive_filenames[index];
