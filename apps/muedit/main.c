@@ -1136,8 +1136,8 @@ static void hide_editor_keyboard(void)
     lv_obj_clear_flag(s_app_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_position_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_status_label, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_height(s_editor_row, s_height - 172);
-    lv_obj_set_height(s_textarea, s_height - 172);
+    lv_obj_set_height(s_editor_row, s_height - 174);
+    lv_obj_set_height(s_textarea, s_height - 174);
     lv_indev_set_group(s_keypad, s_main_group);
     lv_group_focus_obj(s_textarea);
 }
@@ -1155,8 +1155,8 @@ static void show_editor_keyboard(void)
     int keyboard_height = s_height * 0.40;
     lv_obj_set_size(s_keyboard, LV_PCT(100), keyboard_height);
     lv_obj_align(s_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_height(s_editor_row, s_height - keyboard_height - 172);
-    lv_obj_set_height(s_textarea, s_height - keyboard_height - 172);
+    lv_obj_set_height(s_editor_row, s_height - keyboard_height - 174);
+    lv_obj_set_height(s_textarea, s_height - keyboard_height - 174);
     lv_keyboard_set_textarea(s_keyboard, s_textarea);
     lv_indev_set_group(s_keypad, s_main_group);
     lv_group_focus_obj(s_keyboard);
@@ -1270,7 +1270,7 @@ static void build_main_screen(void)
     make_button(editbar, s_main_group, "All", edit_width, button_event, 15, "R3");
 
     s_editor_row = lv_obj_create(s_main_root);
-    lv_obj_set_size(s_editor_row, LV_PCT(100), s_height - 172);
+    lv_obj_set_size(s_editor_row, LV_PCT(100), s_height - 174);
     lv_obj_align(s_editor_row, LV_ALIGN_TOP_LEFT, 0, 110);
     lv_obj_set_style_pad_all(s_editor_row, 0, 0);
     lv_obj_set_style_pad_column(s_editor_row, 0, 0);
@@ -1283,7 +1283,7 @@ static void build_main_screen(void)
 
     s_line_gutter = lv_obj_create(s_editor_row);
     lv_obj_set_width(s_line_gutter, 42);
-    lv_obj_set_height(s_line_gutter, s_height - 172);
+    lv_obj_set_height(s_line_gutter, s_height - 174);
     lv_obj_set_style_pad_all(s_line_gutter, 0, 0);
     lv_obj_set_style_pad_top(s_line_gutter, 8, 0);
     lv_obj_set_style_border_width(s_line_gutter, 0, 0);
@@ -1301,7 +1301,7 @@ static void build_main_screen(void)
 
     s_textarea = lv_textarea_create(s_editor_row);
     lv_obj_set_flex_grow(s_textarea, 1);
-    lv_obj_set_height(s_textarea, s_height - 172);
+    lv_obj_set_height(s_textarea, s_height - 174);
     lv_textarea_set_placeholder_text(s_textarea, "Open a text file or choose New to start editing.");
     lv_textarea_set_max_length(s_textarea, (uint32_t)TEXT_LIMIT);
     lv_obj_set_style_text_font(s_textarea, EDITOR_FONT, 0);
