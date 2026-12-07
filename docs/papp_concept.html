@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The PAPP concept: ESP32-P4 Launcher</title>
+<style>
+:root {
+  --bg: #f7f6f2; --panel: #ffffff; --ink: #1d1f23; --muted: #5c6170; --line: #d9d6cc;
+  --code-bg: #f0eee7; --accent: #2a5bd7;
+  --slow: #c9821b; --slow-bg: #fbf0dc;     /* PSRAM / SLOW */
+  --fast: #11897a; --fast-bg: #dcf3ef;     /* internal SRAM / FAST */
+  --lx: #2a5bd7;   --lx-bg: #e3ebfb;       /* launcher */
+  --app: #8b3fb8;  --app-bg: #f1e4f8;      /* app */
+  --hw: #6b6f7a;   --hw-bg: #ebebee;       /* hardware / IDF */
+  --bad: #c0392b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b; --panel: #1d2026; --ink: #e6e6e3; --muted: #9aa0ad; --line: #343843;
+    --code-bg: #23262d; --accent: #7aa2ff;
+    --slow: #e6a440; --slow-bg: #3a2e18;
+    --fast: #3cc7b4; --fast-bg: #133a35;
+    --lx: #7aa2ff;   --lx-bg: #1d2a47;
+    --app: #c58be6;  --app-bg: #35233f;
+    --hw: #a3a8b3;   --hw-bg: #2a2d33;
+    --bad: #ff7b6b;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.wrap { display: grid; grid-template-columns: 240px minmax(0, 1fr); max-width: 1240px; margin: 0 auto; }
+nav.toc {
+  position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+  padding: 32px 16px 32px 24px; font-size: 14px; border-right: 1px solid var(--line);
+}
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+nav.toc .ver { color: var(--muted); font-size: 12px; margin-bottom: 20px; }
+nav.toc a { display: block; color: var(--muted); text-decoration: none; padding: 4px 0; }
+nav.toc a:hover { color: var(--accent); }
+nav.toc a .n { display: inline-block; width: 22px; color: var(--muted); opacity: .55; font-variant-numeric: tabular-nums; }
+main { padding: 40px 48px 80px; min-width: 0; }
+header.hero { margin-bottom: 40px; }
+header.hero .kicker { text-transform: uppercase; letter-spacing: .12em; font-size: 12px; color: var(--accent); font-weight: 600; }
+h1 { font-size: 40px; line-height: 1.15; margin: 8px 0 16px; letter-spacing: -.01em; }
+.lede { font-size: 19px; color: var(--muted); max-width: 760px; margin: 0; }
+h2 { font-size: 26px; margin: 64px 0 12px; padding-top: 8px; letter-spacing: -.005em; }
+h2 .n { color: var(--accent); margin-right: 10px; font-variant-numeric: tabular-nums; }
+h3 { font-size: 18px; margin: 32px 0 8px; }
+p, li { max-width: 820px; }
+a { color: var(--accent); }
+code { font: 13.5px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; max-width: 900px; }
+pre code { background: none; padding: 0; font-size: 13px; }
+.c { color: var(--muted); }
+.k { color: var(--app); }
+.s { color: var(--fast); }
+table { border-collapse: collapse; width: 100%; max-width: 940px; margin: 12px 0 20px; font-size: 14.5px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; font-size: 13px; }
+tr:last-child td { border-bottom: none; }
+td code { white-space: nowrap; }
+figure { margin: 20px 0 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; max-width: 940px; }
+figure svg { width: 100%; height: auto; display: block; }
+figcaption { color: var(--muted); font-size: 13.5px; margin-top: 12px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; max-width: 940px; margin: 20px 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.card b { display: block; margin-bottom: 4px; }
+.card p { margin: 0; font-size: 14.5px; color: var(--muted); }
+.note { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 16px; border-radius: 0 8px 8px 0; max-width: 900px; margin: 16px 0; font-size: 15px; }
+.note.warn { border-left-color: var(--slow); }
+.pill { display: inline-block; font: 600 12px/1 ui-monospace, Consolas, monospace; padding: 4px 7px; border-radius: 5px; margin: 0 2px; }
+.pill.lx { background: var(--lx-bg); color: var(--lx); }
+.pill.new { background: var(--fast-bg); color: var(--fast); }
+.ifgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; max-width: 940px; margin: 16px 0; }
+.if { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 14px; }
+.if .hd { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+.if .id { font: 700 14px ui-monospace, Consolas, monospace; color: var(--lx); }
+.if .v { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); margin-left: auto; }
+.if p { margin: 0; color: var(--muted); }
+.hero-fig { max-width: 940px; margin: 0 0 8px; }
+footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13.5px; }
+
+/* SVG styling: colours follow the page theme */
+svg text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: var(--ink); }
+svg .mono { font-family: ui-monospace, Consolas, monospace; }
+svg .t-muted { fill: var(--muted); }
+svg .t-sm { font-size: 12px; }
+svg .t-xs { font-size: 10.5px; }
+svg .t-b { font-weight: 700; }
+svg .b-app  { fill: var(--app-bg);  stroke: var(--app); }
+svg .b-lx   { fill: var(--lx-bg);   stroke: var(--lx); }
+svg .b-hw   { fill: var(--hw-bg);   stroke: var(--hw); }
+svg .b-slow { fill: var(--slow-bg); stroke: var(--slow); }
+svg .b-fast { fill: var(--fast-bg); stroke: var(--fast); }
+svg .b-plain{ fill: var(--panel);   stroke: var(--line); }
+svg rect, svg path.box { stroke-width: 1.5; }
+svg .t-app { fill: var(--app); } svg .t-lx { fill: var(--lx); } svg .t-slow { fill: var(--slow); } svg .t-fast { fill: var(--fast); } svg .t-hw { fill: var(--hw); } svg .t-bad { fill: var(--bad); }
+svg .ln { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+svg .ln-lx { stroke: var(--lx); stroke-width: 1.8; fill: none; }
+svg .ln-app { stroke: var(--app); stroke-width: 1.8; fill: none; }
+svg .ln-slow { stroke: var(--slow); stroke-width: 1.8; fill: none; }
+svg .ln-fast { stroke: var(--fast); stroke-width: 1.8; fill: none; }
+svg .ln-bad { stroke: var(--bad); stroke-width: 1.5; fill: none; stroke-dasharray: 4 3; }
+svg .dash { stroke-dasharray: 5 4; }
+svg .ah { fill: var(--muted); } svg .ah-lx { fill: var(--lx); } svg .ah-app { fill: var(--app); } svg .ah-slow { fill: var(--slow); } svg .ah-fast { fill: var(--fast); } svg .ah-bad { fill: var(--bad); }
+
+@media (max-width: 900px) {
+  .wrap { grid-template-columns: 1fr; }
+  nav.toc { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--line); }
+  main { padding: 28px 20px 60px; }
+  h1 { font-size: 32px; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+    <marker id="a-lx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-lx"/></marker>
+    <marker id="a-app" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-app"/></marker>
+    <marker id="a-slow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-slow"/></marker>
+    <marker id="a-fast" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-fast"/></marker>
+    <marker id="a-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah-bad"/></marker>
+  </defs>
+</svg>
+
+<div class="wrap">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">The PAPP concept</div>
+  <div class="ver">ESP32-P4 Launcher 0.41 · ABI 2.0</div>
+  <a href="#why"><span class="n">1</span>Why PAPP</a>
+  <a href="#layers"><span class="n">2</span>Layers</a>
+  <a href="#format"><span class="n">3</span>The .papp v2 file</a>
+  <a href="#load"><span class="n">4</span>Load, relocate, link</a>
+  <a href="#reloc"><span class="n">5</span>Relocation</a>
+  <a href="#ifaces"><span class="n">6</span>Interfaces (the DLL layer)</a>
+  <a href="#services"><span class="n">7</span>The services</a>
+  <a href="#fast"><span class="n">8</span>FAST placement</a>
+  <a href="#lifecycle"><span class="n">9</span>Lifecycle &amp; teardown</a>
+  <a href="#handoff"><span class="n">10</span>App hand-off (UI v5)</a>
+  <a href="#sdk"><span class="n">11</span>SDK &amp; build tools</a>
+  <a href="#devlink"><span class="n">12</span>DevLink deploy</a>
+  <a href="#store"><span class="n">13</span>Home, Store, Community</a>
+  <a href="#sources"><span class="n">14</span>Where to read more</a>
+</nav>
+
+<main>
+<header class="hero">
+  <div class="kicker">giltal/ESP32_P4_Launcher</div>
+  <h1>PAPP: programs that live on the SD card and run from PSRAM</h1>
+  <p class="lede">A <code>.papp</code> is a relocatable program that the launcher loads from the SD card into PSRAM.
+  The launcher patches the program for the address it gets, links it to the services it asks for, and runs
+  it. When the program ends, the launcher frees everything it used. Think of it as a DLL with a <code>main()</code>.
+  This page covers the file format and the loader, then the service layer, the SDK, and how apps reach a board.</p>
+</header>
+
+<figure class="hero-fig">
+<svg viewBox="0 0 900 640" role="img" aria-label="Concept: the same PAPP apps run through one ABI on the launcher of every ESP32-P4 board">
+<rect x="10" y="10" width="880" height="150" rx="12" class="b-app" style="fill-opacity:.55"/>
+<text x="26" y="36" class="t-b t-app">PAPP apps</text><text x="114" y="36" class="t-sm t-muted">one .papp file each, on the SD card: the same binary for every board</text>
+<rect x="20" y="52" width="156" height="92" rx="8" class="b-plain"/>
+<path d="M34 66 h24 l10 10 v34 h-34 z" class="box b-app"/><path d="M58 66 v10 h10" class="ln-app" style="stroke-width:1.2"/>
+<text x="51" y="99" text-anchor="middle" class="mono t-app" style="font-size:8px;font-weight:700">.papp</text>
+<text x="80" y="82" class="t-b" style="font-size:14px">NES</text>
+<text x="80" y="100" class="t-xs mono t-muted">emu.nes</text>
+<text x="80" y="117" class="t-xs t-muted">Emulators</text>
+<text x="34" y="136" class="t-xs t-muted">imports SYS MEM DISP …</text>
+<rect x="196" y="52" width="156" height="92" rx="8" class="b-plain"/>
+<path d="M210 66 h24 l10 10 v34 h-34 z" class="box b-app"/><path d="M234 66 v10 h10" class="ln-app" style="stroke-width:1.2"/>
+<text x="227" y="99" text-anchor="middle" class="mono t-app" style="font-size:8px;font-weight:700">.papp</text>
+<text x="256" y="82" class="t-b" style="font-size:14px">Doom</text>
+<text x="256" y="100" class="t-xs mono t-muted">game.doom</text>
+<text x="256" y="117" class="t-xs t-muted">Games</text>
+<text x="210" y="136" class="t-xs t-muted">imports SYS MEM DISP …</text>
+<rect x="372" y="52" width="156" height="92" rx="8" class="b-plain"/>
+<path d="M386 66 h24 l10 10 v34 h-34 z" class="box b-app"/><path d="M410 66 v10 h10" class="ln-app" style="stroke-width:1.2"/>
+<text x="403" y="99" text-anchor="middle" class="mono t-app" style="font-size:8px;font-weight:700">.papp</text>
+<text x="432" y="82" class="t-b" style="font-size:14px">Media Player</text>
+<text x="432" y="100" class="t-xs mono t-muted">tool.player</text>
+<text x="432" y="117" class="t-xs t-muted">Tools</text>
+<text x="386" y="136" class="t-xs t-muted">imports SYS MEM DISP …</text>
+<rect x="548" y="52" width="156" height="92" rx="8" class="b-plain"/>
+<path d="M562 66 h24 l10 10 v34 h-34 z" class="box b-app"/><path d="M586 66 v10 h10" class="ln-app" style="stroke-width:1.2"/>
+<text x="579" y="99" text-anchor="middle" class="mono t-app" style="font-size:8px;font-weight:700">.papp</text>
+<text x="608" y="82" class="t-b" style="font-size:14px">Synth</text>
+<text x="608" y="100" class="t-xs mono t-muted">edu.synth</text>
+<text x="608" y="117" class="t-xs t-muted">Education</text>
+<text x="562" y="136" class="t-xs t-muted">imports SYS MEM DISP …</text>
+<rect x="724" y="52" width="156" height="92" rx="8" class="b-plain" style="stroke-dasharray:5 4"/>
+<path d="M738 66 h24 l10 10 v34 h-34 z" class="box b-app"/><path d="M762 66 v10 h10" class="ln-app" style="stroke-width:1.2"/>
+<text x="755" y="99" text-anchor="middle" class="mono t-app" style="font-size:8px;font-weight:700">.papp</text>
+<text x="784" y="82" class="t-b" style="font-size:14px">Your app</text>
+<text x="784" y="100" class="t-xs mono t-muted">yourname.app</text>
+<text x="784" y="117" class="t-xs t-muted">Community</text>
+<text x="738" y="136" class="t-xs t-muted">imports SYS MEM DISP …</text>
+<path d="M98.0 160 V188" class="ln-app" marker-end="url(#a-app)"/>
+<path d="M274.0 160 V188" class="ln-app" marker-end="url(#a-app)"/>
+<path d="M450.0 160 V188" class="ln-app" marker-end="url(#a-app)"/>
+<path d="M626.0 160 V188" class="ln-app" marker-end="url(#a-app)"/>
+<path d="M802.0 160 V188" class="ln-app" marker-end="url(#a-app)"/>
+<rect x="10" y="190" width="880" height="62" rx="10" class="b-lx" style="stroke-width:2"/>
+<text x="450" y="214" text-anchor="middle" class="t-b t-lx" style="font-size:16px">PAPP ABI 2.0: one contract, the same on every board</text>
+<text x="450" y="236" text-anchor="middle" class="mono t-xs">SYS · MEM · FS · DISP · AUDI · INPT · THRD · UI · NET · BLE · USBH · PWR · HIDD · IRQ · CODC · CAM · ESPN</text>
+<path d="M98.0 252 V276" class="ln-lx" marker-end="url(#a-lx)"/>
+<path d="M274.0 252 V276" class="ln-lx" marker-end="url(#a-lx)"/>
+<path d="M450.0 252 V276" class="ln-lx" marker-end="url(#a-lx)"/>
+<path d="M626.0 252 V276" class="ln-lx" marker-end="url(#a-lx)"/>
+<path d="M802.0 252 V276" class="ln-lx" marker-end="url(#a-lx)"/>
+<rect x="20" y="278" width="156" height="56" rx="8" class="b-lx"/>
+<text x="98.0" y="300" text-anchor="middle" class="t-b">Launcher</text>
+<text x="98.0" y="319" text-anchor="middle" class="t-xs t-muted">same core, own build</text>
+<rect x="20" y="342" width="156" height="36" rx="8" class="b-hw"/>
+<text x="98.0" y="364" text-anchor="middle" class="t-xs mono">BSP: guition_p4_43</text>
+<path d="M98.0 334 V342" class="ln"/>
+<path d="M98.0 378 V412" class="ln dash"/>
+<rect x="64.0" y="414" width="68" height="106" rx="7" class="b-hw" style="fill:var(--ink);fill-opacity:.85;stroke:var(--hw)"/>
+<rect x="70.0" y="420" width="56" height="94" rx="2" style="fill:var(--lx-bg);stroke:none"/>
+<rect x="78.0" y="432.0" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="93.0" y="432.0" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="108.0" y="432.0" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="78.0" y="447.0" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="93.0" y="447.0" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="108.0" y="447.0" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="78.0" y="462.0" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="93.0" y="462.0" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="108.0" y="462.0" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="78.0" y="477.0" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="93.0" y="477.0" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="108.0" y="477.0" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="78.0" y="492.0" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="93.0" y="492.0" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="108.0" y="492.0" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<text x="98.0" y="545" text-anchor="middle" class="t-b" style="font-size:13.5px">Guition 4.3"</text>
+<text x="98.0" y="563" text-anchor="middle" class="t-xs t-muted">480×800 · ESP32-P4</text>
+<text x="98.0" y="580" text-anchor="middle" class="t-xs t-fast" style="font-weight:600">Supported</text>
+<rect x="196" y="278" width="156" height="56" rx="8" class="b-lx"/>
+<text x="274.0" y="300" text-anchor="middle" class="t-b">Launcher</text>
+<text x="274.0" y="319" text-anchor="middle" class="t-xs t-muted">same core, own build</text>
+<rect x="196" y="342" width="156" height="36" rx="8" class="b-hw"/>
+<text x="274.0" y="364" text-anchor="middle" class="t-xs mono">BSP: guition_p4_7</text>
+<path d="M274.0 334 V342" class="ln"/>
+<path d="M274.0 378 V428" class="ln dash"/>
+<rect x="201.0" y="430" width="146" height="90" rx="7" class="b-hw" style="fill:var(--ink);fill-opacity:.85;stroke:var(--hw)"/>
+<rect x="207.0" y="436" width="134" height="78" rx="2" style="fill:var(--lx-bg);stroke:none"/>
+<rect x="216.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="231.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="246.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="261.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="276.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="291.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="306.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="321.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="216.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="231.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="246.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="261.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="276.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="291.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="306.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="321.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="216.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="231.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="246.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="261.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="276.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="291.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="306.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="321.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="216.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="231.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="246.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="261.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="276.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="291.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="306.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="321.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<text x="274.0" y="545" text-anchor="middle" class="t-b" style="font-size:13.5px">Guition 7"</text>
+<text x="274.0" y="563" text-anchor="middle" class="t-xs t-muted">1024×600 · ESP32-P4</text>
+<text x="274.0" y="580" text-anchor="middle" class="t-xs t-fast" style="font-weight:600">Supported</text>
+<rect x="372" y="278" width="156" height="56" rx="8" class="b-lx"/>
+<text x="450.0" y="300" text-anchor="middle" class="t-b">Launcher</text>
+<text x="450.0" y="319" text-anchor="middle" class="t-xs t-muted">same core, own build</text>
+<rect x="372" y="342" width="156" height="36" rx="8" class="b-hw"/>
+<text x="450.0" y="364" text-anchor="middle" class="t-xs mono">BSP: m5stack_tab5</text>
+<path d="M450.0 334 V342" class="ln"/>
+<path d="M450.0 378 V402" class="ln dash"/>
+<rect x="415.0" y="404" width="70" height="116" rx="7" class="b-hw" style="fill:var(--ink);fill-opacity:.85;stroke:var(--hw)"/>
+<rect x="421.0" y="410" width="58" height="104" rx="2" style="fill:var(--lx-bg);stroke:none"/>
+<rect x="430.0" y="419.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="445.0" y="419.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="460.0" y="419.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="430.0" y="434.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="445.0" y="434.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="460.0" y="434.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="430.0" y="449.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="445.0" y="449.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="460.0" y="449.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="430.0" y="464.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="445.0" y="464.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="460.0" y="464.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="430.0" y="479.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="445.0" y="479.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="460.0" y="479.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="430.0" y="494.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="445.0" y="494.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="460.0" y="494.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<text x="450.0" y="545" text-anchor="middle" class="t-b" style="font-size:13.5px">M5Stack Tab5</text>
+<text x="450.0" y="563" text-anchor="middle" class="t-xs t-muted">720×1280 · ESP32-P4</text>
+<text x="450.0" y="580" text-anchor="middle" class="t-xs t-fast" style="font-weight:600">Supported</text>
+<rect x="548" y="278" width="156" height="56" rx="8" class="b-lx"/>
+<text x="626.0" y="300" text-anchor="middle" class="t-b">Launcher</text>
+<text x="626.0" y="319" text-anchor="middle" class="t-xs t-muted">same core, own build</text>
+<rect x="548" y="342" width="156" height="36" rx="8" class="b-hw"/>
+<text x="626.0" y="364" text-anchor="middle" class="t-xs mono">BSP: waveshare_p4_35</text>
+<path d="M626.0 334 V342" class="ln"/>
+<path d="M626.0 378 V438" class="ln dash"/>
+<rect x="569.0" y="440" width="114" height="80" rx="7" class="b-hw" style="fill:var(--ink);fill-opacity:.85;stroke:var(--hw)"/>
+<rect x="575.0" y="446" width="102" height="68" rx="2" style="fill:var(--lx-bg);stroke:none"/>
+<rect x="583.5" y="452.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="598.5" y="452.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="613.5" y="452.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="628.5" y="452.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="643.5" y="452.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="658.5" y="452.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="583.5" y="467.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="598.5" y="467.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="613.5" y="467.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="628.5" y="467.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="643.5" y="467.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="658.5" y="467.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="583.5" y="482.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="598.5" y="482.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="613.5" y="482.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="628.5" y="482.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="643.5" y="482.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="658.5" y="482.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="583.5" y="497.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="598.5" y="497.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="613.5" y="497.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="628.5" y="497.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="643.5" y="497.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="658.5" y="497.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<text x="626.0" y="545" text-anchor="middle" class="t-b" style="font-size:13.5px">Waveshare 3.5"</text>
+<text x="626.0" y="563" text-anchor="middle" class="t-xs t-muted">480×320 · ESP32-P4</text>
+<text x="626.0" y="580" text-anchor="middle" class="t-xs t-slow" style="font-weight:600">Community</text>
+<rect x="724" y="278" width="156" height="56" rx="8" class="b-lx"/>
+<text x="802.0" y="300" text-anchor="middle" class="t-b">Launcher</text>
+<text x="802.0" y="319" text-anchor="middle" class="t-xs t-muted">same core, own build</text>
+<rect x="724" y="342" width="156" height="36" rx="8" class="b-hw"/>
+<text x="802.0" y="364" text-anchor="middle" class="t-xs mono">BSP: elecrow_p4_aio</text>
+<path d="M802.0 334 V342" class="ln"/>
+<path d="M802.0 378 V428" class="ln dash"/>
+<rect x="729.0" y="430" width="146" height="90" rx="7" class="b-hw" style="fill:var(--ink);fill-opacity:.85;stroke:var(--hw)"/>
+<rect x="735.0" y="436" width="134" height="78" rx="2" style="fill:var(--lx-bg);stroke:none"/>
+<rect x="744.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="759.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="774.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="789.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="804.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="819.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="834.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="849.5" y="447.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="744.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="759.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="774.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="789.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="804.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="819.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="834.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="849.5" y="462.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="744.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="759.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="774.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="789.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="804.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="819.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="834.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="849.5" y="477.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="744.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="759.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="774.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="789.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<rect x="804.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--app);fill-opacity:.75;stroke:none"/>
+<rect x="819.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--lx);fill-opacity:.75;stroke:none"/>
+<rect x="834.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--fast);fill-opacity:.75;stroke:none"/>
+<rect x="849.5" y="492.5" width="10" height="10" rx="2.5" style="fill:var(--slow);fill-opacity:.75;stroke:none"/>
+<text x="802.0" y="545" text-anchor="middle" class="t-b" style="font-size:13.5px">Elecrow AIO 7"</text>
+<text x="802.0" y="563" text-anchor="middle" class="t-xs t-muted">1024×600 · ESP32-P4</text>
+<text x="802.0" y="580" text-anchor="middle" class="t-xs t-slow" style="font-weight:600">Community</text>
+<path d="M10 600 H890" style="stroke:var(--line);stroke-width:1"/>
+<text x="450" y="626" text-anchor="middle" class="t-sm">Port the launcher once per board (a <tspan class="mono">boards/&lt;id&gt;/</tspan> package behind <tspan class="mono">bsp.h</tspan>); every app then runs on it unchanged.</text>
+</svg>
+<figcaption>The launcher idea in one picture. Apps are written once against the PAPP ABI and never see a board. Each ESP32-P4 board gets its own build of the same launcher core, which differs only in its board package (panel, touch, audio, buttons, power, radio). The display compositor scales each app's surface to whatever panel the board has: portrait 480×800, 1024×600 or 720×1280.</figcaption>
+</figure>
+
+<!-- 1 -->
+<section id="why">
+<h2><span class="n">1</span>Why PAPP</h2>
+<p>PAPP stands for <b>PSRAM App</b>. The ESP32-P4 can execute code from PSRAM through its caches, so a
+program does not have to live in flash. The usual way to host many large programs on an ESP32 is one firmware
+per program in OTA slots, with a reboot to switch. The launcher replaces that. It treats PSRAM the way a
+desktop OS treats RAM, and the SD card the way it treats a disk.</p>
+<table>
+  <tr><th></th><th>One firmware per program (OTA)</th><th>PAPP</th></tr>
+  <tr><td>Where programs live</td><td>Flash partitions, fixed in advance</td><td>Files on the SD card</td></tr>
+  <tr><td>Adding a program</td><td>Reflash, possibly repartition</td><td>Copy a file (or install from the Store)</td></tr>
+  <tr><td>Switching programs</td><td>Reboot</td><td>Exit back to the launcher, or hand off to the next app</td></tr>
+  <tr><td>Size limit</td><td>Partition size</td><td>Free PSRAM (the loader accepts up to 24 MB image + <code>.bss</code>)</td></tr>
+  <tr><td>Another board</td><td>A build per board</td><td>The same <code>.papp</code> runs on every supported board; only the launcher is ported</td></tr>
+  <tr><td>Cleanup</td><td>The reboot does it</td><td>The launcher tracks and frees what the app used</td></tr>
+</table>
+<div class="cards">
+  <div class="card"><b>Relocatable</b><p>No fixed load address. A host tool turns the linker's relocations into a compact table. The loader patches the image wherever it lands.</p></div>
+  <div class="card"><b>Imports by name</b><p>The app lists interfaces by four-character id (<code>DISP</code>, <code>AUDI</code>…). The loader fills in a pointer to each function table.</p></div>
+  <div class="card"><b>Never touches hardware</b><p>Apps include no ESP-IDF headers and never see a board name. Everything goes through the launcher.</p></div>
+  <div class="card"><b>Can't leave a mess</b><p>Memory, files, threads, surfaces, sockets and interrupts are tracked per run and reclaimed at exit, even when the app is stopped by force.</p></div>
+</div>
+</section>
+
+<!-- 2 -->
+<section id="layers">
+<h2><span class="n">2</span>Layers: app, launcher, board, hardware</h2>
+<p>Two rules keep the system portable. <b>Apps see only the ABI</b> (<code>papp_abi.h</code> through <code>papp/papp.h</code>).
+<b>The launcher core sees only the BSP contract</b> (<code>components/bsp/bsp.h</code>). Boards differ in
+panel, touch, codec, buttons, power and radio, and all of that stays below the BSP line.</p>
+<figure>
+<svg viewBox="0 0 900 520" role="img" aria-label="Layer diagram: PAPP apps on top of the ABI, the launcher core on top of the BSP, board packages, then ESP-IDF and the hardware">
+  <!-- app layer -->
+  <rect x="20" y="16" width="860" height="112" rx="10" class="b-app"/>
+  <text x="36" y="40" class="t-b t-app">PAPP apps</text>
+  <text x="140" y="40" class="t-sm t-muted">/sd/apps/&lt;dir&gt;/&lt;name&gt;.papp: board-agnostic binaries</text>
+  <rect x="36" y="54" width="400" height="60" rx="7" class="b-plain"/>
+  <text x="52" y="78" class="t-b">App code (C / C++)</text>
+  <text x="52" y="99" class="t-sm t-muted">emulators · games · tools · education · NetSurf · LVGL…</text>
+  <rect x="452" y="54" width="412" height="60" rx="7" class="b-plain"/>
+  <text x="468" y="78" class="t-b">SDK runtime (linked into the app)</text>
+  <text x="468" y="99" class="t-sm t-muted">crt0 · interface wrappers · libc glue (newlib → FS/MEM/THRD)</text>
+
+  <!-- ABI band -->
+  <rect x="20" y="140" width="860" height="40" rx="6" class="b-lx" style="fill-opacity:.0"/>
+  <text x="450" y="157" text-anchor="middle" class="t-b t-lx mono" style="font-size:13px">PAPP ABI 2.0: interfaces by FOURCC</text>
+  <text x="450" y="173" text-anchor="middle" class="t-xs mono t-muted">SYS MEM FS DISP AUDI INPT THRD UI NET BLE USBH PWR HIDD IRQ CODC CAM ESPN</text>
+
+  <!-- launcher -->
+  <rect x="20" y="192" width="860" height="160" rx="10" class="b-lx"/>
+  <text x="36" y="216" class="t-b t-lx">Launcher core</text>
+  <text x="160" y="216" class="t-sm t-muted">ESP-IDF application in flash (OTA slot), board-agnostic</text>
+  <g class="t-sm">
+    <rect x="36"  y="230" width="160" height="50" rx="6" class="b-plain"/><text x="116" y="251" text-anchor="middle" class="t-b">Loader</text><text x="116" y="268" text-anchor="middle" class="t-xs t-muted">relocate · import · map</text>
+    <rect x="206" y="230" width="160" height="50" rx="6" class="b-plain"/><text x="286" y="251" text-anchor="middle" class="t-b">App Manager</text><text x="286" y="268" text-anchor="middle" class="t-xs t-muted">run · stop · teardown · hand-off</text>
+    <rect x="376" y="230" width="160" height="50" rx="6" class="b-plain"/><text x="456" y="251" text-anchor="middle" class="t-b">Service registry</text><text x="456" y="268" text-anchor="middle" class="t-xs t-muted">lx_services.c + lx_svc_*.c</text>
+    <rect x="546" y="230" width="150" height="50" rx="6" class="b-plain"/><text x="621" y="251" text-anchor="middle" class="t-b">Home (LVGL)</text><text x="621" y="268" text-anchor="middle" class="t-xs t-muted">folders · search · Store</text>
+    <rect x="706" y="230" width="158" height="50" rx="6" class="b-plain"/><text x="785" y="251" text-anchor="middle" class="t-b">DevLink</text><text x="785" y="268" text-anchor="middle" class="t-xs t-muted">USB / TCP dev link</text>
+    <rect x="36"  y="290" width="160" height="48" rx="6" class="b-plain"/><text x="116" y="311" text-anchor="middle" class="t-b">Compositor</text><text x="116" y="327" text-anchor="middle" class="t-xs t-muted">surfaces → PPA → panel</text>
+    <rect x="206" y="290" width="160" height="48" rx="6" class="b-plain"/><text x="286" y="311" text-anchor="middle" class="t-b">Audio engine</text><text x="286" y="327" text-anchor="middle" class="t-xs t-muted">rings → resample → mix</text>
+    <rect x="376" y="290" width="160" height="48" rx="6" class="b-plain"/><text x="456" y="311" text-anchor="middle" class="t-b">Input manager</text><text x="456" y="327" text-anchor="middle" class="t-xs t-muted">USB/BT pads · keys · touch</text>
+    <rect x="546" y="290" width="150" height="48" rx="6" class="b-plain"/><text x="621" y="311" text-anchor="middle" class="t-b">Net · BT · USB</text><text x="621" y="327" text-anchor="middle" class="t-xs t-muted">C6 radio · dongles · host</text>
+    <rect x="706" y="290" width="158" height="48" rx="6" class="b-plain"/><text x="785" y="311" text-anchor="middle" class="t-b">lx_ui · update</text><text x="785" y="327" text-anchor="middle" class="t-xs t-muted">browser · dialogs · OTA</text>
+  </g>
+
+  <!-- BSP band -->
+  <text x="450" y="377" text-anchor="middle" class="t-b mono t-hw" style="font-size:13px">BSP contract: components/bsp/bsp.h</text>
+
+  <!-- boards -->
+  <rect x="20" y="390" width="860" height="56" rx="10" class="b-hw"/>
+  <text x="36" y="413" class="t-b">Board packages</text>
+  <text x="36" y="432" class="t-sm t-muted">boards/&lt;id&gt;/: panel + backlight · touch · codec + amp · SD · buttons · power · C6 link · camera</text>
+
+  <rect x="20" y="456" width="860" height="48" rx="10" class="b-hw" style="fill-opacity:.55"/>
+  <text x="36" y="485" class="t-sm">ESP-IDF 5.5 · FreeRTOS · PPA · JPEG · MIPI-DSI · I2S · USB host · esp_hosted (ESP32-C6 Wi-Fi / BLE)</text>
+
+  <!-- arrows -->
+  <path d="M450 128 V140" class="ln-app" marker-end="url(#a-app)"/>
+  <path d="M450 180 V192" class="ln-lx" marker-end="url(#a-lx)"/>
+  <path d="M450 352 V362" class="ln"/>
+  <path d="M450 380 V390" class="ln" marker-end="url(#a)"/>
+</svg>
+<figcaption>An app calls down through the ABI and nothing else. The launcher owns every driver and every system task, and talks to the board through <code>bsp.h</code> only.</figcaption>
+</figure>
+<p>One app runs at a time. Its main task, <code>papp_main</code>, runs on core 0. The launcher's own tasks keep
+running beside it: present/flip, the audio mixer, input, network and DevLink. They are the only code that touches
+drivers, so an app thread can only ever be blocked on something the launcher owns, never inside a driver. That
+is what makes stopping an app by force safe.</p>
+</section>
+
+<!-- 3 -->
+<section id="format">
+<h2><span class="n">3</span>The <code>.papp</code> v2 file</h2>
+<p>The container is defined in <code>components/papp_abi/include/papp_abi.h</code>, which both the launcher and
+the apps build against. It has four parts:</p>
+<figure>
+<svg viewBox="0 0 900 330" role="img" aria-label="File layout: 64-byte header, SLOW image, optional FAST image, relocation records">
+  <rect x="30" y="30" width="110" height="60" rx="6" class="b-lx"/>
+  <text x="85" y="56" text-anchor="middle" class="t-b">header</text><text x="85" y="75" text-anchor="middle" class="t-xs t-muted">64 B</text>
+  <rect x="140" y="30" width="430" height="60" rx="0" class="b-slow"/>
+  <text x="355" y="56" text-anchor="middle" class="t-b">SLOW image</text><text x="355" y="75" text-anchor="middle" class="t-xs t-muted">.text · .rodata · .init/.fini_array · .data → PSRAM</text>
+  <rect x="570" y="30" width="150" height="60" class="b-fast"/>
+  <text x="645" y="56" text-anchor="middle" class="t-b">FAST image</text><text x="645" y="75" text-anchor="middle" class="t-xs t-muted">optional → SRAM</text>
+  <rect x="720" y="30" width="150" height="60" rx="0" class="b-plain"/>
+  <text x="795" y="56" text-anchor="middle" class="t-b">relocations</text><text x="795" y="75" text-anchor="middle" class="t-xs t-muted">8 B each</text>
+
+  <!-- zoom into SLOW -->
+  <path d="M140 90 L60 140 M570 90 L520 140" class="ln dash"/>
+  <rect x="60" y="140" width="460" height="74" rx="8" class="b-slow" style="fill-opacity:.5"/>
+  <text x="74" y="160" class="t-sm t-b t-slow">inside SLOW (linked at address 0)</text>
+  <rect x="74"  y="170" width="80" height="32" rx="4" class="b-plain"/><text x="114" y="191" text-anchor="middle" class="t-xs mono">.text</text>
+  <rect x="158" y="170" width="120" height="32" rx="4" class="b-plain"/><text x="218" y="185" text-anchor="middle" class="t-xs mono">.rodata</text><text x="218" y="197" text-anchor="middle" class="t-xs t-muted">+ manifest</text>
+  <rect x="282" y="170" width="78" height="32" rx="4" class="b-plain"/><text x="321" y="191" text-anchor="middle" class="t-xs mono">init/fini</text>
+  <rect x="364" y="170" width="142" height="32" rx="4" class="b-plain"/><text x="435" y="185" text-anchor="middle" class="t-xs mono">.data</text><text x="435" y="197" text-anchor="middle" class="t-xs t-muted">imports table first</text>
+
+  <rect x="560" y="140" width="310" height="74" rx="8" class="b-plain"/>
+  <text x="574" y="160" class="t-sm t-b">not stored, only sized</text>
+  <text x="574" y="182" class="t-xs mono">bss_size</text><text x="660" y="182" class="t-xs t-muted">zeroed after SLOW</text>
+  <text x="574" y="202" class="t-xs mono">fast_bss_size</text><text x="660" y="202" class="t-xs t-muted">zeroed after FAST</text>
+
+  <!-- header fields -->
+  <text x="30" y="248" class="t-sm t-b t-lx">papp2_header_t</text>
+  <text x="30" y="270" class="t-xs mono t-muted">magic "PAP2" · fmt_version 1 · header_size 64 · flags · image_size · bss_size · entry_off · imports_off · imports_count</text>
+  <text x="30" y="290" class="t-xs mono t-muted">manifest_off · relocs_count · image_crc32 (SLOW then FAST) · relocs_crc32 · fast_image_size · fast_bss_size · reserved[2]</text>
+  <text x="30" y="314" class="t-xs t-muted">All *_off fields are byte offsets from the start of the SLOW image.</text>
+</svg>
+<figcaption>The import table and the manifest live inside the SLOW image (the linker script keeps <code>.papp_manifest</code> in <code>.rodata</code> and <code>.papp_imports</code> at the start of <code>.data</code>), so they are relocated and loaded with the rest.</figcaption>
+</figure>
+
+<h3>The manifest</h3>
+<p><code>PAPP_MANIFEST(...)</code> puts a <code>papp_manifest_t</code> in the image. The launcher, the Store and
+the community check read it without running anything.</p>
+<table>
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>magic</code></td><td><code>"MANF"</code></td></tr>
+  <tr><td><code>sdk_version</code></td><td>The <code>PAPP_SDK_VERSION</code> the app was built with</td></tr>
+  <tr><td><code>id[32]</code></td><td>Unique id such as <code>demo.bounce</code>. Ids starting with <code>emu.</code>, <code>game.</code>, <code>test.</code>, <code>sys.</code> or <code>lx.</code> are reserved for the project.</td></tr>
+  <tr><td><code>name[32]</code></td><td>Name on the home screen</td></tr>
+  <tr><td><code>version[16]</code></td><td><code>PAPP_APP_VERSION</code>, which comes from the <code>version.txt</code> beside the app's sources. The Store compares it with the catalogue's version.</td></tr>
+  <tr><td><code>main_stack</code></td><td>Bytes; 0 = 16 KB. Stacks over 32 KB go to PSRAM.</td></tr>
+  <tr><td><code>flags</code></td><td><code>PAPP_MF_STACK_PSRAM</code> (stack in PSRAM), <code>PAPP_MF_HIDDEN</code> (developer app: shown only with <i>Show developer apps</i>)</td></tr>
+</table>
+</section>
+
+<!-- 4 -->
+<section id="load">
+<h2><span class="n">4</span>Load, relocate, link</h2>
+<p>All of this happens in <code>load_image()</code> and <code>lx_app_launch()</code> in
+<code>components/lx_loader/lx_app.c</code>. The order below follows the code.</p>
+<figure>
+<svg viewBox="0 0 900 640" role="img" aria-label="Load flow from SD card to running app">
+  <!-- left column: steps -->
+  <g>
+    <rect x="20" y="16" width="370" height="54" rx="8" class="b-plain"/>
+    <text x="36" y="38" class="t-b">1 · Read and check the header</text>
+    <text x="36" y="58" class="t-xs t-muted">magic PAP2, format 1, size 64, sizes sane (≤ 24 MB)</text>
+
+    <rect x="20" y="86" width="370" height="66" rx="8" class="b-fast"/>
+    <text x="36" y="108" class="t-b">2 · Place FAST</text>
+    <text x="36" y="127" class="t-xs t-muted">executable internal SRAM if ≤ CONFIG_LX_APP_FAST_MAX_KB</text>
+    <text x="36" y="143" class="t-xs t-muted">(192 KB default), else right after SLOW in PSRAM</text>
+
+    <rect x="20" y="168" width="370" height="66" rx="8" class="b-slow"/>
+    <text x="36" y="190" class="t-b">3 · Allocate SLOW, read, zero .bss</text>
+    <text x="36" y="209" class="t-xs t-muted">PSRAM block aligned to a 64 KB MMU page; images streamed</text>
+    <text x="36" y="225" class="t-xs t-muted">from the SD card; image CRC32 checked</text>
+
+    <rect x="20" y="250" width="370" height="66" rx="8" class="b-lx"/>
+    <text x="36" y="272" class="t-b">4 · Map an executable alias</text>
+    <text x="36" y="291" class="t-xs t-muted">esp_mmu_map(EXEC | READ | 32BIT) of the same physical</text>
+    <text x="36" y="307" class="t-xs t-muted">PSRAM: one data view, one instruction view</text>
+
+    <rect x="20" y="332" width="370" height="66" rx="8" class="b-plain"/>
+    <text x="36" y="354" class="t-b">5 · Relocate</text>
+    <text x="36" y="373" class="t-xs t-muted">records streamed in batches of 512, patched against the</text>
+    <text x="36" y="389" class="t-xs t-muted">runtime bases; relocation CRC32 checked</text>
+
+    <rect x="20" y="414" width="370" height="66" rx="8" class="b-lx"/>
+    <text x="36" y="436" class="t-b">6 · Link the imports</text>
+    <text x="36" y="455" class="t-xs t-muted">for each {id, min_version, flags}: lx_svc_find → pointer;</text>
+    <text x="36" y="471" class="t-xs t-muted">REQUIRED missing = refuse with a message</text>
+
+    <rect x="20" y="496" width="370" height="54" rx="8" class="b-plain"/>
+    <text x="36" y="518" class="t-b">7 · Sync the caches</text>
+    <text x="36" y="538" class="t-xs t-muted">write back D-cache, invalidate I-cache (+ fence.i for FAST)</text>
+
+    <rect x="20" y="566" width="370" height="58" rx="8" class="b-app"/>
+    <text x="36" y="588" class="t-b">8 · Start papp_main</text>
+    <text x="36" y="608" class="t-xs t-muted">core 0, prio 5 → _papp_start → constructors → main()</text>
+
+    <path d="M205 70 V86" class="ln" marker-end="url(#a)"/>
+    <path d="M205 152 V168" class="ln" marker-end="url(#a)"/>
+    <path d="M205 234 V250" class="ln" marker-end="url(#a)"/>
+    <path d="M205 316 V332" class="ln" marker-end="url(#a)"/>
+    <path d="M205 398 V414" class="ln" marker-end="url(#a)"/>
+    <path d="M205 480 V496" class="ln" marker-end="url(#a)"/>
+    <path d="M205 550 V566" class="ln" marker-end="url(#a)"/>
+  </g>
+
+  <!-- right column: memory picture -->
+  <text x="450" y="34" class="t-b">SD card</text>
+  <rect x="450" y="44" width="420" height="34" rx="6" class="b-plain"/>
+  <rect x="450" y="44" width="40" height="34" class="b-lx"/>
+  <rect x="490" y="44" width="200" height="34" class="b-slow"/>
+  <rect x="690" y="44" width="80" height="34" class="b-fast"/>
+  <rect x="770" y="44" width="100" height="34" class="b-plain"/>
+  <text x="590" y="66" text-anchor="middle" class="t-xs">SLOW</text>
+  <text x="730" y="66" text-anchor="middle" class="t-xs">FAST</text>
+  <text x="820" y="66" text-anchor="middle" class="t-xs">relocs</text>
+
+  <text x="450" y="128" class="t-b">PSRAM (physical)</text>
+  <rect x="450" y="138" width="420" height="44" rx="6" class="b-plain"/>
+  <rect x="490" y="138" width="200" height="44" class="b-slow"/>
+  <rect x="690" y="138" width="80" height="44" class="b-slow" style="fill-opacity:.45"/>
+  <text x="590" y="164" text-anchor="middle" class="t-xs">SLOW image</text>
+  <text x="730" y="158" text-anchor="middle" class="t-xs">.bss</text><text x="730" y="173" text-anchor="middle" class="t-xs t-muted">zeroed</text>
+  <text x="822" y="164" text-anchor="middle" class="t-xs t-muted">64 KB pages</text>
+  <path d="M590 78 V138" class="ln-slow" marker-end="url(#a-slow)"/>
+
+  <text x="450" y="226" class="t-b">Internal SRAM (MALLOC_CAP_EXEC)</text>
+  <rect x="450" y="236" width="420" height="40" rx="6" class="b-plain"/>
+  <rect x="660" y="236" width="80" height="40" class="b-fast"/>
+  <rect x="740" y="236" width="40" height="40" class="b-fast" style="fill-opacity:.45"/>
+  <text x="700" y="260" text-anchor="middle" class="t-xs">FAST</text>
+  <text x="760" y="260" text-anchor="middle" class="t-xs">bss</text>
+  <path d="M730 78 C 800 120, 800 200, 712 236" class="ln-fast" marker-end="url(#a-fast)"/>
+
+  <text x="450" y="320" class="t-b">Two virtual views of the SLOW block</text>
+  <rect x="450" y="330" width="200" height="54" rx="6" class="b-slow" style="fill-opacity:.5"/>
+  <text x="550" y="352" text-anchor="middle" class="t-sm t-b">data view (buf)</text>
+  <text x="550" y="371" text-anchor="middle" class="t-xs t-muted">loader writes, relocs patch</text>
+  <rect x="670" y="330" width="200" height="54" rx="6" class="b-slow"/>
+  <text x="770" y="352" text-anchor="middle" class="t-sm t-b">exec alias (exec)</text>
+  <text x="770" y="371" text-anchor="middle" class="t-xs t-muted">CPU runs code here</text>
+  <path d="M650 357 H670" class="ln"/>
+  <text x="660" y="400" text-anchor="middle" class="t-xs t-muted">same physical pages</text>
+
+  <text x="450" y="444" class="t-b">Import table (in the app's .data)</text>
+  <g class="mono t-xs">
+    <rect x="450" y="454" width="250" height="24" class="b-plain"/><text x="460" y="470">{ 'SYS ', 1, REQUIRED, ● }</text>
+    <rect x="450" y="478" width="250" height="24" class="b-plain"/><text x="460" y="494">{ 'MEM ', 1, REQUIRED, ● }</text>
+    <rect x="450" y="502" width="250" height="24" class="b-plain"/><text x="460" y="518">{ 'DISP', 3, OPTIONAL, ● }</text>
+    <rect x="450" y="526" width="250" height="24" class="b-plain"/><text x="460" y="542">{ 'CAM ', 1, OPTIONAL, NULL }</text>
+  </g>
+  <rect x="740" y="454" width="130" height="96" rx="8" class="b-lx"/>
+  <text x="805" y="478" text-anchor="middle" class="t-sm t-b">s_registry[]</text>
+  <text x="805" y="498" text-anchor="middle" class="t-xs t-muted">lx_if_sys, lx_if_mem,</text>
+  <text x="805" y="513" text-anchor="middle" class="t-xs t-muted">lx_if_disp, …</text>
+  <text x="805" y="534" text-anchor="middle" class="t-xs t-muted">(no CAM on this board)</text>
+  <path d="M740 470 H704" class="ln-lx" marker-end="url(#a-lx)"/>
+  <path d="M740 494 H704" class="ln-lx" marker-end="url(#a-lx)"/>
+  <path d="M740 518 H704" class="ln-lx" marker-end="url(#a-lx)"/>
+  <text x="450" y="580" class="t-xs t-muted">● = pointer to the launcher's function table, written by the loader.</text>
+  <text x="450" y="597" class="t-xs t-muted">An absent OPTIONAL interface stays NULL; the SDK wrapper then</text>
+  <text x="450" y="613" class="t-xs t-muted">returns an error such as PAPP_E_UNSUPPORTED instead of crashing.</text>
+</svg>
+<figcaption>Load path in <code>lx_app.c</code>. The CRCs (image and relocations) catch a corrupt file before any app code runs. Quake, as an example, loads in about 70 ms: 50 ms reading and 20 ms for 2,332 relocations.</figcaption>
+</figure>
+<p>Once the image is ready, <code>lx_app_launch()</code> reads the manifest. It allocates the main stack: 16 KB by
+default, in internal RAM up to 32 KB, and in PSRAM above that or with <code>PAPP_MF_STACK_PSRAM</code>. It writes a
+crash record holding the exec base and region sizes into <code>.noinit</code> memory, and creates the
+<code>papp_main</code> task. The SDK's <code>_papp_start(argc, argv)</code> (<code>runtime/crt0.c</code>) runs
+<code>papp_rt_init</code>, the <code>.init_array</code> constructors, then <code>main()</code>, and the
+<code>.fini_array</code> destructors once <code>main</code> returns or <code>papp_exit()</code> long-jumps out.
+<code>argv[0]</code> is the app's path; an optional argument, such as a ROM path, comes as <code>argv[1]</code>.</p>
+<div class="note">If the board resets because of a panic while an app runs, the crash record survives the reset. The home
+screen then names the app, and <code>papp_dev.py crash --elf app.elf</code> turns the saved addresses into
+<code>function:line</code> using the app's ELF.</div>
+</section>
+
+<!-- 5 -->
+<section id="reloc">
+<h2><span class="n">5</span>Relocation: what gets patched</h2>
+<p>Apps are compiled with <code>-mcmodel=medany</code>, so references <i>within</i> a region are PC-relative
+(<code>auipc</code>) and need no patching. Two kinds of site do need it: absolute words, such as pointers in data,
+vtables and <code>.init_array</code>, and references that cross between SLOW and FAST, which the loader places at
+unrelated addresses. <code>papp.ld</code> links SLOW at <code>0</code> and FAST at <code>0x10000000</code>, so a
+short <code>jal</code> or branch across regions cannot reach and fails at link time instead of on the board.</p>
+<figure>
+<svg viewBox="0 0 900 250" role="img" aria-label="Relocation record bit layout">
+  <text x="20" y="28" class="t-b">papp2_reloc_t: 8 bytes</text>
+  <text x="20" y="58" class="t-sm mono t-muted">off_type</text>
+  <rect x="110" y="40" width="120" height="30" class="b-lx"/><text x="170" y="60" text-anchor="middle" class="t-xs mono">type (31..28)</text>
+  <rect x="230" y="40" width="120" height="30" class="b-fast"/><text x="290" y="60" text-anchor="middle" class="t-xs mono">FAST site (27)</text>
+  <rect x="350" y="40" width="520" height="30" class="b-plain"/><text x="610" y="60" text-anchor="middle" class="t-xs mono">offset of the site in its region (26..0)</text>
+  <text x="20" y="108" class="t-sm mono t-muted">value</text>
+  <rect x="110" y="90" width="120" height="30" class="b-fast"/><text x="170" y="110" text-anchor="middle" class="t-xs mono">FAST target (31)</text>
+  <rect x="230" y="90" width="640" height="30" class="b-plain"/><text x="550" y="110" text-anchor="middle" class="t-xs mono">link-time target S + A, as an offset into its region</text>
+  <text x="20" y="160" class="t-sm">The site gets <tspan class="mono">region base + value</tspan> (absolute types), or a re-encoded</text>
+  <text x="20" y="180" class="t-sm"><tspan class="mono">auipc</tspan>/<tspan class="mono">lo12</tspan> pair for <tspan class="mono">target − site</tspan> (PC-relative types that cross regions).</text>
+  <text x="20" y="214" class="t-xs t-muted">The host packer emits each PCREL_HI20 before its PCREL_LO12 records; the loader remembers recent deltas in a small ring keyed by the auipc's site.</text>
+</svg>
+</figure>
+<table>
+  <tr><th>#</th><th>Type</th><th>Where it comes from</th><th>Patch</th></tr>
+  <tr><td>1</td><td><code>ABS32</code></td><td>Pointers in data, function tables, <code>.init_array</code></td><td>word = region base + value</td></tr>
+  <tr><td>2–4</td><td><code>HI20</code>, <code>LO12_I</code>, <code>LO12_S</code></td><td><code>lui</code> + <code>addi</code>/load/store absolute addressing</td><td>%hi / %lo of region base + value</td></tr>
+  <tr><td>5</td><td><code>PCREL_HI20</code></td><td>An <code>auipc</code> whose target is in the other region (call or address)</td><td>delta = target − site, %pcrel_hi(delta)</td></tr>
+  <tr><td>6–7</td><td><code>PCREL_LO12_I</code>, <code>_S</code></td><td>The paired low part; <code>value</code> names the <code>auipc</code>'s site</td><td>%pcrel_lo of that delta</td></tr>
+  <tr><td>8</td><td><code>DIFF32</code></td><td>Switch jump tables in SLOW <code>.rodata</code> whose labels are in FAST</td><td>± how far the regions moved apart</td></tr>
+</table>
+<p><code>papp_pack.py</code> does this work on the PC. It reads the ELF's <code>.rela.*</code> sections, which
+are kept by <code>-Wl,-q</code> (<code>--emit-relocs</code>) with <code>--no-relax</code>. It drops what is
+position-independent, converts the rest, and stops the build with a message if it finds something it can't
+express. That keeps the on-device loader small and fast. <code>tests/host/test_reloc.py</code> checks that an
+image relocated this way matches a real link at other addresses.</p>
+</section>
+
+<!-- 6 -->
+<section id="ifaces">
+<h2><span class="n">6</span>Interfaces: the DLL-style layer</h2>
+<p>Each launcher service is an <b>interface</b>, a struct of function pointers that starts with a common
+header:</p>
+<pre><code><span class="k">typedef struct</span> {
+    uint32_t id;        <span class="c">/* FOURCC, e.g. PAPP_FOURCC('D','I','S','P') */</span>
+    uint16_t version;   <span class="c">/* bumped each time functions are appended   */</span>
+    uint16_t size;      <span class="c">/* sizeof the launcher's struct              */</span>
+} papp_iface_hdr_t;
+
+<span class="k">typedef struct</span> {
+    uint32_t    id;
+    uint16_t    min_version;
+    uint16_t    flags;      <span class="c">/* PAPP_IMPORT_REQUIRED | PAPP_IMPORT_OPTIONAL */</span>
+    const void *iface;      <span class="c">/* filled by the loader; NULL if optional and absent */</span>
+} papp_import_t;</code></pre>
+<p>The app never writes this by hand. The SDK runtime (<code>runtime/papp_api.c</code>) declares one import
+table in section <code>.papp_imports</code>, with <code>SYS</code> and <code>MEM</code> required and every other
+interface optional. It wraps each function:</p>
+<pre><code><span class="c">/* papp_api.c, simplified */</span>
+#define UI ((const papp_if_ui_t *)__papp_imports[7].iface)
+
+<span class="k">int</span> papp_ui_open_app(<span class="k">const char</span> *target, <span class="k">const char</span> *arg)
+{
+    <span class="k">if</span> (!UI || UI-&gt;hdr.version &lt; 5 || !UI-&gt;open_app) <span class="k">return</span> PAPP_E_UNSUPPORTED;
+    ...
+}</code></pre>
+<p>A call is one indirect jump through a pointer the loader wrote, with no symbol strings on the device and
+no lookup at call time. On the launcher side, <code>lx_svc_find(id, min_version)</code> looks the id up in
+<code>s_registry[]</code> and returns the table if its version is high enough. A board without a feature leaves
+that interface out of the registry; BLE, for example, is compiled in only on boards with a Bluetooth stack.</p>
+
+<h3>Versioning rules</h3>
+<div class="cards">
+  <div class="card"><b>Append, then bump</b><p>New functions are only ever appended to the end of an interface, and its <code>version</code> goes up. Old apps keep working on new launchers.</p></div>
+  <div class="card"><b>Require or check</b><p>An app that cannot work without a function imports at that <code>min_version</code>, and the loader refuses it cleanly. An app that only prefers the function checks <code>hdr.version</code> at call time, which is what the SDK's wrappers do.</p></div>
+  <div class="card"><b>Breaking = new id</b><p>A change that isn't an append gets a new FOURCC. The launcher may export old and new side by side.</p></div>
+  <div class="card"><b>Every entry is tracked</b><p>Each service function brackets its work with <code>SVC_ENTER</code>/<code>SVC_LEAVE</code> (a busy count), so a forced stop never kills a thread in the middle of a service call.</p></div>
+</div>
+<p>The ABI as a whole reports <code>2.0</code> (<code>SYS.abi_version</code>, "2.0 preview"). The interfaces evolve
+independently under it.</p>
+</section>
+
+<!-- 7 -->
+<section id="services">
+<h2><span class="n">7</span>The services</h2>
+<p>The interfaces exported by launcher 0.41.0 with their current version, from <code>papp_abi.h</code>. Hardware
+that a board lacks makes a call return <code>PAPP_E_UNSUPPORTED</code> or leaves the interface out.</p>
+<div class="ifgrid">
+  <div class="if"><div class="hd"><span class="id">SYS</span><span class="v">v5</span></div><p>Log, time, local/UTC time, exit request, board id, chip revision (picks the SIMD variant), hardware random bytes.</p></div>
+  <div class="if"><div class="hd"><span class="id">MEM</span><span class="v">v3</span></div><p>Tracked allocation by abstract caps <code>FAST</code>/<code>DMA</code>/<code>LARGE</code>; v2 executable code memory for JITs (<code>code_alloc</code>/<code>code_sync</code>); v3 the P4's slow LP RAM.</p></div>
+  <div class="if"><div class="hd"><span class="id">FS</span><span class="v">v2</span></div><p>Files on the SD card (also through stdio with <code>--libc</code>); v2 stat, rename, rmdir, directory listing. Zipped ROMs open transparently.</p></div>
+  <div class="if"><div class="hd"><span class="id">DISP</span><span class="v">v5</span></div><p>Surfaces of any size, scaled and rotated to the panel by the PPA, async double-buffered present, touch in surface coordinates; v3 zero-copy <code>present_ext</code>, v4 PPA <code>blit</code>/<code>fill</code>, v5 <code>blit_yuv</code> for video.</p></div>
+  <div class="if"><div class="hd"><span class="id">AUDI</span><span class="v">v1</span></div><p>Push streams at any rate and format; the launcher resamples and mixes them to the codec's single fixed rate.</p></div>
+  <div class="if"><div class="hd"><span class="id">INPT</span><span class="v">v6</span></div><p>Up to 4 players on USB, Bluetooth and board buttons; keyboard, events; v4 joystick, motion, rumble; v5 wheels with force feedback; v6 mouse.</p></div>
+  <div class="if"><div class="hd"><span class="id">THRD</span><span class="v">v1</span></div><p>Up to 16 threads besides main (abstract priorities, chosen core), mutexes, semaphores, queues, all tracked.</p></div>
+  <div class="if"><div class="hd"><span class="id">UI</span><span class="v">v5</span></div><p>Launcher-drawn content browser, message box, menu (v2), volume (v3), Wi-Fi picker (v4), app hand-off <code>open_app</code>/<code>open_store</code> (v5). <span class="pill new">new in 0.41</span></p></div>
+  <div class="if"><div class="hd"><span class="id">NET</span><span class="v">v1</span></div><p>Wi-Fi via the ESP32-C6, sockets with poll, TLS client, HTTP(S). The first call keeps the radio on for the run.</p></div>
+  <div class="if"><div class="hd"><span class="id">BLE</span><span class="v">v2</span></div><p>Central and peripheral, GATT client and server, advertising; v2 pairing and bonds. On boards with a Bluetooth stack.</p></div>
+  <div class="if"><div class="hd"><span class="id">USBH</span><span class="v">v2</span></div><p>Raw USB host client: claim interfaces the launcher's pad drivers don't hold, control/bulk/interrupt transfers; v2 <code>claim_endpoint</code> claims one endpoint at a time. <span class="pill new">new in 0.41</span></p></div>
+  <div class="if"><div class="hd"><span class="id">PWR</span><span class="v">v1</span></div><p>Battery voltage, current and charge; pause charging (back on at teardown).</p></div>
+  <div class="if"><div class="hd"><span class="id">HIDD</span><span class="v">v1</span></div><p>The board's USB-C as the app's own HID device (keyboard, mouse); DevLink steps aside meanwhile.</p></div>
+  <div class="if"><div class="hd"><span class="id">IRQ</span><span class="v">v1</span></div><p>Free header pins and hardware timers, interrupts on a chosen core: deferred to a thread, or direct into the app's <code>PAPP_FAST</code> handler.</p></div>
+  <div class="if"><div class="hd"><span class="id">CODC</span><span class="v">v2</span></div><p>MP3/AAC built in, H.264 as an SD-card codec module, hardware JPEG; v2 demuxer for MP4/MOV/M4A/MP3/ADTS and <code>set_speed</code>.</p></div>
+  <div class="if"><div class="hd"><span class="id">CAM</span><span class="v">v2</span></div><p>Camera preview, JPEG photos, H.264 MP4 recording with the microphone; v2 picture controls. On boards with a camera.</p></div>
+  <div class="if"><div class="hd"><span class="id">ESPN</span><span class="v">v1</span></div><p>ESP-NOW through the C6, when it runs the launcher's own C6 firmware (<code>…-lx1</code>).</p></div>
+</div>
+<p>Two other things use the same machinery. <b>Codec modules</b> (<code>/sd/launcher/codecs/h264.papp</code>,
+built with <code>papp_build.py --module</code>) are PAPP images the launcher loads on an app's first decoder
+open. Their imports resolve to the same interfaces, so their memory and threads belong to the app's run. Two
+<b>compatibility layers</b> on the SDK let large existing code build unchanged:
+<code>apps/common/odroid</code> (the RetroESP32 emulator cores) and <code>apps/common/v1compat</code> (Doom,
+Quake, Duke Nukem 3D and OpenTyrian with their original PAPP v1 glue).</p>
+</section>
+
+<!-- 8 -->
+<section id="fast">
+<h2><span class="n">8</span>FAST placement: hot code in internal SRAM</h2>
+<p>By default everything runs from PSRAM through the CPU caches (16 KB L1 I-cache, 128 KB L2). For inner loops
+an app tags code and data so that they load into internal SRAM:</p>
+<pre><code><span class="k">PAPP_FAST</span>      <span class="k">void</span> cpu_step(<span class="k">void</span>) { ... }            <span class="c">/* .fast.text, noinline */</span>
+<span class="k">PAPP_FAST_DATA</span> <span class="k">static</span> uint8_t  ram[2048] = { 1 };    <span class="c">/* .fast.data            */</span>
+<span class="k">PAPP_FAST_BSS</span>  <span class="k">static</span> uint16_t line[320];             <span class="c">/* .fast.bss, not stored */</span></code></pre>
+<ul>
+  <li>The loader puts FAST in <code>MALLOC_CAP_EXEC</code> internal SRAM, up to <code>CONFIG_LX_APP_FAST_MAX_KB</code>
+  (192 KB by default). This needs <code>ESP_SYSTEM_PMP_IDRAM_SPLIT</code> off, which leaves heap SRAM executable.</li>
+  <li>If FAST is too big, or no executable SRAM is free, it goes right after SLOW in the same PSRAM block. The
+  app still runs correctly, only slower.</li>
+  <li>Calls and address loads between FAST and SLOW are fine; they are the cross-region relocations of §5.</li>
+  <li>Internal SRAM is also reached through the L1 caches, so the loader writes it back, invalidates the
+  instruction cache and issues <code>fence.i</code>, as it does for PSRAM.</li>
+  <li>FAST is what a direct interrupt handler (IRQ) must live in, and launcher 0.29.2+ lets a JIT sync code it
+  writes into its own <code>PAPP_FAST_BSS</code>. gpSP keeps its GBA iwram and its first 64 KB of JIT code
+  there: Doom II went from 42 to 47 fps.</li>
+</ul>
+<div class="note warn">Internal SRAM is scarce. Apps that fill it can leave the SD driver without DMA buffers. Use FAST for
+inner loops, not whole programs.</div>
+</section>
+
+<!-- 9 -->
+<section id="lifecycle">
+<h2><span class="n">9</span>Lifecycle, exit and teardown</h2>
+<p>The <b>App Manager</b> (<code>manager_task</code> in <code>lx_app.c</code>) owns the run. An app ends in one of
+these ways: <code>main()</code> returns, it calls <code>papp_exit(code)</code>, it is asked to stop (HOME,
+Select+Start held 1 s, the overlay's Quit, DevLink <code>stop</code>), or it crashes.</p>
+<figure>
+<svg viewBox="0 0 900 400" role="img" aria-label="Lifecycle and teardown sequence">
+  <rect x="20" y="20" width="180" height="56" rx="8" class="b-app"/>
+  <text x="110" y="44" text-anchor="middle" class="t-b">app running</text>
+  <text x="110" y="63" text-anchor="middle" class="t-xs t-muted">papp_main + threads</text>
+
+  <rect x="260" y="20" width="200" height="56" rx="8" class="b-plain"/>
+  <text x="360" y="42" text-anchor="middle" class="t-b">exit code</text>
+  <text x="360" y="62" text-anchor="middle" class="t-xs t-muted mono">main() return / papp_exit()</text>
+  <path d="M200 48 H260" class="ln-app" marker-end="url(#a-app)"/>
+
+  <rect x="260" y="104" width="200" height="56" rx="8" class="b-plain"/>
+  <text x="360" y="126" text-anchor="middle" class="t-b">stop request</text>
+  <text x="360" y="146" text-anchor="middle" class="t-xs t-muted">exit_requested() → grace</text>
+  <path d="M200 64 C 230 90, 230 130, 260 132" class="ln-app" marker-end="url(#a-app)"/>
+
+  <rect x="520" y="20" width="360" height="232" rx="10" class="b-lx"/>
+  <text x="536" y="44" class="t-b t-lx">teardown()</text>
+  <g class="t-xs">
+    <text x="536" y="68">1. raise the exit flag: blocking calls give up</text>
+    <text x="536" y="88">2. suspend all app tasks when the service busy count is 0;</text>
+    <text x="552" y="103" class="t-muted">retries every 5 ms, up to 400 times; stuck → reboot</text>
+    <text x="536" y="123">3. delete main task and leftover threads</text>
+    <text x="536" y="143">4. lx_svc_end_run():</text>
+    <text x="552" y="160" class="t-muted">IRQ first · rumble off · tracked allocations · code blocks</text>
+    <text x="552" y="175" class="t-muted">dirs · files · surfaces · audio streams · threads/sync</text>
+    <text x="552" y="190" class="t-muted">ESP-NOW · NET (sockets, rejoin saved Wi-Fi) · BLE · USBH</text>
+    <text x="552" y="205" class="t-muted">PWR (charging back on) · camera · codecs · USB device</text>
+    <text x="536" y="225">5. unmap the exec alias, free SLOW, FAST, stack</text>
+    <text x="536" y="243" class="t-muted">log: "reclaimed N allocations (B bytes) and F files"</text>
+  </g>
+  <path d="M460 48 H520" class="ln" marker-end="url(#a)"/>
+  <path d="M460 132 H520" class="ln" marker-end="url(#a)"/>
+
+  <!-- outcomes -->
+  <rect x="20" y="290" width="200" height="90" rx="8" class="b-plain"/>
+  <text x="120" y="314" text-anchor="middle" class="t-b">any other code</text>
+  <text x="120" y="336" text-anchor="middle" class="t-xs t-muted">back to the home screen</text>
+  <text x="120" y="354" text-anchor="middle" class="t-xs t-muted">(DevLink reports the code)</text>
+
+  <rect x="240" y="290" width="200" height="90" rx="8" class="b-plain"/>
+  <text x="340" y="314" text-anchor="middle" class="t-b mono">PAPP_EXIT_RELAUNCH</text>
+  <text x="340" y="336" text-anchor="middle" class="t-xs t-muted">'RELA': start the same app</text>
+  <text x="340" y="354" text-anchor="middle" class="t-xs t-muted">fresh, no arguments</text>
+  <text x="340" y="370" text-anchor="middle" class="t-xs t-muted">(emulator "Exit game")</text>
+
+  <rect x="460" y="290" width="200" height="90" rx="8" class="b-fast"/>
+  <text x="560" y="314" text-anchor="middle" class="t-b mono">PAPP_EXIT_OPEN_APP</text>
+  <text x="560" y="336" text-anchor="middle" class="t-xs t-muted">'OPEN': start the queued app,</text>
+  <text x="560" y="354" text-anchor="middle" class="t-xs t-muted">or open the Store page (§10)</text>
+
+  <rect x="680" y="290" width="200" height="90" rx="8" class="b-plain" style="stroke:var(--bad)"/>
+  <text x="780" y="314" text-anchor="middle" class="t-b t-bad">panic</text>
+  <text x="780" y="336" text-anchor="middle" class="t-xs t-muted">reset; crash record in</text>
+  <text x="780" y="354" text-anchor="middle" class="t-xs t-muted">.noinit → home shows it,</text>
+  <text x="780" y="370" text-anchor="middle" class="t-xs t-muted">no autostart after it</text>
+
+  <path d="M640 252 L 120 290" class="ln dash" marker-end="url(#a)"/>
+  <path d="M680 252 L 340 290" class="ln dash" marker-end="url(#a)"/>
+  <path d="M720 252 L 560 290" class="ln dash" marker-end="url(#a)"/>
+  <path d="M60 76 V 272 H 860 V 290" class="ln-bad" marker-end="url(#a-bad)"/>
+</svg>
+<figcaption>Teardown in <code>lx_app.c</code> and <code>lx_services.c</code>. Arenas are not needed: every MEM
+allocation goes into a pointer table for the run, and anything still in it at exit is freed and counted as a leak in the log.</figcaption>
+</figure>
+<p>Forced stop is safe because of the <code>SVC_ENTER</code>/<code>SVC_LEAVE</code> busy count. Tasks are suspended
+only at a moment when none of them is inside a service, where one could hold the heap or VFS lock. Blocking
+services such as an audio write, a socket wait or an ESP-NOW receive wait in short slices and return
+<code>PAPP_E_EXIT</code> once the exit flag is up, so the count drains. An app that never polls
+<code>papp_exit_requested()</code> still gets stopped: it is suspended between service calls.</p>
+</section>
+
+<!-- 10 -->
+<section id="handoff">
+<h2><span class="n">10</span>App hand-off (UI v5, launcher 0.41)</h2>
+<p>One app can start another without going through the home screen. A menu app can open an emulator with a ROM,
+for example, or a tool can send the user to the Store page of a codec or a newer version of itself.</p>
+<pre><code><span class="k">int</span> e = papp_ui_open_app(<span class="s">"emu.nes"</span>, <span class="s">"/sd/roms/nes/game.nes"</span>);
+<span class="c">/* returns only on an error: PAPP_E_ARG, PAPP_E_NOT_FOUND, PAPP_E_LIMIT, PAPP_E_UNSUPPORTED (launcher &lt; 0.41) */</span>
+
+papp_ui_open_store(<span class="s">"tool.player"</span>);   <span class="c">/* the home screen opens the Store on that app's page */</span></code></pre>
+<figure>
+<svg viewBox="0 0 900 260" role="img" aria-label="Hand-off sequence">
+  <!-- lanes -->
+  <text x="20" y="30" class="t-b t-app">App A</text>
+  <text x="20" y="110" class="t-b t-lx">Launcher</text>
+  <text x="20" y="200" class="t-b t-app">App B</text>
+  <path d="M100 26 H880 M100 106 H880 M100 196 H880" class="ln dash" style="stroke:var(--line)"/>
+
+  <rect x="110" y="10" width="160" height="34" rx="6" class="b-app"/><text x="190" y="32" text-anchor="middle" class="t-xs mono">open_app(target, arg)</text>
+  <path d="M190 44 V90" class="ln-app" marker-end="url(#a-app)"/>
+  <rect x="110" y="90" width="190" height="36" rx="6" class="b-lx"/><text x="205" y="105" text-anchor="middle" class="t-xs">check id or /sd/apps path,</text><text x="205" y="119" text-anchor="middle" class="t-xs">arg ≤ 255, nothing queued → queue</text>
+  <path d="M300 96 C 330 60, 330 40, 345 32" class="ln-lx" marker-end="url(#a-lx)"/>
+  <rect x="345" y="10" width="160" height="34" rx="6" class="b-app"/><text x="425" y="32" text-anchor="middle" class="t-xs mono">papp_exit('OPEN')</text>
+  <path d="M425 44 V90" class="ln-app" marker-end="url(#a-app)"/>
+  <rect x="380" y="90" width="170" height="36" rx="6" class="b-lx"/><text x="465" y="105" text-anchor="middle" class="t-xs">teardown (reported as 0);</text><text x="465" y="119" text-anchor="middle" class="t-xs">home screen stays away</text>
+  <path d="M550 108 H590" class="ln-lx" marker-end="url(#a-lx)"/>
+  <rect x="590" y="90" width="150" height="36" rx="6" class="b-lx"/><text x="665" y="105" text-anchor="middle" class="t-xs">lx_app_launch(target,</text><text x="665" y="119" text-anchor="middle" class="t-xs">argv[1] = arg)</text>
+  <path d="M665 126 V180" class="ln-lx" marker-end="url(#a-lx)"/>
+  <rect x="590" y="180" width="150" height="34" rx="6" class="b-app"/><text x="665" y="202" text-anchor="middle" class="t-xs">main(argc, argv)</text>
+  <path d="M740 108 H770" class="ln-bad" marker-end="url(#a-bad)"/>
+  <rect x="770" y="90" width="110" height="36" rx="6" class="b-plain" style="stroke:var(--bad)"/><text x="825" y="105" text-anchor="middle" class="t-xs">load fails →</text><text x="825" y="119" text-anchor="middle" class="t-xs">home message box</text>
+  <text x="110" y="244" class="t-xs t-muted">An error found at the check (step 1) comes straight back to App A, which keeps running. Nothing has been torn down yet.</text>
+</svg>
+</figure>
+<ul>
+  <li><b>Target</b>: an app id, matched against the manifests in <code>/sd/apps/&lt;dir&gt;</code> and one folder deep
+  (<code>/sd/apps/&lt;folder&gt;/&lt;dir&gt;</code>), so the app is found wherever the user moved it; or the path of a
+  <code>.papp</code> under <code>/sd/apps/</code>.</li>
+  <li><b>Store request</b>: <code>open_store(id)</code> exits the same way, and the home screen opens the Store on
+  that page, where the user can install or update the app. The request survives only a clean hand-off exit, not a
+  crash or a forced stop.</li>
+  <li>The SDK wrapper does both steps (queue, then <code>papp_exit(PAPP_EXIT_OPEN_APP)</code>), so the call does
+  not return on success.</li>
+</ul>
+</section>
+
+<!-- 11 -->
+<section id="sdk">
+<h2><span class="n">11</span>The SDK and build tools</h2>
+<p><code>papp-sdk/</code> needs only the <code>riscv32-esp-elf</code> toolchain, not an ESP-IDF project.</p>
+<table>
+  <tr><th>Path</th><th>What it is</th></tr>
+  <tr><td><code>include/papp/papp.h</code></td><td>The one header an app includes: manifest macro, placement tags, and the API for every interface. It includes <code>papp_abi.h</code>.</td></tr>
+  <tr><td><code>runtime/crt0.c</code></td><td><code>_papp_start</code>: constructors, <code>main</code>, destructors; <code>papp_exit</code> via setjmp/longjmp, or via THRD on a worker thread</td></tr>
+  <tr><td><code>runtime/papp_api.c</code></td><td>The import table and the C wrappers around each interface</td></tr>
+  <tr><td><code>runtime/libc_glue.c</code>, <code>mini_libc.c</code>, <code>tlsf/</code></td><td>newlib syscalls on FS/MEM/THRD for <code>--libc</code> apps (stdio on the SD card, tracked <code>malloc</code>), a small libc otherwise, and an optional TLSF heap arena</td></tr>
+  <tr><td><code>runtime/module_crt0.c</code></td><td>Entry for codec modules: constructors, no <code>main</code>; fills a <code>papp_codec_module_t</code></td></tr>
+  <tr><td><code>ld/papp.ld</code></td><td>SLOW at 0 (<code>.text .rodata .init/.fini_array .data .bss</code>), FAST at <code>0x10000000</code> (<code>.fast</code>, <code>.fast_bss</code>)</td></tr>
+  <tr><td><code>tools/papp_build.py</code></td><td>Compile + link + pack in one step: <code>--name --src [--inc] [--libc] [--module] [--out]</code>; reads <code>version.txt</code>, copies <code>icon.png</code></td></tr>
+  <tr><td><code>tools/papp_pack.py</code></td><td>ELF → <code>.papp</code>: section images, sizes, import table, manifest, relocations, CRCs (pyelftools)</td></tr>
+</table>
+<figure>
+<svg viewBox="0 0 900 170" role="img" aria-label="Build pipeline">
+  <rect x="10" y="40" width="120" height="50" rx="8" class="b-app"/><text x="70" y="62" text-anchor="middle" class="t-b">.c / .cpp</text><text x="70" y="80" text-anchor="middle" class="t-xs t-muted">+ version.txt</text>
+  <rect x="190" y="40" width="120" height="50" rx="8" class="b-plain"/><text x="250" y="70" text-anchor="middle" class="t-b">.o</text>
+  <rect x="380" y="40" width="140" height="50" rx="8" class="b-plain"/><text x="450" y="62" text-anchor="middle" class="t-b">app.elf</text><text x="450" y="80" text-anchor="middle" class="t-xs t-muted">linked at 0, relocs kept</text>
+  <rect x="600" y="40" width="130" height="50" rx="8" class="b-lx"/><text x="665" y="62" text-anchor="middle" class="t-b">app.papp</text><text x="665" y="80" text-anchor="middle" class="t-xs t-muted">+ icon.png</text>
+  <rect x="790" y="40" width="100" height="50" rx="8" class="b-hw"/><text x="840" y="62" text-anchor="middle" class="t-b">board</text><text x="840" y="80" text-anchor="middle" class="t-xs t-muted">SD card</text>
+  <path d="M130 65 H190" class="ln" marker-end="url(#a)"/><text x="160" y="32" text-anchor="middle" class="t-xs mono t-muted">gcc</text>
+  <path d="M310 65 H380" class="ln" marker-end="url(#a)"/><text x="345" y="32" text-anchor="middle" class="t-xs mono t-muted">ld -T papp.ld -q</text>
+  <path d="M520 65 H600" class="ln-lx" marker-end="url(#a-lx)"/><text x="560" y="32" text-anchor="middle" class="t-xs mono t-lx">papp_pack.py</text>
+  <path d="M730 65 H790" class="ln" marker-end="url(#a)"/><text x="760" y="32" text-anchor="middle" class="t-xs mono t-muted">deploy</text>
+  <text x="10" y="126" class="t-xs mono t-muted">-march=rv32imafc_zicsr_zifencei -mabi=ilp32f -mcmodel=medany -Os -ffunction-sections -fdata-sections</text>
+  <text x="10" y="146" class="t-xs mono t-muted">-nostartfiles -Wl,--gc-sections -Wl,--no-relax -Wl,-q   (+ newlib with --libc, else -nostdlib)</text>
+</svg>
+<figcaption>Section sizes, the entry point, the import table and the manifest all come from the ELF, so nothing is sized by hand.</figcaption>
+</figure>
+<h3>A complete app</h3>
+<pre><code>#include <span class="s">"papp/papp.h"</span>
+
+PAPP_MANIFEST(.id = <span class="s">"demo.bounce"</span>, .name = <span class="s">"Bounce"</span>, .version = PAPP_APP_VERSION, .main_stack = 16384);
+
+<span class="k">int</span> main(<span class="k">int</span> argc, <span class="k">char</span> **argv)
+{
+    papp_surface_cfg_t cfg = { .width = 320, .height = 240, .format = PAPP_PIXFMT_RGB565,
+                               .scale = PAPP_SCALE_FIT_ASPECT, .buffers = 2 };
+    papp_surface_t *s = papp_disp_surface_create(&amp;cfg);
+    <span class="k">if</span> (!s) <span class="k">return</span> 1;
+    <span class="k">while</span> (!papp_exit_requested()) {
+        <span class="k">int</span> stride;
+        uint16_t *px = papp_disp_lock(s, &amp;stride);
+        <span class="c">/* draw 320x240; the launcher fits it to whatever panel this board has */</span>
+        papp_disp_present(s);
+    }
+    <span class="k">return</span> 0;   <span class="c">/* anything left open is reclaimed anyway */</span>
+}</code></pre>
+<pre><code>python papp-sdk/tools/papp_build.py --name bounce --src apps/bounce/main.c
+python tools/papp_dev.py --port COM9 deploy build/apps/bounce/bounce.papp --timeout 20</code></pre>
+<p>The full Bounce example in the README, which also draws a moving square, builds to a 944-byte image. Larger
+apps use a small <code>build.py</code> that calls <code>papp_build</code>, and <code>apps/build_all.py</code>
+builds every app folder that has one.</p>
+</section>
+
+<!-- 12 -->
+<section id="devlink">
+<h2><span class="n">12</span>DevLink: deploy without touching the board</h2>
+<p>DevLink is a framed, CRC-protected protocol over the board's USB-Serial-JTAG, or over TCP port 3234 when
+Settings → Wi-Fi → DevLink is turned on (off by default, paired with a 6-digit PIN). Frames look like
+<code>0xA5 'D' | type | flags | seq | len | payload | crc32</code>, so logs and file data never mix. The host tool
+is <code>tools/papp_dev.py</code>.</p>
+<figure>
+<svg viewBox="0 0 900 150" role="img" aria-label="deploy steps">
+  <g>
+    <rect x="10"  y="40" width="150" height="56" rx="8" class="b-plain"/><text x="85" y="64" text-anchor="middle" class="t-b">PUT</text><text x="85" y="83" text-anchor="middle" class="t-xs t-muted">temp name, CRC, rename</text>
+    <rect x="190" y="40" width="160" height="56" rx="8" class="b-plain"/><text x="270" y="64" text-anchor="middle" class="t-b">→ /sd/apps/&lt;name&gt;/</text><text x="270" y="83" text-anchor="middle" class="t-xs t-muted">.papp + icon.png</text>
+    <rect x="380" y="40" width="140" height="56" rx="8" class="b-lx"/><text x="450" y="64" text-anchor="middle" class="t-b">RUN path args</text><text x="450" y="83" text-anchor="middle" class="t-xs t-muted">loader as in §4</text>
+    <rect x="550" y="40" width="160" height="56" rx="8" class="b-plain"/><text x="630" y="64" text-anchor="middle" class="t-b">LOG frames</text><text x="630" y="83" text-anchor="middle" class="t-xs t-muted">streamed to the PC</text>
+    <rect x="740" y="40" width="150" height="56" rx="8" class="b-app"/><text x="815" y="64" text-anchor="middle" class="t-b">EVENT app_exit</text><text x="815" y="83" text-anchor="middle" class="t-xs t-muted">= process exit code</text>
+    <path d="M160 68 H190" class="ln" marker-end="url(#a)"/><path d="M350 68 H380" class="ln" marker-end="url(#a)"/><path d="M520 68 H550" class="ln" marker-end="url(#a)"/><path d="M710 68 H740" class="ln" marker-end="url(#a)"/>
+  </g>
+  <text x="10" y="130" class="t-xs t-muted">deploy = all of this in one command; exit code 124 on timeout. An app already moved into a folder is found and updated there.</text>
+</svg>
+</figure>
+<table>
+  <tr><th>Command</th><th>Use</th></tr>
+  <tr><td><code>deploy app.papp [--timeout s] [-- args]</code></td><td>Upload, run, stream logs, return the app's exit code</td></tr>
+  <tr><td><code>shot out.png</code></td><td>Screenshot of the visible framebuffer, in landscape</td></tr>
+  <tr><td><code>input pad A+START</code>, <code>input key ENTER</code>, <code>input text "hi"</code>, <code>--inject 500:pad:A</code></td><td>Press buttons and type without touching the board, also timed during a <code>deploy</code></td></tr>
+  <tr><td><code>crash --elf app.elf</code></td><td>The last crash record, resolved to source lines</td></tr>
+  <tr><td><code>info ls stat put get rm mkdir mv run stop status log reboot</code></td><td>Files, state and logs; every command also sets the board clock from the PC</td></tr>
+  <tr><td><code>--host IP --token PIN</code></td><td>Same commands over the network (<code>pin</code> reads the PIN over USB)</td></tr>
+</table>
+</section>
+
+<!-- 13 -->
+<section id="store">
+<h2><span class="n">13</span>Home screen, Store and Community</h2>
+<figure>
+<svg viewBox="0 0 900 300" role="img" aria-label="How apps reach the board: developer release, community PR, Store, home screen">
+  <rect x="10" y="20" width="200" height="70" rx="8" class="b-app"/>
+  <text x="110" y="45" text-anchor="middle" class="t-b">Project apps</text>
+  <text x="110" y="64" text-anchor="middle" class="t-xs t-muted">apps/ + apps/store.json</text>
+  <text x="110" y="79" text-anchor="middle" class="t-xs t-muted">make_apps_release.py --publish</text>
+
+  <rect x="10" y="120" width="200" height="80" rx="8" class="b-app" style="fill-opacity:.5"/>
+  <text x="110" y="145" text-anchor="middle" class="t-b">Community apps</text>
+  <text x="110" y="164" text-anchor="middle" class="t-xs t-muted">PR: community/&lt;dir&gt;/ .papp + icon</text>
+  <text x="110" y="179" text-anchor="middle" class="t-xs t-muted">+ app.json, checked by CI</text>
+  <text x="110" y="193" text-anchor="middle" class="t-xs t-muted">(no source needed)</text>
+
+  <rect x="290" y="60" width="200" height="90" rx="8" class="b-plain"/>
+  <text x="390" y="86" text-anchor="middle" class="t-b">"apps" pre-release</text>
+  <text x="390" y="106" text-anchor="middle" class="t-xs t-muted">apps.json catalogue</text>
+  <text x="390" y="121" text-anchor="middle" class="t-xs t-muted">.papp · icons · codec modules</text>
+  <text x="390" y="136" text-anchor="middle" class="t-xs t-muted">gamepads.txt</text>
+
+  <rect x="570" y="20" width="310" height="150" rx="10" class="b-lx"/>
+  <text x="586" y="44" class="t-b t-lx">Store (first home tile)</text>
+  <text x="586" y="66" class="t-xs">categories · app pages · Install / Update / Remove</text>
+  <text x="586" y="84" class="t-xs">Update when the catalogue version &gt; the card's</text>
+  <text x="586" y="102" class="t-xs">"needs": ["h264"] → codec into /sd/launcher/codecs</text>
+  <text x="586" y="120" class="t-xs">Community: author shown, marked not reviewed,</text>
+  <text x="586" y="136" class="t-xs t-muted">never part of "Install all"</text>
+  <text x="586" y="156" class="t-xs t-muted">icons cached in /sd/launcher/store</text>
+
+  <rect x="570" y="200" width="310" height="86" rx="10" class="b-hw"/>
+  <text x="586" y="224" class="t-b">SD card → home screen</text>
+  <text x="586" y="244" class="t-xs mono">/sd/apps/&lt;dir&gt;/&lt;name&gt;.papp + icon.png</text>
+  <text x="586" y="262" class="t-xs mono">/sd/apps/&lt;folder&gt;/&lt;dir&gt;/… = a folder of apps</text>
+  <text x="586" y="279" class="t-xs t-muted">Emulators · Games · Education · Community …</text>
+
+  <path d="M210 55 C 250 55, 250 90, 290 95" class="ln" marker-end="url(#a)"/>
+  <path d="M210 160 C 250 160, 250 125, 290 120" class="ln" marker-end="url(#a)"/>
+  <text x="390" y="170" text-anchor="middle" class="t-xs t-muted">community: merge → CI publishes</text>
+  <path d="M490 105 H570" class="ln-lx" marker-end="url(#a-lx)"/><text x="530" y="98" text-anchor="middle" class="t-xs t-muted">HTTPS</text>
+  <path d="M725 170 V200" class="ln-lx" marker-end="url(#a-lx)"/>
+  <path d="M110 200 V 250 H 570" class="ln dash" marker-end="url(#a)"/>
+  <text x="340" y="242" text-anchor="middle" class="t-xs t-muted">or: papp_dev.py deploy / copy the file onto the card</text>
+</svg>
+</figure>
+<ul>
+  <li><b>Home screen</b> (LVGL, <code>launcher/main/home.c</code>): an app tile for each <code>.papp</code> in
+  <code>/sd/apps/&lt;dir&gt;/</code>. A directory with no <code>.papp</code> becomes a folder, one level deep, with
+  its own optional <code>icon.png</code>. An app's menu shows its version. There is search across all folders (a USB
+  keyboard letter opens it), and an optional start-at-boot app (<code>/sd/config/autostart.txt</code>).</li>
+  <li><b>Store</b> (<code>launcher/main/store.c</code>, catalogue in <code>components/lx_update/lx_appstore</code>):
+  the first home tile. It reads <code>apps.json</code> from the repository's <code>apps</code> pre-release and
+  installs, updates or removes apps. An app is updated where it is, even after the user moved it; a new app goes
+  to the folder named in the catalogue. The tile counts the updates available, and a UI v5 app can send the user
+  to any app's page.</li>
+  <li><b>Community</b>: anyone can share an app without its source. They open a pull request with
+  <code>community/&lt;dir&gt;/</code> holding the <code>.papp</code> (≤ 4 MB, or an external URL + SHA-256),
+  <code>icon.png</code> and <code>app.json</code> (author, description, category, licence, source link).
+  <code>tools/community.py</code> and a CI check read the manifest. They reject ids that are taken or reserved,
+  hidden apps, versions that don't go up, and imports at an interface version the launcher doesn't have. Once
+  merged, the app appears under Community.</li>
+</ul>
+<div class="note warn">A PAPP is native code without a sandbox: it can do anything the board can, including deleting
+files on the card. That is why the Store names the author of a community app, marks it as not reviewed, and leaves
+it out of <b>Install all</b>.</div>
+</section>
+
+<!-- 14 -->
+<section id="sources">
+<h2><span class="n">14</span>Where to read more</h2>
+<table>
+  <tr><th>File</th><th>For</th></tr>
+  <tr><td><code>components/papp_abi/include/papp_abi.h</code></td><td>The single source of truth: container, relocation records, manifest, every interface and its version history</td></tr>
+  <tr><td><code>papp-sdk/include/papp/papp.h</code></td><td>The app-facing API with examples</td></tr>
+  <tr><td><code>components/lx_loader/lx_app.c</code></td><td>Loader, App Manager, teardown, hand-off, crash record</td></tr>
+  <tr><td><code>components/lx_loader/lx_services.c</code>, <code>lx_svc_*.c</code></td><td>Service registry and the implementation of each interface</td></tr>
+  <tr><td><code>papp-sdk/tools/papp_pack.py</code>, <code>tests/host/test_reloc.py</code></td><td>Relocation rules, checked against real links</td></tr>
+  <tr><td><code>docs/ARCHITECTURE.md</code></td><td>Design and rationale. Parts of it were written as a proposal; where it and the code differ (it describes a TLV manifest and per-app heap arenas, for example), the code above is what runs.</td></tr>
+  <tr><td><code>README.md</code></td><td>Getting started, writing and sharing an app, controls, boards</td></tr>
+</table>
+</section>
+
+<footer>
+Describes launcher 0.41.0 (ABI 2.0, SDK 0.1.0). Interface versions, constants and the load order are taken from the
+code in this repository. When they change, <code>papp_abi.h</code> is the reference.
+</footer>
+</main>
+</div>
+</body>
+</html>
