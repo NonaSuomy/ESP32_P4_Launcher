@@ -17,7 +17,7 @@
 #include "lvgl.h"
 #include "src/misc/lv_text.h"
 
-PAPP_MANIFEST(.id = "tool.muedit", .name = "μedit", .version = PAPP_APP_VERSION,
+PAPP_MANIFEST(.id = "tool.muedit", .name = "muEdit", .version = PAPP_APP_VERSION,
               .main_stack = 32768);
 
 #define TEXT_LIMIT (512u * 1024u)
@@ -26,6 +26,7 @@ PAPP_MANIFEST(.id = "tool.muedit", .name = "μedit", .version = PAPP_APP_VERSION
 #define UNDO_LIMIT 24
 #define UNDO_BYTES_LIMIT (1024u * 1024u)
 #define LINE_NUMBER_TEXT_LIMIT (128u * 1024u)
+#define TOOLBAR_BUTTON_COUNT 15
 #define EDITOR_FONT (&lv_font_unscii_16)
 
 static papp_surface_t *s_surface;
@@ -34,6 +35,9 @@ static lv_indev_t *s_touch;
 static lv_indev_t *s_mouse_indev;
 static lv_indev_t *s_keypad;
 static lv_group_t *s_main_group;
+static lv_obj_t *s_toolbar_buttons[TOOLBAR_BUTTON_COUNT];
+static unsigned s_toolbar_button_count;
+static lv_font_t s_title_font;
 static lv_group_t *s_save_group;
 static lv_group_t *s_overwrite_group;
 static lv_obj_t *s_main_root;
@@ -48,6 +52,7 @@ static lv_obj_t *s_save_keyboard;
 static lv_obj_t *s_overwrite_dialog;
 static lv_obj_t *s_overwrite_path_label;
 static lv_obj_t *s_path_label;
+static lv_obj_t *s_app_label;
 static lv_obj_t *s_status_label;
 static lv_obj_t *s_mouse_cursor;
 static lv_obj_t *s_position_label;
@@ -102,6 +107,29 @@ typedef enum { ACT_NONE, ACT_OPEN, ACT_NEW, ACT_EXIT } pending_action_t;
 static pending_action_t s_pending_action;
 
 static uint32_t tick_ms(void) { return (uint32_t)(papp_time_us() / 1000u); }
+
+/* The pinned Montserrat font omits Greek mu. Reuse its lowercase-u glyph for
+ * the title's mu codepoint so the intended symbol never becomes a tofu box. */
+static bool title_font_get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *dsc,
+                                     uint32_t letter, uint32_t letter_next)
+{
+    (void)font;
+    if (letter != 0x03BC) return false;
+    return lv_font_montserrat_20.get_glyph_dsc(&lv_font_montserrat_20, dsc, 'u', letter_next);
+}
+
+static const void *title_font_get_glyph_bitmap(lv_font_glyph_dsc_t *dsc, lv_draw_buf_t *draw_buf)
+{
+    return lv_font_montserrat_20.get_glyph_bitmap(dsc, draw_buf);
+}
+
+static void init_title_font(void)
+{
+    s_title_font = lv_font_montserrat_20;
+    s_title_font.get_glyph_dsc = title_font_get_glyph_dsc;
+    s_title_font.get_glyph_bitmap = title_font_get_glyph_bitmap;
+    s_title_font.fallback = &lv_font_montserrat_20;
+}
 
 static void flush_display(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
@@ -828,6 +856,11 @@ static lv_obj_t *overwrite_dialog_button(lv_obj_t *parent, const char *text, int
 {
     lv_obj_t *button = lv_button_create(parent);
     lv_obj_set_size(button, 190, 48);
+    lv_obj_set_style_border_width(button, 2, LV_STATE_FOCUSED);
+    lv_obj_set_style_border_color(button, lv_color_hex(0x55D8FF), LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_width(button, 2, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(button, lv_color_hex(0x55D8FF), LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(button, 1, LV_STATE_FOCUSED);
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, text);
     lv_obj_center(label);
@@ -910,6 +943,11 @@ static lv_obj_t *make_button(lv_obj_t *parent, lv_group_t *group, const char *la
 {
     lv_obj_t *button = lv_button_create(parent);
     lv_obj_set_size(button, width, 48);
+    lv_obj_set_style_border_width(button, 2, LV_STATE_FOCUSED);
+    lv_obj_set_style_border_color(button, lv_color_hex(0x55D8FF), LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_width(button, 2, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(button, lv_color_hex(0x55D8FF), LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(button, 1, LV_STATE_FOCUSED);
     lv_obj_set_style_pad_hor(button, 3, 0);
     lv_obj_set_style_pad_column(button, 3, 0);
     lv_obj_set_flex_flow(button, LV_FLEX_FLOW_ROW);
@@ -917,9 +955,11 @@ static lv_obj_t *make_button(lv_obj_t *parent, lv_group_t *group, const char *la
     if (controller_key) {
         bool face = strlen(controller_key) == 1 &&
                     (controller_key[0] == 'A' || controller_key[0] == 'B' ||
-                     controller_key[0] == 'X' || controller_key[0] == 'Y');
+                     controller_key[0] == 'X' || controller_key[0] == 'Y' ||
+                     controller_key[0] == '+' || controller_key[0] == '-');
+        bool capture = strcmp(controller_key, "CAP") == 0;
         lv_obj_t *badge = lv_obj_create(button);
-        lv_obj_set_size(badge, face ? 22 : 24, 22);
+        lv_obj_set_size(badge, face ? 22 : capture ? 31 : 26, 22);
         lv_obj_set_style_radius(badge, face ? LV_RADIUS_CIRCLE : 6, 0);
         lv_obj_set_style_bg_opa(badge, LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_width(badge, 1, 0);
@@ -927,7 +967,7 @@ static lv_obj_t *make_button(lv_obj_t *parent, lv_group_t *group, const char *la
         lv_obj_set_style_pad_all(badge, 0, 0);
         lv_obj_clear_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_t *key = lv_label_create(badge);
-        lv_label_set_text(key, controller_key);
+        lv_label_set_text(key, capture ? "CAP" : controller_key);
         lv_obj_set_style_text_font(key, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(key, lv_color_hex(0xFFFFFF), 0);
         lv_obj_center(key);
@@ -937,6 +977,8 @@ static lv_obj_t *make_button(lv_obj_t *parent, lv_group_t *group, const char *la
     lv_obj_set_style_text_font(text, &lv_font_montserrat_14, 0);
     if (label && strcmp(label, "Insert") == 0) s_insert_text = text;
     if (group) lv_group_add_obj(group, button);
+    if (group == s_main_group && s_toolbar_button_count < TOOLBAR_BUTTON_COUNT)
+        s_toolbar_buttons[s_toolbar_button_count++] = button;
     if (callback) lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, (void *)user_data);
     return button;
 }
@@ -1090,6 +1132,10 @@ static void hide_editor_keyboard(void)
 {
     if (!s_keyboard || lv_obj_has_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN)) return;
     lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_path_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_app_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_position_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_status_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_height(s_editor_row, s_height - 172);
     lv_obj_set_height(s_textarea, s_height - 172);
     lv_indev_set_group(s_keypad, s_main_group);
@@ -1100,6 +1146,12 @@ static void show_editor_keyboard(void)
 {
     if (!s_keyboard) return;
     lv_obj_clear_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+    /* Reserve the bottom area for the keyboard so footer labels never draw
+     * over its last row. The footer is restored when the keyboard closes. */
+    lv_obj_add_flag(s_path_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_app_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_position_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_status_label, LV_OBJ_FLAG_HIDDEN);
     int keyboard_height = s_height * 0.40;
     lv_obj_set_size(s_keyboard, LV_PCT(100), keyboard_height);
     lv_obj_align(s_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
@@ -1114,6 +1166,21 @@ static void keyboard_event(lv_event_t *event)
 {
     if (lv_event_get_code(event) == LV_EVENT_READY || lv_event_get_code(event) == LV_EVENT_CANCEL)
         hide_editor_keyboard();
+}
+
+static void toggle_selection_mode(void)
+{
+    if (!s_selecting) {
+        s_selection_anchor = lv_textarea_get_cursor_pos(s_textarea);
+        s_selecting = true;
+        lv_textarea_set_text_selection(s_textarea, true);
+        set_status("Selection started; move the caret to extend it");
+    } else {
+        s_selecting = false;
+        lv_textarea_clear_selection(s_textarea);
+        set_status("Selection cleared");
+    }
+    selection_update();
 }
 
 static void button_event(lv_event_t *event)
@@ -1132,19 +1199,8 @@ static void button_event(lv_event_t *event)
     else if (action == 7) begin_find();
     else if (action == 8) apply_history(s_undo_pos - 1);
     else if (action == 9) apply_history(s_undo_pos + 1);
-    else if (action == 10) {
-        if (!s_selecting) {
-            s_selection_anchor = lv_textarea_get_cursor_pos(s_textarea);
-            s_selecting = true;
-            lv_textarea_set_text_selection(s_textarea, true);
-            set_status("Selection started; move the caret to extend it");
-        } else {
-            s_selecting = false;
-            lv_textarea_clear_selection(s_textarea);
-            set_status("Selection cleared");
-        }
-        selection_update();
-    } else if (action == 11) copy_selection();
+    else if (action == 10) toggle_selection_mode();
+    else if (action == 11) copy_selection();
     else if (action == 12) { delete_selection(); paste_clipboard(); }
     else if (action == 13) {
         s_insert_mode = !s_insert_mode;
@@ -1186,8 +1242,8 @@ static void build_main_screen(void)
     int button_width = (s_width - 72) / 6;
     if (button_width < 82) button_width = 82;
     make_button(header, s_main_group, "New", button_width, button_event, 1, NULL);
-    make_button(header, s_main_group, "Open", button_width, button_event, 2, NULL);
-    make_button(header, s_main_group, "Save", button_width, button_event, 3, "Y");
+    make_button(header, s_main_group, "Open", button_width, button_event, 2, "-");
+    make_button(header, s_main_group, "Save", button_width, button_event, 3, "+");
     make_button(header, s_main_group, "Save As", button_width, button_event, 4, NULL);
     make_button(header, s_main_group, "Keyboard", button_width, button_event, 5, "X");
     make_button(header, s_main_group, "Exit", button_width, button_event, 6, "B");
@@ -1203,15 +1259,15 @@ static void build_main_screen(void)
     lv_obj_set_style_pad_column(editbar, 8, 0);
     int edit_width = (s_width - 96) / 9;
     if (edit_width < 72) edit_width = 72;
-    make_button(editbar, s_main_group, "Find", edit_width, button_event, 7, "L");
-    make_button(editbar, s_main_group, "Undo", edit_width, button_event, 8, "ZL");
-    make_button(editbar, s_main_group, "Redo", edit_width, button_event, 9, "ZR");
-    make_button(editbar, s_main_group, "Select", edit_width, button_event, 10, "R");
-    make_button(editbar, s_main_group, "Copy", edit_width, button_event, 11, "X");
+    make_button(editbar, s_main_group, "Find", edit_width, button_event, 7, "L1");
+    make_button(editbar, s_main_group, "Undo", edit_width, button_event, 8, "L2");
+    make_button(editbar, s_main_group, "Redo", edit_width, button_event, 9, "R2");
+    make_button(editbar, s_main_group, "Select", edit_width, button_event, 10, "R1");
+    make_button(editbar, s_main_group, "Copy", edit_width, button_event, 11, "CAP");
     make_button(editbar, s_main_group, "Paste", edit_width, button_event, 12, "Y");
     s_insert_button = make_button(editbar, s_main_group, "Insert", edit_width, button_event, 13, NULL);
-    make_button(editbar, s_main_group, "Cut", edit_width, button_event, 14, "B");
-    make_button(editbar, s_main_group, "All", edit_width, button_event, 15, NULL);
+    make_button(editbar, s_main_group, "Cut", edit_width, button_event, 14, "L3");
+    make_button(editbar, s_main_group, "All", edit_width, button_event, 15, "R3");
 
     s_editor_row = lv_obj_create(s_main_root);
     lv_obj_set_size(s_editor_row, LV_PCT(100), s_height - 172);
@@ -1249,6 +1305,10 @@ static void build_main_screen(void)
     lv_textarea_set_placeholder_text(s_textarea, "Open a text file or choose New to start editing.");
     lv_textarea_set_max_length(s_textarea, (uint32_t)TEXT_LIMIT);
     lv_obj_set_style_text_font(s_textarea, EDITOR_FONT, 0);
+    lv_obj_t *textarea_label = lv_textarea_get_label(s_textarea);
+    lv_obj_set_style_text_color(textarea_label, lv_color_hex(0x10202A), LV_PART_SELECTED);
+    lv_obj_set_style_bg_color(textarea_label, lv_color_hex(0x75CFFF), LV_PART_SELECTED);
+    lv_obj_set_style_bg_opa(textarea_label, LV_OPA_COVER, LV_PART_SELECTED);
     lv_obj_add_event_cb(s_textarea, text_changed, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(s_textarea, editor_scroll_event, LV_EVENT_SCROLL, NULL);
     lv_obj_add_event_cb(s_textarea, textarea_insert_event, LV_EVENT_INSERT, NULL);
@@ -1261,13 +1321,24 @@ static void build_main_screen(void)
     lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_keyboard, keyboard_event, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(s_keyboard, keyboard_event, LV_EVENT_CANCEL, NULL);
+    lv_group_add_obj(s_main_group, s_keyboard);
 
     s_path_label = lv_label_create(s_main_root);
-    lv_obj_set_width(s_path_label, s_width - 360);
+    int footer_side_width = (s_width - 160) / 2;
+    if (footer_side_width < 180) footer_side_width = 180;
+    lv_obj_set_width(s_path_label, footer_side_width);
     lv_label_set_long_mode(s_path_label, LV_LABEL_LONG_DOT);
     lv_obj_align(s_path_label, LV_ALIGN_BOTTOM_LEFT, 8, -5);
     lv_obj_set_style_text_color(s_path_label, lv_color_hex(0xB8D8EF), 0);
     set_path("Untitled");
+
+    s_app_label = lv_label_create(s_main_root);
+    init_title_font();
+    lv_label_set_text(s_app_label, "μEdit");
+    lv_obj_set_width(s_app_label, 128);
+    lv_obj_set_style_text_font(s_app_label, &s_title_font, 0);
+    lv_obj_set_style_text_align(s_app_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_app_label, LV_ALIGN_BOTTOM_MID, 0, -5);
 
     s_position_label = lv_label_create(s_main_root);
     lv_obj_set_width(s_position_label, s_width - 360);
@@ -1275,6 +1346,8 @@ static void build_main_screen(void)
     lv_obj_align(s_position_label, LV_ALIGN_BOTTOM_LEFT, 8, -28);
 
     s_status_label = lv_label_create(s_main_root);
+    lv_obj_set_width(s_status_label, footer_side_width);
+    lv_label_set_long_mode(s_status_label, LV_LABEL_LONG_DOT);
     lv_obj_align(s_status_label, LV_ALIGN_BOTTOM_RIGHT, -8, -5);
     lv_label_set_text(s_status_label, "Touch, controller, or USB keyboard");
 
@@ -1300,7 +1373,9 @@ static void build_main_screen(void)
     lv_obj_set_style_line_rounded(face, true, 0);
     lv_obj_remove_flag(face, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_group_focus_obj(s_textarea);
+    /* Start with a visible, usable controller focus on the first action. */
+    if (s_toolbar_button_count) lv_group_focus_obj(s_toolbar_buttons[0]);
+    else lv_group_focus_obj(s_textarea);
     undo_reset("");
     update_line_numbers();
     update_position();
@@ -1382,12 +1457,215 @@ static void handle_usb_keyboard(void)
     }
 }
 
+static bool cursor_is_on_first_line(void)
+{
+    if (!s_textarea) return false;
+    const char *text = lv_textarea_get_text(s_textarea);
+    uint32_t cursor = lv_textarea_get_cursor_pos(s_textarea);
+    const unsigned char *p = (const unsigned char *)text;
+    for (uint32_t i = 0; p && *p && i < cursor; ++i) {
+        if (*p == '\n') return false;
+        if (*p < 0x80) ++p;
+        else if ((*p & 0xE0) == 0xC0) p += 2;
+        else if ((*p & 0xF0) == 0xE0) p += 3;
+        else if ((*p & 0xF8) == 0xF0) p += 4;
+        else ++p;
+    }
+    return true;
+}
+
+static int group_object_index(lv_group_t *group, lv_obj_t *object)
+{
+    if (!group || !object) return -1;
+    uint32_t count = lv_group_get_obj_count(group);
+    for (uint32_t i = 0; i < count; ++i)
+        if (lv_group_get_obj_by_index(group, i) == object) return (int)i;
+    return -1;
+}
+
+static bool focus_in_range(lv_group_t *group, int first, int last, uint32_t direction)
+{
+    if (!group || first > last) return false;
+    int index = group_object_index(group, lv_group_get_focused(group));
+    if (index < first || index > last) return false;
+    int next = index;
+    if (direction == PAPP_BTN_LEFT || direction == PAPP_BTN_UP) --next;
+    else ++next;
+    if (next < first) next = first;
+    if (next > last) next = last;
+    lv_group_focus_obj(lv_group_get_obj_by_index(group, (uint32_t)next));
+    return true;
+}
+
+static lv_obj_t *visible_keyboard(void)
+{
+    if (s_overwrite_dialog) return NULL;
+    if (s_find_keyboard && !lv_obj_has_flag(s_find_keyboard, LV_OBJ_FLAG_HIDDEN)) return s_find_keyboard;
+    if (s_save_keyboard && !lv_obj_has_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN)) return s_save_keyboard;
+    if (s_keyboard && !lv_obj_has_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN)) return s_keyboard;
+    return NULL;
+}
+
+/* Navigate the active keyboard matrix directly. This keeps D-pad and left
+ * stick navigation reliable even when an LVGL focus group changes mode. */
+static bool navigate_keyboard(lv_obj_t *keyboard, uint32_t direction)
+{
+    const char *const *map = lv_keyboard_get_map_array(keyboard);
+    if (!map) return false;
+    int row_start[8] = {0};
+    int row_count[8] = {0};
+    int rows = 1;
+    int button_count = 0;
+    for (int i = 0; map[i] && map[i][0]; ++i) {
+        if (strcmp(map[i], "\n") == 0) {
+            if (rows >= (int)(sizeof(row_start) / sizeof(row_start[0]))) return false;
+            ++rows;
+            row_start[rows - 1] = button_count;
+        } else {
+            ++button_count;
+            ++row_count[rows - 1];
+        }
+    }
+    if (button_count <= 0) return false;
+
+    int selected = (int)lv_keyboard_get_selected_button(keyboard);
+    if (selected < 0 || selected >= button_count) selected = 0;
+    int row = rows - 1;
+    for (int i = 0; i < rows; ++i) {
+        if (selected >= row_start[i] && selected < row_start[i] + row_count[i]) {
+            row = i;
+            break;
+        }
+    }
+    int col = selected - row_start[row];
+    int next = selected;
+    if (direction == PAPP_BTN_LEFT || direction == PAPP_BTN_RIGHT) {
+        int count = row_count[row];
+        col += direction == PAPP_BTN_LEFT ? -1 : 1;
+        if (col < 0) col = count - 1;
+        if (col >= count) col = 0;
+        next = row_start[row] + col;
+    } else {
+        int next_row = row + (direction == PAPP_BTN_UP ? -1 : 1);
+        if (next_row < 0) next_row = rows - 1;
+        if (next_row >= rows) next_row = 0;
+        int target_count = row_count[next_row];
+        int source_count = row_count[row];
+        int target_col = source_count > 1 ? (col * target_count) / source_count : 0;
+        if (target_col >= target_count) target_col = target_count - 1;
+        next = row_start[next_row] + target_col;
+    }
+    lv_buttonmatrix_set_selected_button(keyboard, (uint32_t)next);
+    return true;
+}
+
+/* Make the D-pad a spatial navigator for the two toolbar rows. Down from
+ * the second row enters the editor; Up at the first editor line returns to
+ * the toolbar. Elsewhere, arrows continue to move the text caret normally. */
+static bool navigate_main_controls(uint32_t direction)
+{
+    lv_obj_t *keyboard = visible_keyboard();
+    if (keyboard) {
+        lv_group_focus_obj(keyboard);
+        return navigate_keyboard(keyboard, direction);
+    }
+    if (s_overwrite_dialog && s_overwrite_group) {
+        return focus_in_range(s_overwrite_group, 0, 1, direction);
+    }
+    if (s_find_root && s_find_group) {
+        if (s_find_keyboard && !lv_obj_has_flag(s_find_keyboard, LV_OBJ_FLAG_HIDDEN)) return false;
+        lv_obj_t *focused = lv_group_get_focused(s_find_group);
+        if (focused == s_find_text && direction == PAPP_BTN_DOWN) {
+            lv_group_focus_obj(lv_group_get_obj_by_index(s_find_group, 1));
+            return true;
+        }
+        if (group_object_index(s_find_group, focused) >= 1 &&
+            group_object_index(s_find_group, focused) <= 3)
+            return focus_in_range(s_find_group, 1, 3, direction);
+        return false;
+    }
+    if (s_save_root && s_save_group) {
+        if (s_save_keyboard && !lv_obj_has_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN)) return false;
+        lv_obj_t *focused = lv_group_get_focused(s_save_group);
+        if (focused == s_save_path && direction == PAPP_BTN_DOWN) {
+            lv_group_focus_obj(lv_group_get_obj_by_index(s_save_group, 1));
+            return true;
+        }
+        if (focused == s_save_path && direction == PAPP_BTN_UP) return true;
+        if (group_object_index(s_save_group, focused) == 1 ||
+            group_object_index(s_save_group, focused) == 2)
+            return focus_in_range(s_save_group, 1, 2, direction);
+        return false;
+    }
+    if (!s_main_group || !s_textarea ||
+        (s_keyboard && !lv_obj_has_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN))) return false;
+
+    lv_obj_t *focused = lv_group_get_focused(s_main_group);
+    int index = -1;
+    for (unsigned i = 0; i < s_toolbar_button_count; ++i) {
+        if (s_toolbar_buttons[i] == focused) {
+            index = (int)i;
+            break;
+        }
+    }
+
+    if (index >= 0) {
+        const int first_row_count = s_toolbar_button_count < 6 ? (int)s_toolbar_button_count : 6;
+        if (direction == PAPP_BTN_LEFT || direction == PAPP_BTN_RIGHT) {
+            int row_start = index < first_row_count ? 0 : first_row_count;
+            int row_end = index < first_row_count ? first_row_count : (int)s_toolbar_button_count;
+            int next = index + (direction == PAPP_BTN_LEFT ? -1 : 1);
+            if (next < row_start) next = row_start;
+            if (next >= row_end) next = row_end - 1;
+            lv_group_focus_obj(s_toolbar_buttons[next]);
+            return true;
+        }
+        if (direction == PAPP_BTN_DOWN) {
+            if (index < first_row_count && s_toolbar_button_count > (unsigned)first_row_count) {
+                int next = first_row_count + index;
+                if (next >= (int)s_toolbar_button_count) next = (int)s_toolbar_button_count - 1;
+                lv_group_focus_obj(s_toolbar_buttons[next]);
+            } else if (index >= first_row_count) {
+                lv_group_focus_obj(s_textarea);
+            }
+            return true;
+        }
+        if (direction == PAPP_BTN_UP) {
+            if (index >= first_row_count) {
+                int column = index - first_row_count;
+                if (column >= first_row_count) column = first_row_count - 1;
+                lv_group_focus_obj(s_toolbar_buttons[column]);
+            }
+            return true;
+        }
+    }
+
+    if (focused == s_textarea && direction == PAPP_BTN_UP && cursor_is_on_first_line() &&
+        s_toolbar_button_count) {
+        lv_group_focus_obj(s_toolbar_buttons[s_toolbar_button_count - 1]);
+        return true;
+    }
+    return false;
+}
+
 static void process_pad(void)
 {
     papp_gamepad_t pad = {0};
     (void)papp_input_gamepad(0, &pad);
-    uint32_t pressed = pad.buttons & ~s_previous_buttons;
-    s_previous_buttons = pad.buttons;
+    const uint32_t dpad_mask = PAPP_BTN_UP | PAPP_BTN_DOWN | PAPP_BTN_LEFT | PAPP_BTN_RIGHT;
+    uint32_t nav_buttons = pad.buttons;
+    if (!(pad.buttons & dpad_mask)) {
+        int lx = pad.lx, ly = pad.ly;
+        int abs_x = lx < 0 ? -lx : lx;
+        int abs_y = ly < 0 ? -ly : ly;
+        const int left_stick_deadzone = 10000;
+        if (abs_x > left_stick_deadzone || abs_y > left_stick_deadzone) {
+            if (abs_x > abs_y) nav_buttons |= lx < 0 ? PAPP_BTN_LEFT : PAPP_BTN_RIGHT;
+            else nav_buttons |= ly < 0 ? PAPP_BTN_UP : PAPP_BTN_DOWN;
+        }
+    }
+    uint32_t pressed = nav_buttons & ~s_previous_buttons;
+    s_previous_buttons = nav_buttons;
     int64_t now = (int64_t)papp_time_us();
     uint32_t now_ms = (uint32_t)(now / 1000);
     uint32_t dt = s_pad_pointer_tick ? now_ms - s_pad_pointer_tick : 0;
@@ -1436,15 +1714,15 @@ static void process_pad(void)
     for (unsigned i = 0; i < 4; ++i) {
         uint32_t bit = directions[i];
         if (pressed & bit) {
-            key_push(keys[i]);
+            if (!navigate_main_controls(bit)) key_push(keys[i]);
             s_repeat_button = bit;
             s_repeat_at = now + 400000;
-        } else if ((pad.buttons & bit) && s_repeat_button == bit && now >= s_repeat_at) {
-            key_push(keys[i]);
+        } else if ((nav_buttons & bit) && s_repeat_button == bit && now >= s_repeat_at) {
+            if (!navigate_main_controls(bit)) key_push(keys[i]);
             s_repeat_at = now + 85000;
         }
     }
-    if (!pad.buttons || !(pad.buttons & s_repeat_button)) s_repeat_button = 0;
+    if (!(nav_buttons & s_repeat_button)) s_repeat_button = 0;
 
     if (pressed & PAPP_BTN_A) {
         if (now_ms - s_pad_pointer_at < 1500) s_pad_mouse_click_pending = true;
@@ -1466,9 +1744,13 @@ static void process_pad(void)
                 lv_group_focus_obj(s_find_keyboard);
             }
         } else if (s_save_root) {
-            if (s_save_keyboard && !lv_obj_has_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN))
+            if (s_save_keyboard && !lv_obj_has_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN)) {
                 lv_obj_add_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN);
-            else if (s_save_keyboard) lv_obj_clear_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN);
+                lv_group_focus_obj(s_save_path);
+            } else if (s_save_keyboard) {
+                lv_obj_clear_flag(s_save_keyboard, LV_OBJ_FLAG_HIDDEN);
+                lv_group_focus_obj(s_save_keyboard);
+            }
         } else if (s_keyboard && !lv_obj_has_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN)) {
             hide_editor_keyboard();
         } else {
@@ -1476,13 +1758,10 @@ static void process_pad(void)
         }
     }
     if (pressed & PAPP_BTN_Y) {
-        if (s_save_root) {
-            const char *path = lv_textarea_get_text(s_save_path);
-            if (write_text_file(path)) save_screen_close(true);
-        } else {
-            int result = save_current();
-            if (result < 0) papp_ui_message("Save", "The document could not be saved.");
-        }
+        lv_obj_t *area = s_save_root ? s_save_path : s_find_root ? s_find_text : s_textarea;
+        if (area == s_textarea) delete_selection();
+        if (s_clipboard && s_clipboard_len) lv_textarea_add_text(area, s_clipboard);
+        else set_status("Clipboard is empty");
     }
     if (pressed & PAPP_BTN_START) {
         if (s_save_root) {
@@ -1493,7 +1772,15 @@ static void process_pad(void)
             if (result < 0) papp_ui_message("Save", "The document could not be saved.");
         }
     }
-    if (!s_save_root && (pressed & PAPP_BTN_SELECT)) request_action(ACT_OPEN);
+    bool main_screen_active = !s_find_root && !s_save_root && !s_overwrite_dialog;
+    if (main_screen_active && (pressed & PAPP_BTN_L1)) begin_find();
+    if (main_screen_active && (pressed & PAPP_BTN_L2)) apply_history(s_undo_pos - 1);
+    if (main_screen_active && (pressed & PAPP_BTN_R2)) apply_history(s_undo_pos + 1);
+    if (main_screen_active && (pressed & PAPP_BTN_R1)) toggle_selection_mode();
+    if (main_screen_active && (pressed & PAPP_BTN_L3)) cut_selection();
+    if (main_screen_active && (pressed & PAPP_BTN_R3)) select_all_text();
+    if (main_screen_active && (pressed & PAPP_BTN_MISC)) copy_selection();
+    if (main_screen_active && (pressed & PAPP_BTN_SELECT)) request_action(ACT_OPEN);
 }
 
 static int load_startup_argument(int argc, char **argv)
