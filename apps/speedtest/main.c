@@ -1103,14 +1103,17 @@ static void act(int id, int x)
             if (!s_worker) set_status(ST_ERROR, 0, "Could not start the test worker");
         }
     } else if (id == ACT_CHANGE) {
-        s_focus_control = FOCUS_CHANGE_SERVER;
         if (s_local_mode) {
+            s_focus_control = FOCUS_MODE;
             set_status(ST_IDLE, 0, "Local server is found automatically when the test starts");
-        } else if (!s_worker) {
-            s_cancel = 0;
-            s_worker = papp_thread_create(change_server_thread, NULL,
-                &(papp_thread_cfg_t){ .name = "server_select", .stack_size = 12288, .prio = PAPP_PRIO_NORMAL, .core = -1 });
-            if (!s_worker) set_status(ST_ERROR, 0, "Could not start server selection");
+        } else {
+            s_focus_control = FOCUS_CHANGE_SERVER;
+            if (!s_worker) {
+                s_cancel = 0;
+                s_worker = papp_thread_create(change_server_thread, NULL,
+                    &(papp_thread_cfg_t){ .name = "server_select", .stack_size = 12288, .prio = PAPP_PRIO_NORMAL, .core = -1 });
+                if (!s_worker) set_status(ST_ERROR, 0, "Could not start server selection");
+            }
         }
     } else if (id == ACT_TOGGLE_SERVER) {
         s_show_server = !s_show_server;
@@ -1157,7 +1160,7 @@ static void act(int id, int x)
 
 static void move_focus(uint32_t direction, bool running)
 {
-    static const int center_x[FOCUS_COUNT] = { 116, 313, 123, 500, 678, 712, 760 };
+    static const int center_x[FOCUS_COUNT] = { 116, 313, 50, 500, 678, 712, 760 };
     static const int center_y[FOCUS_COUNT] = { 444, 444, 398, 444, 444, 400, 32 };
     if (direction != PAPP_BTN_LEFT && direction != PAPP_BTN_RIGHT &&
         direction != PAPP_BTN_UP && direction != PAPP_BTN_DOWN) return;
@@ -1166,8 +1169,8 @@ static void move_focus(uint32_t direction, bool running)
     int best = -1;
     long best_distance = LONG_MAX;
     for (int candidate = 0; candidate < FOCUS_COUNT; candidate++) {
-        if (candidate == current || (running && (candidate == FOCUS_CHANGE_SERVER ||
-            candidate == FOCUS_MODE || candidate == FOCUS_RETRIES || candidate == FOCUS_TARGET))) continue;
+        if (candidate == current || ((running || s_local_mode) && candidate == FOCUS_CHANGE_SERVER) ||
+            (running && (candidate == FOCUS_MODE || candidate == FOCUS_RETRIES || candidate == FOCUS_TARGET))) continue;
         int dx = center_x[candidate] - center_x[current];
         int dy = center_y[candidate] - center_y[current];
         int primary, lateral;
@@ -1338,6 +1341,39 @@ static void ui_button_compact(int x, int y, int w, int h, const char *label, uin
     ui_hit(x, y, w, h, id, UI_TAP);
 }
 
+static void ui_text_scroll(const ui_font_t *font, int x, int top, const char *text,
+                           uint16_t color, int x_max, int64_t now_us)
+{
+    if (!text || !text[0] || x_max <= x) return;
+    int text_width = ui_text_w(font, text);
+    int visible_width = x_max - x;
+    if (text_width <= visible_width) {
+        ui_text_n(font, x, top, text, (int)strlen(text), color, x_max);
+        return;
+    }
+
+    const int gap = 32;
+    int cycle_width = text_width + gap;
+    int offset = (int)(((now_us / 1000) * 30 / 1000) % cycle_width);
+    if (offset >= text_width) {
+        ui_text_n(font, x + cycle_width - offset, top, text, (int)strlen(text), color, x_max);
+        return;
+    }
+
+    int start = 0;
+    int boundary = 0;
+    while (text[start]) {
+        char glyph[2] = { text[start], '\0' };
+        int glyph_width = ui_text_w(font, glyph);
+        if (boundary + glyph_width > offset) break;
+        boundary += glyph_width;
+        start++;
+    }
+    ui_text_n(font, x, top, text + start, (int)strlen(text + start), color, x_max);
+    int next_x = x + text_width - boundary + gap;
+    ui_text_n(font, next_x, top, text, (int)strlen(text), color, x_max);
+}
+
 static void draw_screen(void)
 {
     if (!s_surface) return;
@@ -1380,8 +1416,8 @@ static void draw_screen(void)
     ui_text_l(ui_small, 38, 92, s_local_mode ? "Local LAN diagnostic - one connection per direction" :
               "Ookla-compatible server - one connection per direction", C_DIM);
     ui_text_r(ui_small, 764, 92, r.network, C_IN);
-    ui_text_n(ui_small, 38, ui_line_top(ui_small, 120), r.status, (int)strlen(r.status),
-              r.state == ST_ERROR ? C_RED : C_IN, 420);
+    ui_text_scroll(ui_small, 38, ui_line_top(ui_small, 120), r.status,
+                   r.state == ST_ERROR ? C_RED : C_IN, 420, now_us);
     bool running = r.state == ST_DISCOVER || r.state == ST_LATENCY || r.state == ST_DOWNLOAD || r.state == ST_UPLOAD;
     int64_t elapsed_end_us = r.ended_us > 0 ? r.ended_us : papp_time_us();
     uint64_t elapsed_sec = r.started_us > 0 && elapsed_end_us > r.started_us
@@ -1408,8 +1444,8 @@ static void draw_screen(void)
     draw_stat(291, "Upload", value, C_GREEN, upload_history, upload_samples, true);
     const char *server_label = s_show_server
         ? (r.server[0] ? r.server : "Auto server") : "Server hidden";
-    ui_text_n(ui_small, 440, ui_line_top(ui_small, 401), server_label,
-              (int)strlen(server_label), C_DIM, 752);
+    ui_text_scroll(ui_small, 440, ui_line_top(ui_small, 401), server_label,
+                   C_DIM, 648, now_us);
     ui_button(660, 382, 104, 36, s_show_server ? "Hide" : "Show", C_RAISED, ACT_TOGGLE_SERVER);
 
     if (!running) ui_button(28, 420, 177, 48, "Start Test", C_BLUE, ACT_START);
@@ -1419,12 +1455,13 @@ static void draw_screen(void)
              s_io_target == TARGET_USB ? "USB drive" : s_io_target == TARGET_SD ? "SD card" : target_name());
     ui_button_compact(218, 420, 190, 48, target_label, running ? C_PANEL : C_RAISED, ACT_TOGGLE_TARGET);
     char retry_label[24];
-    snprintf(retry_label, sizeof(retry_label), "Retries: %d", s_retry_count);
-    ui_button_compact(36, 382, 174, 32, retry_label, running ? C_PANEL : C_RAISED, ACT_TOGGLE_RETRIES);
+    snprintf(retry_label, sizeof(retry_label), "Retry: %d", s_retry_count);
+    ui_button_compact(8, 382, 84, 30, retry_label, running ? C_PANEL : C_RAISED, ACT_TOGGLE_RETRIES);
     ui_button_compact(421, 420, 157, 48, s_local_mode ? "Mode: Local" : "Mode: Ookla",
                       running ? C_PANEL : C_RAISED, ACT_TOGGLE_MODE);
-    ui_button_compact(591, 420, 173, 48, "Change Server",
-                      running || s_local_mode ? C_PANEL : C_RAISED, ACT_CHANGE);
+    if (!s_local_mode)
+        ui_button_compact(591, 420, 173, 48, "Change Server",
+                          running ? C_PANEL : C_RAISED, ACT_CHANGE);
     if (s_focus_control == FOCUS_CLOSE) {
         draw_close_outline(C_ORANGE);
     } else if (running && s_focus_control == FOCUS_START) {
@@ -1435,7 +1472,7 @@ static void draw_screen(void)
     } else if (!running && s_focus_control == FOCUS_TARGET) {
         draw_round_outline(218, 420, 190, 48, C_ORANGE);
     } else if (!running && s_focus_control == FOCUS_RETRIES) {
-        draw_round_outline(36, 382, 174, 32, C_ORANGE);
+        draw_round_outline(8, 382, 84, 30, C_ORANGE);
     } else if (!running && s_focus_control == FOCUS_MODE) {
         draw_round_outline(421, 420, 157, 48, C_ORANGE);
     } else if (!running && s_focus_control == FOCUS_CHANGE_SERVER) {

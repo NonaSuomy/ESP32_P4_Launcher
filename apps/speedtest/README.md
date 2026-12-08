@@ -13,7 +13,7 @@ throughput using one connection per direction.
 - **Retries:** The on-screen selector cycles through 0–3 additional attempts for transient discovery, network, and server failures. Storage, space, and memory errors stop immediately.
 - **B:** Cancel a running test or close the server picker.
 - **X:** Exit to the launcher.
-- **Change Server:** The button beside Mode opens the Ookla server picker. In Local mode, the local server is discovered automatically.
+- **Change Server:** The button beside Mode opens the Ookla server picker and is hidden in Local mode, where the local server is discovered automatically.
 - **Y:** Also opens the Ookla server picker.
 
 ## Local LAN mode
