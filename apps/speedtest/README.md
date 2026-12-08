@@ -52,7 +52,8 @@ The final upload rate uses the payload-send interval; the wait for the server's 
 
 If an Ookla server's upload endpoint rejects TLS, the app reports whether the
 certificate or TLS handshake failed. Diagnostics include the connection phase
-and numeric error only; server-identifying details are omitted from logs.
+and numeric error only; server-identifying details are omitted from logs. Upload
+connections follow the scheme and port advertised for that test endpoint.
 
 Ookla mode needs Internet access. Local mode only needs the P4 and computer on
 the same LAN. Local mode uploads 8 MiB for a longer sustained-path check;

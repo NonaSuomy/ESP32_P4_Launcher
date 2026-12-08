@@ -674,9 +674,10 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
     char url[DOWNLOAD_URL_MAX], host[128], path[128];
     if (!server_url(server, "upload.php", url, sizeof(url))) return -1;
     size_t upload_size = upload_bytes();
-    /* Local diagnostic servers use plain HTTP on the LAN. Ookla discovery is
-     * filtered for HTTPS-capable hosts and keeps the legacy HTTPS upgrade. */
-    bool tls = !s_local_mode;
+    /* Use the scheme and explicit port returned by discovery. Some Ookla
+     * servers advertise a plain HTTP upload endpoint even when HTTPS works
+     * for the discovery API; upgrading those endpoints causes cert failures. */
+    bool tls = strncmp(url, "https://", 8) == 0;
     const char *authority = url + (strncmp(url, "https://", 8) == 0 ? 8 : 7);
     const char *slash = strchr(authority, '/');
     if (!slash || (size_t)(slash - authority) >= sizeof(host)) return -1;
