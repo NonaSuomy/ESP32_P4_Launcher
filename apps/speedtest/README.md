@@ -51,9 +51,8 @@ number and test calculations remain unchanged.
 The final upload rate uses the payload-send interval; the wait for the server's HTTP response is recorded separately and does not lower the Mbps result. SD/USB tests also include the time to read the prepared payload from the selected storage target. The app displays the launcher-selected interface as soon as it can read network status and refreshes it while open. On boards with Ethernet, the launcher prefers wired Ethernet when it has a DHCP address.
 
 If an Ookla server's upload endpoint rejects TLS, the app reports whether the
-certificate or TLS handshake failed. Its diagnostic log includes the selected
-server ID, hostname, port, and connection error so alternate-server failures can
-be distinguished from a general network outage.
+certificate or TLS handshake failed. Diagnostics include the connection phase
+and numeric error only; server-identifying details are omitted from logs.
 
 Ookla mode needs Internet access. Local mode only needs the P4 and computer on
 the same LAN. Local mode uploads 8 MiB for a longer sustained-path check;

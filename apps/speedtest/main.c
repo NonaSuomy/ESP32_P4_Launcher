@@ -611,7 +611,7 @@ static double run_download(const papp_if_net_t *net, const server_t *server)
         papp_http_t *h = net->http_open(&req, &status);
         if (!h || status != 200) {
             s_download_error = status ? status : PAPP_E_HTTP;
-            papp_log("speedtest: download request failed: status=%d url=%s\n", status, url);
+            papp_log("speedtest: download request failed: status=%d\n", status);
             if (h) net->http_close(h);
             break;
         }
@@ -770,15 +770,11 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
     int err = 0, transport_error = 0;
     papp_sock_t *sock;
     s_upload_failure_phase = UPLOAD_PHASE_CONNECT;
-    papp_log("speedtest: upload connect server=%s id=%s host=%s port=%u tls=%d\n",
-             server->name[0] ? server->name : server->sponsor,
-             server->id, host, (unsigned)port, tls);
+    papp_log("speedtest: upload connect tls=%d\n", tls);
     if (tls) {
         sock = net->tls_connect(host, port, NULL, &err);
         if (!sock)
-            papp_log("speedtest: upload TLS connect failed server=%s id=%s host=%s port=%u error=%d\n",
-                     server->name[0] ? server->name : server->sponsor,
-                     server->id, host, (unsigned)port, err);
+            papp_log("speedtest: upload TLS connect failed error=%d\n", err);
     }
     else {
         papp_addr_t addr = { .family = PAPP_AF_INET };
@@ -910,10 +906,10 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
     if (payload) papp_free(payload);
     if (!sock || status < 200 || status >= 300 || measured_elapsed_us <= 0) {
         s_upload_error = status ? status : (transport_error ? transport_error : (err ? err : PAPP_E_HTTP));
-        papp_log("speedtest: upload request failed: phase=%d status=%d transport=%d connect=%d sent=%u/%u file_read_ms=%lld url=%s\n",
+        papp_log("speedtest: upload request failed: phase=%d status=%d transport=%d connect=%d sent=%u/%u file_read_ms=%lld\n",
                  s_upload_failure_phase, status, transport_error, err,
                  (unsigned)bytes_sent, (unsigned)upload_size,
-                 (long long)(file_read_us / 1000), url);
+                 (long long)(file_read_us / 1000));
         return -1;
     }
     return (double)upload_size * 8.0 / ((double)measured_elapsed_us / 1000000.0) / 1000000.0;
@@ -936,8 +932,7 @@ static int change_server_thread(void *arg)
     if (s_result_lock) papp_mutex_unlock(s_result_lock);
     const papp_if_net_t *net = papp_net();
     if (!net) { set_status(ST_ERROR, 0, "This launcher has no app networking"); return -1; }
-    papp_log("speedtest: server change begin valid=%d count=%d index=%d\n",
-             s_selected_valid, s_server_count, s_selected_index);
+    papp_log("speedtest: server change started\n");
     set_status(ST_DISCOVER, 0, "Finding available servers");
     int network_result = net->up(15000);
     papp_log("speedtest: server change network ready result=%d\n", network_result);
@@ -946,7 +941,7 @@ static int change_server_thread(void *arg)
     if (s_server_count <= 0) {
         server_t found[SERVER_LIMIT];
         int count = discover_servers(net, found, SERVER_LIMIT);
-        papp_log("speedtest: server change discovery count=%d\n", count);
+        papp_log("speedtest: server discovery returned %d entries\n", count);
         if (count <= 0) { set_status(ST_ERROR, 0, "Could not find Speedtest servers"); return -1; }
         if (s_result_lock) papp_mutex_lock(s_result_lock);
         memcpy(s_servers, found, (size_t)count * sizeof(found[0]));
@@ -965,8 +960,7 @@ static int change_server_thread(void *arg)
     s_selected_valid = true;
     server_t selected = s_selected_server;
     if (s_result_lock) papp_mutex_unlock(s_result_lock);
-    papp_log("speedtest: server selected index=%d/%d name=%s id=%s url=%s\n",
-             next + 1, s_server_count, selected.name, selected.id, selected.url);
+    papp_log("speedtest: alternate server selected\n");
     format_server_label(&selected);
     set_status(ST_DONE, 1000, "Server changed; ready to test");
     return 0;
@@ -1095,8 +1089,8 @@ static int test_thread(void *arg)
     }
     s_upload_mbps = up;
     set_status(ST_DONE, 1000, "Test complete - single-stream result");
-    papp_log("speedtest: server=%s target=%s ping=%.2fms down=%.3fMbps up=%.3fMbps\n",
-             s_server, target_name(), s_ping_ms, s_download_mbps, s_upload_mbps);
+    papp_log("speedtest: test complete target=%s ping=%.2fms down=%.3fMbps up=%.3fMbps\n",
+             target_name(), s_ping_ms, s_download_mbps, s_upload_mbps);
     return 0;
 }
 
