@@ -4,7 +4,7 @@ A USB stick or card reader on the board's USB host port is mounted at `/usb`. FA
 work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show "not FAT32 or exFAT".
 One drive at a time: the first one plugged in. Others wait until it is removed or ejected.
 
-Status: **prototype, tested on the 7" v1.x (stick on the port) and the 7" v3.2 (stick behind its hub)** (branch `feature/usb-drive`).
+Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and the 7" v3.2 (stick behind its hub).
 
 ## What uses it
 
