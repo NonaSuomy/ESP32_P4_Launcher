@@ -115,7 +115,7 @@ components/lx_ui/         launcher-drawn screens for apps: content browser (pick
                           PAPP_EXIT_OPEN_APP, app manager starts the next one (or home opens the Store page); ARCHITECTURE §8.2
 components/lx_input/      input manager: USB HID gamepads/keyboards, XInput (Xbox 360) pads (lx_input_xinput) + Xbox One / Series pads (GIP: lx_gip.c, same client; host test tests/host/test_gip_parse.py) + board buttons (merged into P1) → players + event queue; HOME chord;
                           USB hubs (CONFIG_USB_HOST_HUBS_SUPPORTED, every board): no TT in IDF, so lx_input_usb.c wraps hcd_port_command
-                          to keep the root port full speed (FSLS only, 30 MHz clock, frint 29999, UTMI fc_06 FS EOP + LS preamble bits);
+                          to put the root port at full speed once a high-speed hub was seen, else high speed for USB drives (FSLS only, 30 MHz clock, frint 29999, UTMI fc_06 FS EOP + LS preamble bits);
                           lx_hid_parse = HID descriptor parser; lx_padmap = per-pad button mapping as text on the card:
                           /sd/config/gamepads_mine.txt (Map controller) wins over /sd/config/gamepads.txt (shared database,
                           SDcard/config/gamepads.txt, downloaded by the Store); NVS "padmap" = pre-0.23, read-only fallback;
@@ -141,6 +141,11 @@ components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_ho
 components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
                           and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
                           DHCP, route preferred over Wi-Fi; DNS servers per interface (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF: unplugged = the Wi-Fi's again, `net` shows "dns in use"); esp_eth_start on its own task (no cable = 4 s auto-negotiation)
+components/lx_usbdisk/    USB drives at /usb (docs/USB_DRIVES.md): espressif/usb_host_msc + our own FatFS mount (16 KB transfers,
+                          a pulled stick fails at once); one drive at a time; file browser USB button (F2), home SD panel line,
+                          Settings line + Eject, /usb/update/launcher.bin, web file manager, DevLink info usb_drive. The USB port
+                          runs at high speed until a high-speed hub arrives (enumeration filter turns it away, port at full
+                          speed until empty; /sd/config/usb_full_speed.txt = always full speed), lx_input_usb.c
 components/lx_web/        Wi-Fi file manager: web page for the SD card, on request, with a PIN per start
 papp-sdk/                 App SDK: include/papp/papp.h, runtime/ (crt0, libc glue), ld/papp.ld,
                           tools/papp_build.py, tools/papp_pack.py. App version: apps/<app>/version.txt

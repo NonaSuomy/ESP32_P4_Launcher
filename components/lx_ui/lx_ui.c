@@ -8,6 +8,7 @@
 #include "lx_ui.h"
 #include "lx_gfx.h"
 #include "lx_comp.h"
+#include "lx_usbdisk.h"
 #include "lx_input.h"
 #include "lx_audio.h"
 #include "lx_net.h"
@@ -246,6 +247,8 @@ typedef struct {
 static struct {
     const papp_pick_cfg_t *cfg;
     char        root[PATH_LEN];
+    char        sd_root[PATH_LEN];   /* the app's root, on the SD card ("" if it isn't) */
+    bool        on_usb;          /* browsing the USB drive's copy of it instead */
     char        dir[PATH_LEN];   /* TAB_ALL's folder */
     int         tab;
     ent_t      *ents;
@@ -528,13 +531,50 @@ static void button(int x, int y, int w, int h, const char *label, bool hot)
 /* Footer buttons (touch targets), right-aligned */
 typedef struct { const char *label; int act; int x, w; } fbtn_t;
 enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_FAV, A_SEARCH, A_TABP, A_TABN, A_RUN,
-       A_CHAR, A_DEL, A_CLEAR, A_PGUP, A_PGDN, A_TAP, A_SCROLL, A_ABORT, A_EXIT };
+       A_CHAR, A_DEL, A_CLEAR, A_PGUP, A_PGDN, A_TAP, A_SCROLL, A_ABORT, A_EXIT, A_DRIVE };
 /* Exit: leaves the browser from any folder (B Back climbs one folder at a time); touch only: SELECT is half of the HOME chord */
-static fbtn_t s_fbtn[] = { { "Y Search", A_SEARCH, 0, 0 }, { "X Fav", A_FAV, 0, 0 }, { "B Back", A_BACK, 0, 0 },
-                           { "Exit", A_EXIT, 0, 0 } };
+/* Drive: SD card <-> USB drive, shown while a USB drive is mounted and the root is on the card (touch, F2) */
+static fbtn_t s_fbtn[] = { { "USB", A_DRIVE, 0, 0 }, { "Y Search", A_SEARCH, 0, 0 }, { "X Fav", A_FAV, 0, 0 },
+                           { "B Back", A_BACK, 0, 0 }, { "Exit", A_EXIT, 0, 0 } };
 #define N_FBTN (sizeof(s_fbtn) / sizeof(s_fbtn[0]))
 
 static int list_top(void) { return HDR_H + (S.search[0] || S.kb ? BAR_H : 0); }
+
+/* The SD/USB button: the app's root is on the card, and a USB drive is mounted (or we are on it) */
+static bool drive_switch_ok(void)
+{
+    if (!S.sd_root[0]) return false;
+    if (S.on_usb) return true;
+    lx_usbdisk_info_t u;
+    lx_usbdisk_info(&u);
+    return u.mounted;
+}
+
+/* "/sd/roms/nes" <-> "/usb/roms/nes" (or "/usb" when the drive has no such folder) */
+static void names_reload(void);
+static void switch_drive(void)
+{
+    char r[PATH_LEN];
+    if (S.on_usb) {
+        snprintf(r, sizeof(r), "%s", S.sd_root);
+    } else {
+        struct stat st;
+        snprintf(r, sizeof(r), LX_USBDISK_PATH "%s", S.sd_root + 3);
+        guard_in();
+        if (stat(r, &st) != 0 || !S_ISDIR(st.st_mode)) snprintf(r, sizeof(r), LX_USBDISK_PATH);
+        guard_out();
+    }
+    S.on_usb = !S.on_usb;
+    snprintf(S.root, sizeof(S.root), "%s", r);
+    snprintf(S.dir, sizeof(S.dir), "%s", r);
+    S.tab = TAB_ALL;
+    S.search[0] = 0;
+    S.sel = S.top = S.off = 0;
+    guard_in();
+    names_reload();
+    load_tab();
+    guard_out();
+}
 
 static int kb_top(void);
 
@@ -616,7 +656,9 @@ static void draw_list_body(void)
         snprintf(pos, sizeof(pos), "%d / %d", S.nview ? S.sel + 1 : 0, S.nview);
         lx_text(c, MARGIN, fy + 8, pos, C_DIM, 2);
         int bx = c->w - MARGIN;
+        s_fbtn[0].label = S.on_usb ? "SD card" : "USB";
         for (int k = N_FBTN - 1; k >= 0; k--) {
+            if (s_fbtn[k].act == A_DRIVE && !drive_switch_ok()) { s_fbtn[k].w = 0; continue; }
             s_fbtn[k].w = lx_text_width(s_fbtn[k].label, 2) + 24;
             bx -= s_fbtn[k].w;
             s_fbtn[k].x = bx;
@@ -759,6 +801,7 @@ static int key_action(int usage)
     case 0x4B: return A_PGUP;
     case 0x4E: return A_PGDN;
     case 0x2B: return A_TABN;              /* Tab */
+    case 0x3B: return A_DRIVE;             /* F2: SD card <-> USB drive */
     default:   return A_NONE;
     }
 }
@@ -1318,6 +1361,12 @@ static int rom_menu(ent_t *e, volatile bool *abort)
     }
 }
 
+static void names_reload(void)
+{
+    lines_free(&s_names);
+    if (!s_real_names) names_load(S.root);
+}
+
 static void enter_dir(const char *name)
 {
     size_t n = strlen(S.dir);
@@ -1371,6 +1420,8 @@ int lx_ui_pick_file(const papp_pick_cfg_t *cfg, papp_pick_result_t *out, volatil
     size_t rl = strlen(S.root);
     while (rl > 1 && S.root[rl - 1] == '/') S.root[--rl] = 0;
     snprintf(S.dir, sizeof(S.dir), "%s", S.root);
+    if (!strncmp(S.root, "/sd", 3) && (S.root[3] == 0 || S.root[3] == '/'))
+        snprintf(S.sd_root, sizeof(S.sd_root), "%s", S.root);
     input_reset();
     draw_loading("Loading...");
 
@@ -1424,7 +1475,7 @@ int lx_ui_pick_file(const papp_pick_cfg_t *cfg, papp_pick_result_t *out, volatil
                 }
             } else if (a.y >= S.cv.h - FTR_H) {                 /* footer buttons */
                 for (size_t k = 0; k < N_FBTN; k++)
-                    if (a.x >= s_fbtn[k].x && a.x < s_fbtn[k].x + s_fbtn[k].w) act = s_fbtn[k].act;
+                    if (s_fbtn[k].w && a.x >= s_fbtn[k].x && a.x < s_fbtn[k].x + s_fbtn[k].w) act = s_fbtn[k].act;
             } else if (a.y >= list_top()) {                     /* rows */
                 int i = S.top + (a.y - list_top() + S.off) / ROW_H;
                 if (i < S.nview) {
@@ -1441,6 +1492,9 @@ int lx_ui_pick_file(const papp_pick_cfg_t *cfg, papp_pick_result_t *out, volatil
         case A_ABORT:
         case A_EXIT:
             goto done;
+        case A_DRIVE:
+            if (drive_switch_ok()) switch_drive();
+            break;
         case A_UP:    if (S.nview) S.sel = (S.sel + S.nview - 1) % S.nview; break;
         case A_DOWN:  if (S.nview) S.sel = (S.sel + 1) % S.nview; break;
         case A_LEFT:

@@ -15,6 +15,7 @@
 #include "bsp.h"
 #include "lx_input.h"
 #include "lx_net.h"
+#include "lx_usbdisk.h"
 #include "lx_bt.h"
 #include "lx_c6.h"
 
@@ -368,6 +369,17 @@ static void h_info(uint16_t seq)
     const esp_partition_t *run = esp_ota_get_running_partition();      /* slot size 0x680000 = new layout */
     if (run) jcat(&j, ",\"slot\":\"%s\",\"slot_addr\":%lu,\"slot_size\":%lu", run->label,
                   (unsigned long)run->address, (unsigned long)run->size);
+    lx_usbdisk_info_t usb;                  /* a USB drive at /usb (lx_usbdisk) */
+    lx_usbdisk_info(&usb);
+    jcat(&j, ",\"usb_drive\":{\"present\":%s,\"mounted\":%s,\"high_speed\":%s,\"total\":%llu,\"free\":%llu,\"label\":",
+         usb.present ? "true" : "false", usb.mounted ? "true" : "false", usb.high_speed ? "true" : "false",
+         (unsigned long long)usb.total_bytes, (unsigned long long)usb.free_bytes);
+    jstr(&j, usb.label);
+    jcat(&j, ",\"product\":");
+    jstr(&j, usb.product);
+    jcat(&j, ",\"error\":");
+    jstr(&j, usb.error ? usb.error : "");
+    jcat(&j, "}");
     jcat(&j, ",\"time\":%lld,\"rtc\":%lld,\"reset_reason\":%d}", (long long)time(NULL), (long long)rtc,
          (int)esp_reset_reason());
     reply(DL_INFO, seq, j.buf, j.len);

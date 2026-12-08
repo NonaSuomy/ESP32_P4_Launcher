@@ -36,6 +36,7 @@
 #include "lx_c6.h"
 #include "lx_web.h"
 #include "lx_devlink.h"
+#include "lx_usbdisk.h"
 #include "esp_system.h"
 
 #include <ctype.h>
@@ -100,6 +101,7 @@ static lv_obj_t *s_clock, *s_date, *s_sd_free, *s_sd_apps, *s_grid, *s_count, *s
 static lv_obj_t *s_sd_title;     /* "SD Card (4-bit)"; orange "(1-bit)" = 4-bit failed (D1-D3 contact) */
 static lv_obj_t *s_sys_cpu, *s_sys_sram, *s_sys_psram, *s_sys_temp, *s_sys_pads, *s_sys_state;
 static lv_obj_t *s_vol_slider, *s_bri_slider, *s_vol_val, *s_bri_val, *s_info;
+static lv_obj_t *s_eject_btn;    /* Settings: Eject USB, shown while a drive is mounted */
 static temperature_sensor_handle_t s_tsens;
 static char s_launch[160];      /* set by a click; launched by the task loop */
 static int s_volume = 60, s_brightness = 100;
@@ -804,6 +806,9 @@ static lv_obj_t *settings_row(lv_obj_t *parent, int y, const char *title, const 
 static lv_obj_t *s_back;
 static void refresh_info(void);
 static void upd_message(const char *title, const char *text);
+static void on_eject_click(lv_event_t *ev);
+static void settings_focus_list(void);
+static bool upd_box_open(void);
 static void show_settings(void);
 
 /* ── Controller mapping ──────────────────────────────────────── */
@@ -1851,6 +1856,16 @@ static void build_settings(void)
     s_info = label(info, &lv_font_montserrat_14, C_DIM, "");
     lv_obj_set_pos(s_info, 18, 10);
     lv_obj_set_style_text_line_space(s_info, 6, 0);
+    s_eject_btn = lv_button_create(info);
+    lv_obj_set_size(s_eject_btn, 150, 40);
+    lv_obj_align(s_eject_btn, LV_ALIGN_TOP_RIGHT, -10, 8);
+    lv_obj_set_style_bg_color(s_eject_btn, C_BLUE, 0);
+    lv_obj_set_style_outline_width(s_eject_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(s_eject_btn, C_ACCENT, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(s_eject_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_center(label(s_eject_btn, &lv_font_montserrat_16, C_TEXT, LV_SYMBOL_EJECT " Eject USB"));
+    lv_obj_add_event_cb(s_eject_btn, on_eject_click, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
     apply_settings();
 }
 
@@ -1882,13 +1897,34 @@ static void refresh_info(void)
     size_t n = strlen(buf);
     lx_input_describe(buf + n, sizeof(buf) - n);
     if (!buf[n]) snprintf(buf + n, sizeof(buf) - n, "no gamepad or keyboard");
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    n = strlen(buf);
+    if (usb.mounted)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s%s%.1f GB free of %.1f GB,  %s speed",
+                 usb.label[0] ? usb.label : usb.product, usb.label[0] || usb.product[0] ? ",  " : "",
+                 usb.free_bytes / 1e9, usb.total_bytes / 1e9, usb.high_speed ? "high" : "full");
+    else if (usb.present)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s: %s", usb.product[0] ? usb.product : "drive",
+                 usb.error ? usb.error : "mounting");
     lv_label_set_text(s_info, buf);
+    if (usb.mounted == lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) {
+        if (usb.mounted) lv_obj_remove_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
+        if (lv_screen_active() == s_settings && !upd_box_open()) settings_focus_list();   /* not under a dialog */
+    }
 }
 
-static void show_settings(void)
+static void on_eject_click(lv_event_t *ev)
 {
+    esp_err_t e = lx_usbdisk_eject();
     refresh_info();
-    lv_screen_load(s_settings);
+    upd_message(LV_SYMBOL_EJECT "  USB drive",
+                e == ESP_OK ? "The USB drive can be removed now." : "The USB drive did not answer; it may still be busy.");
+}
+
+static void settings_focus_list(void)
+{
     focus_clear_list();
     focus_add(s_back);
     focus_add(s_vol_slider);
@@ -1899,6 +1935,14 @@ static void show_settings(void)
     focus_add(s_wifi_btn);
     if (s_bt_btn) focus_add(s_bt_btn);
     focus_add(s_update_btn);
+    if (!lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) focus_add(s_eject_btn);
+}
+
+static void show_settings(void)
+{
+    refresh_info();
+    lv_screen_load(s_settings);
+    settings_focus_list();
     for (int i = 0; i < s_nfocus; i++)      /* back from Wi-Fi or a dialog: no ring left on the old one */
         lv_obj_remove_state(s_focusable[i], LV_STATE_FOCUSED);
     focus_set(s_vol_slider);
@@ -2347,6 +2391,11 @@ static void update_status(lv_timer_t *t)
         lv_label_set_text(s_date, "Clock not set");
     }
 
+    static uint32_t usb_gen;                                   /* a USB drive came or went: now */
+    if (lx_usbdisk_generation() != usb_gen) {
+        usb_gen = lx_usbdisk_generation();
+        tick = 0;
+    }
     if (tick++ % 10 == 0) {
         uint64_t total = 0, free_b = 0;
         static bool had_card = true;
@@ -2360,7 +2409,18 @@ static void update_status(lv_timer_t *t)
             lv_label_set_text(s_sd_free, "not mounted");
         }
         snprintf(buf, sizeof(buf), "%d app%s installed", s_ninstalled, s_ninstalled == 1 ? "" : "s");
+        lv_color_t col = C_DIM;
+        lx_usbdisk_info_t usb;                                 /* a USB drive: its line instead */
+        lx_usbdisk_info(&usb);
+        if (usb.mounted) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %.1f GB free", usb.free_bytes / 1e9);
+            col = C_GREEN;
+        } else if (usb.present && usb.error) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %s", usb.error);
+            col = C_ORANGE;
+        }
         lv_label_set_text(s_sd_apps, buf);
+        lv_obj_set_style_text_color(s_sd_apps, col, 0);
         int bits = card ? ff_sdmmc_bus_width() : 0;
         if (bits) snprintf(buf, sizeof(buf), "SD Card (%d-bit)", bits);
         else snprintf(buf, sizeof(buf), "SD Card");
@@ -2461,6 +2521,8 @@ static void show_crash_notice(void)
 
 static lv_obj_t *s_upd_box, *s_upd_text;
 static volatile bool s_upd_go;
+
+static bool upd_box_open(void) { return s_upd_box != NULL; }
 
 static void upd_close(void)
 {
@@ -2733,17 +2795,17 @@ static void upd_online_tick(void)
     }
 }
 
-static void upd_offer(void)
+static void upd_offer(bool boot)
 {
     char ver[32], text[128];
-    if (lx_update_rolled_back()) {
+    if (boot && lx_update_rolled_back()) {
         upd_message(LV_SYMBOL_WARNING "  Update failed",
                     "The new launcher did not start, so the previous version was restored.");
         return;
     }
     if (!lx_update_available(ver, sizeof(ver))) return;
-    snprintf(text, sizeof(text), "Install launcher %s from the SD card?\nThis version: %s",
-             ver, LX_LAUNCHER_VERSION);
+    snprintf(text, sizeof(text), "Install launcher %s from the %s?\nThis version: %s",
+             ver, lx_update_source(), LX_LAUNCHER_VERSION);
     s_upd_box = lv_msgbox_create(NULL);
     lv_msgbox_add_title(s_upd_box, LV_SYMBOL_DOWNLOAD "  Launcher update");
     s_upd_text = lv_msgbox_add_text(s_upd_box, text);
@@ -3484,7 +3546,15 @@ static void home_task(void *arg)
         }
         if (confirmed && !offered && !s_crash_box) {
             offered = true;
-            upd_offer();
+            upd_offer(true);
+        }
+        static uint32_t usb_offered;        /* a USB drive plugged in later: its /usb/update/launcher.bin */
+        if (offered && lx_usbdisk_generation() != usb_offered && !s_upd_box && !s_crash_box &&
+            lv_screen_active() == s_home) {
+            usb_offered = lx_usbdisk_generation();
+            lx_usbdisk_info_t usb;
+            lx_usbdisk_info(&usb);
+            if (usb.mounted) upd_offer(false);
         }
         dim_tick();
         screenshot_tick();

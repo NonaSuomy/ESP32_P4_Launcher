@@ -46,10 +46,25 @@ usb_dwc_hal_chan_event_t __real_usb_dwc_hal_chan_decode_intr(usb_dwc_hal_chan_t 
 
 /* Hubs: IDF has no transaction translator, so a low/full-speed pad behind a high-speed hub is
  * refused. With the board's port limited to full speed the hub runs at full speed too and just
- * repeats the pads' traffic (pads and keyboards are full/low speed anyway). The bit goes in every
- * time IDF powers the port: its recovery after a disconnect soft-resets the controller, which
- * clears it. hcd_port_command and its POWER_ON (0) are IDF's private hcd.h. */
+ * repeats the pads' traffic (pads and keyboards are full/low speed anyway).
+ *
+ * The limit is only needed while a hub is in use, and a USB drive straight on the port wants
+ * 480 Mbit/s: the port starts at high speed (IDF's own setup), the enumeration filter turns a
+ * high-speed hub away and asks for full speed (s_fs_mode), and the port is power-cycled so the
+ * hub comes back at full speed. Full speed stays until the port is empty (ALL_FREE with nothing
+ * connected). /sd/config/usb_full_speed.txt = full speed always (the pre-0.42 behaviour).
+ *
+ * The bits go in every time IDF powers or resets the port: its recovery after a disconnect
+ * soft-resets the controller, which clears them. hcd_port_command and its POWER_ON (0) /
+ * RESET (2) are IDF's private hcd.h. */
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
+static volatile bool s_fs_mode;     /* the port is held at full speed */
+static bool s_fs_forced;            /* usb_full_speed.txt: always */
+static volatile bool s_fs_applied;  /* full-speed values are in the registers */
+static volatile bool s_cycle_port;  /* the filter asks usb_lib_task to power-cycle the port */
+static bool s_utmi_saved;
+static uint8_t s_utmi_fseop, s_utmi_lsie;   /* the PHY's own values, for high speed */
+
 /* Full speed on the HS core's UTMI PHY: 30 MHz PHY clock (select 0, 30000 clocks a frame) and the
  * PHY's FS end-of-packet detect + low-speed preamble handling, without which a low-speed pad behind
  * the hub never answers its first request (found by NonaSuomy, PR #23). */
@@ -64,6 +79,47 @@ static void usb_fs_only(void)
     hw->hfir_reg.val = hfir.val;
     USB_UTMI.fc_06.det_fseop_en = 1;
     USB_UTMI.fc_06.pre_hphy_lsie = 1;
+    s_fs_applied = true;
+}
+
+/* Back to IDF's high-speed setup after full speed (nothing to undo if it never ran): 125 us
+ * microframes = 3750 clocks of 30 MHz, the PHY's bits as they were at start-up */
+static void usb_hs_allowed(void)
+{
+    if (!s_fs_applied) return;
+    usb_dwc_dev_t *hw = &USB_DWC_HS;
+    hw->hcfg_reg.fslssupp = 0;
+    usb_dwc_hfir_reg_t hfir = { .val = hw->hfir_reg.val };
+    hfir.hfirrldctrl = 0;
+    hfir.frint = 3749;
+    hw->hfir_reg.val = hfir.val;
+    USB_UTMI.fc_06.det_fseop_en = s_utmi_fseop;
+    USB_UTMI.fc_06.pre_hphy_lsie = s_utmi_lsie;
+    s_fs_applied = false;
+}
+
+static void usb_port_speed_setup(void)
+{
+    if (!s_utmi_saved) {
+        s_utmi_fseop = USB_UTMI.fc_06.det_fseop_en;
+        s_utmi_lsie = USB_UTMI.fc_06.pre_hphy_lsie;
+        s_utmi_saved = true;
+    }
+    if (s_fs_mode || s_fs_forced) usb_fs_only();
+    else usb_hs_allowed();
+}
+
+/* Enumeration filter (usb_lib_task, inside usb_host_lib_handle_events): every device, hubs too */
+static bool enum_filter(const usb_device_desc_t *desc, uint8_t *config)
+{
+    if (desc->bDeviceClass == USB_CLASS_HUB && USB_DWC_HS.hprt_reg.prtspd == 0) {
+        ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
+                 desc->idVendor, desc->idProduct);
+        s_fs_mode = true;
+        s_cycle_port = true;
+        return false;
+    }
+    return true;
 }
 #endif
 
@@ -71,9 +127,9 @@ esp_err_t __real_hcd_port_command(void *port, int command);
 esp_err_t __wrap_hcd_port_command(void *port, int command)
 {
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
-    if (command == 0) usb_fs_only();                /* POWER_ON */
+    if (command == 0) usb_port_speed_setup();       /* POWER_ON */
     esp_err_t e = __real_hcd_port_command(port, command);
-    if (command == 2) usb_fs_only();                /* RESET: the enable may pick other values */
+    if (command == 2) usb_port_speed_setup();       /* RESET: the enable may pick other values */
     return e;
 #else
     return __real_hcd_port_command(port, command);
@@ -760,36 +816,62 @@ static void hid_task(void *arg)
     }
 }
 
+static void port_power_cycle(void)
+{
+    esp_err_t power_err = usb_host_lib_set_root_port_power(false);
+    if (power_err == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        power_err = usb_host_lib_set_root_port_power(true);
+    }
+    if (power_err != ESP_OK) ESP_LOGW(TAG, "USB root-port power cycle failed: %s", esp_err_to_name(power_err));
+}
+
 static void usb_lib_task(void *arg)
 {
-    const usb_host_config_t cfg = { .intr_flags = ESP_INTR_FLAG_LEVEL3 };
+    usb_host_config_t cfg = { .intr_flags = ESP_INTR_FLAG_LEVEL3 };
+#if CONFIG_USB_HOST_HUBS_SUPPORTED
+    cfg.enum_filter_cb = enum_filter;
+#endif
     esp_err_t err = usb_host_install(&cfg);
     xTaskNotify((TaskHandle_t)arg, err, eSetValueWithOverwrite);
     if (err != ESP_OK) vTaskDelete(NULL);
     for (;;) {
-        uint32_t flags;
-        usb_host_lib_handle_events(portMAX_DELAY, &flags);
+        uint32_t flags = 0;
+        usb_host_lib_handle_events(pdMS_TO_TICKS(250), &flags);
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) usb_host_device_free_all();
         if (flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE) {
+#if CONFIG_USB_HOST_HUBS_SUPPORTED
+            /* Nothing on the port any more: the next device may use high speed again */
+            if (s_fs_mode && !s_cycle_port && !USB_DWC_HS.hprt_reg.prtconnsts) {
+                s_fs_mode = false;
+                ESP_LOGI(TAG, "USB port empty: high speed allowed again");
+            }
+            s_cycle_port = false;
+#endif
             /* A failed root-port enumeration can leave the port disabled until
              * another physical disconnect. Power-cycle it after the device tree
              * has been fully released so a hub reconnect can enumerate again. */
-            esp_err_t power_err = usb_host_lib_set_root_port_power(false);
-            if (power_err == ESP_OK) {
-                vTaskDelay(pdMS_TO_TICKS(250));
-                power_err = usb_host_lib_set_root_port_power(true);
-            }
-            if (power_err != ESP_OK) {
-                ESP_LOGW(TAG, "USB root-port recovery failed: %s", esp_err_to_name(power_err));
-            } else {
-                ESP_LOGI(TAG, "USB root port power-cycled after all devices were freed");
-            }
+            port_power_cycle();
+            ESP_LOGI(TAG, "USB root port power-cycled after all devices were freed");
         }
+#if CONFIG_USB_HOST_HUBS_SUPPORTED
+        else if (s_cycle_port) {
+            /* A high-speed hub was turned away: power the port down and up, the hub
+             * enumerates again, now at full speed (usb_port_speed_setup) */
+            s_cycle_port = false;
+            port_power_cycle();
+            ESP_LOGI(TAG, "USB root port power-cycled for full speed");
+        }
+#endif
     }
 }
 
 esp_err_t lx_input_usb_start(void)
 {
+#if CONFIG_USB_HOST_HUBS_SUPPORTED
+    FILE *f = fopen("/sd/config/usb_full_speed.txt", "r");
+    if (f) { fclose(f); s_fs_forced = true; ESP_LOGI(TAG, "USB port held at full speed (usb_full_speed.txt)"); }
+#endif
     s_connect_q = xQueueCreate(8, sizeof(hid_host_device_handle_t));
     s_restart_q = xQueueCreate(8, sizeof(hid_host_device_handle_t));
     /* USB host events (also a Bluetooth dongle's): above lwIP (18), a Wi-Fi download must not hold them up */

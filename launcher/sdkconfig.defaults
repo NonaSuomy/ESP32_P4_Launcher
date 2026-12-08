@@ -23,6 +23,10 @@ CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
 # Seeks in big files (ROMs paged from the card) without walking the cluster chain
 CONFIG_FATFS_USE_FASTSEEK=y
+# Three FatFS drives: the SD card, a USB drive at /usb (components/lx_usbdisk), one spare
+CONFIG_FATFS_VOLUME_COUNT=3
+# Volume labels (the USB drive's name on the home screen)
+CONFIG_FATFS_USE_LABEL=y
 
 # Wi-Fi through the ESP32-C6 companion (SDIO, slot 1; the SD card is slot 0)
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
@@ -74,9 +78,11 @@ CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=64
 CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
-# USB hubs (IDF's external hub driver); the root port runs at full speed so pads behind a hub
-# work without a transaction translator (lx_input_usb.c)
+# USB hubs (IDF's external hub driver). IDF has no transaction translator, so a high-speed hub is
+# turned away by the enumeration filter and the root port drops to full speed until it is empty:
+# pads behind the hub work, a USB drive straight on the port gets 480 Mbit/s (lx_input_usb.c)
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
+CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
 # Give downstream devices 100 ms after reset before requesting descriptors.
 CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS=100
 
