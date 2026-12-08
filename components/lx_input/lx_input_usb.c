@@ -59,11 +59,12 @@ usb_dwc_hal_chan_event_t __real_usb_dwc_hal_chan_decode_intr(usb_dwc_hal_chan_t 
  * RESET (2) are IDF's private hcd.h. */
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
 static volatile bool s_fs_mode;     /* the port is held at full speed */
+static volatile bool s_fs_fallback_pending; /* rejected HS hub has not returned at full speed yet */
 static bool s_fs_forced;            /* usb_full_speed.txt: always */
 static volatile bool s_fs_applied;  /* full-speed values are in the registers */
 static volatile bool s_cycle_port;  /* the filter asks usb_lib_task to power-cycle the port */
 static volatile TickType_t s_cycle_tick;  /* when it asked */
-static TickType_t s_fs_since;       /* our own power cycle for full speed: the port is empty for a while after it */
+static TickType_t s_fs_since;       /* our own power cycle for full speed */
 static bool s_utmi_saved;
 static uint8_t s_utmi_fseop, s_utmi_lsie;   /* the PHY's own values, for high speed */
 
@@ -114,13 +115,22 @@ static void usb_port_speed_setup(void)
 /* Enumeration filter (usb_lib_task, inside usb_host_lib_handle_events): every device, hubs too */
 static bool enum_filter(const usb_device_desc_t *desc, uint8_t *config)
 {
-    if (desc->bDeviceClass == USB_CLASS_HUB && USB_DWC_HS.hprt_reg.prtspd == 0) {
-        ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
-                 desc->idVendor, desc->idProduct);
-        s_fs_mode = true;
-        s_cycle_tick = xTaskGetTickCount();
-        s_cycle_port = true;
-        return false;
+    if (desc->bDeviceClass == USB_CLASS_HUB) {
+        if (USB_DWC_HS.hprt_reg.prtspd == 0) {
+            ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
+                     desc->idVendor, desc->idProduct);
+            s_fs_mode = true;
+            s_fs_fallback_pending = true;
+            s_cycle_tick = xTaskGetTickCount();
+            s_cycle_port = true;
+            return false;
+        }
+        /* The empty port after our own power cycle is not an unplug: full speed holds
+         * until the refused hub is seen again, here at full speed (NonaSuomy, PR #115) */
+        if (s_fs_fallback_pending) {
+            s_fs_fallback_pending = false;
+            ESP_LOGI(TAG, "hub re-enumerated at full speed");
+        }
     }
     return true;
 }
@@ -856,13 +866,16 @@ static void usb_lib_task(void *arg)
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) usb_host_device_free_all();
         if (flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE) {
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
-            /* Nothing on the port any more: the next device may use high speed again. Not
-             * right after the cycle for full speed: the hub is still coming back then. */
+            /* Nothing on the port any more: the next device may use high speed again.
+             * Not while the refused hub is still to come back at full speed, unless
+             * it hasn't within 5 s (pulled meanwhile) */
             if (s_cycle_port) {
                 s_cycle_port = false;
                 s_fs_since = xTaskGetTickCount();
             } else if (s_fs_mode && !USB_DWC_HS.hprt_reg.prtconnsts &&
-                       xTaskGetTickCount() - s_fs_since > pdMS_TO_TICKS(3000)) {
+                       (!s_fs_fallback_pending ||
+                        xTaskGetTickCount() - s_fs_since > pdMS_TO_TICKS(5000))) {
+                s_fs_fallback_pending = false;
                 s_fs_mode = false;
                 ESP_LOGI(TAG, "USB port empty: high speed allowed again");
             }

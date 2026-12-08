@@ -88,7 +88,7 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           esp_hosted's slave + c6_ext/lx_espnow_c6.c, built by tools/build_c6_fw.py), carried by esp_hosted's
                           peer data messages (lx_net/lx_espnow.c, protocol lx_espnow_proto.h); C6 calls on task "lx_espn",
                           send = queued, recv/sent rings; lx_c6_query probes it (HELLO) and adds "-lx1" to the version; §7.12
-components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1, + FF_USE_LABEL fix): overrides IDF's;
+components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1, + FF_USE_LABEL fix) and GPT (FF_LBA64 1: GET_SECTOR_COUNT writes an LBA_t): overrides IDF's;
                           diskio_sdmmc.c: a 4-bit SD transfer that times out moves the card to 1-bit (CMD12 + ACMD6, no
                           re-init or controller reset: the C6 shares it) until reboot (v3.2 7" with bad D1-D3);
                           ff_sdmmc_bus_width() / ff_sdmmc_bus_fell_back() = home SD panel "SD Card (4-bit)" (orange

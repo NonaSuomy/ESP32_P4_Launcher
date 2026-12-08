@@ -66,7 +66,7 @@ static volatile uint32_t s_gen;
 static DSTATUS usbd_init(BYTE pdrv)   { return s_gone ? STA_NOINIT : 0; }
 static DSTATUS usbd_status(BYTE pdrv) { return s_gone ? STA_NOINIT : 0; }
 
-static DRESULT usbd_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
+static DRESULT usbd_read(BYTE pdrv, BYTE *buff, uint32_t sector, UINT count)
 {
     uint32_t per = CHUNK_BYTES / s_block;
     while (count) {
@@ -81,7 +81,7 @@ static DRESULT usbd_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     return RES_OK;
 }
 
-static DRESULT usbd_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
+static DRESULT usbd_write(BYTE pdrv, const BYTE *buff, uint32_t sector, UINT count)
 {
     uint32_t per = CHUNK_BYTES / s_block;
     while (count) {
