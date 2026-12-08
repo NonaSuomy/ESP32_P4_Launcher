@@ -936,12 +936,17 @@ static int change_server_thread(void *arg)
     if (s_result_lock) papp_mutex_unlock(s_result_lock);
     const papp_if_net_t *net = papp_net();
     if (!net) { set_status(ST_ERROR, 0, "This launcher has no app networking"); return -1; }
+    papp_log("speedtest: server change begin valid=%d count=%d index=%d\n",
+             s_selected_valid, s_server_count, s_selected_index);
     set_status(ST_DISCOVER, 0, "Finding available servers");
-    if (net->up(15000) != PAPP_E_OK) { set_status(ST_ERROR, 0, "No Wi-Fi connection"); return -1; }
+    int network_result = net->up(15000);
+    papp_log("speedtest: server change network ready result=%d\n", network_result);
+    if (network_result != PAPP_E_OK) { set_status(ST_ERROR, 0, "No Wi-Fi connection"); return -1; }
 
     if (s_server_count <= 0) {
         server_t found[SERVER_LIMIT];
         int count = discover_servers(net, found, SERVER_LIMIT);
+        papp_log("speedtest: server change discovery count=%d\n", count);
         if (count <= 0) { set_status(ST_ERROR, 0, "Could not find Speedtest servers"); return -1; }
         if (s_result_lock) papp_mutex_lock(s_result_lock);
         memcpy(s_servers, found, (size_t)count * sizeof(found[0]));
@@ -960,6 +965,8 @@ static int change_server_thread(void *arg)
     s_selected_valid = true;
     server_t selected = s_selected_server;
     if (s_result_lock) papp_mutex_unlock(s_result_lock);
+    papp_log("speedtest: server selected index=%d/%d name=%s id=%s url=%s\n",
+             next + 1, s_server_count, selected.name, selected.id, selected.url);
     format_server_label(&selected);
     set_status(ST_DONE, 1000, "Server changed; ready to test");
     return 0;
