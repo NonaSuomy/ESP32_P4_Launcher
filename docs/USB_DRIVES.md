@@ -4,7 +4,7 @@ A USB stick or card reader on the board's USB host port is mounted at `/usb`. FA
 work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show "not FAT32 or exFAT".
 One drive at a time: the first one plugged in. Others wait until it is removed or ejected.
 
-Status: **prototype, not yet tested on a board** (branch `feature/usb-drive`).
+Status: **prototype, tested on the 7" v1.x (stick on the port) and the 7" v3.2 (stick behind its hub)** (branch `feature/usb-drive`).
 
 ## What uses it
 
@@ -37,7 +37,9 @@ at full speed (12 Mbit/s, about 1 MB/s for a drive) all the time. Now (`componen
 
 1. The port starts at high speed (IDF's own setup).
 2. `CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK`: the filter sees every device's descriptor, hubs included. A
-   hub (class 9) arriving at high speed is turned away, `s_fs_mode` is set, and the port is power-cycled.
+   hub (class 9) arriving at high speed is turned away and `s_fs_mode` is set; 0.5 s later the port is powered
+   off, and the ALL_FREE that follows powers it on (powering on at once fails: the refused hub is still being
+   released). For 3 s after that the empty port does not count as "hub gone".
 3. The hub enumerates again at full speed, with the pads behind it (the old settings: FS-only bit, 30000-clock
    frames, the PHY's FS end-of-packet and low-speed preamble bits).
 4. When the port is empty again (ALL_FREE with nothing connected), the next device gets high speed. Going
@@ -48,19 +50,26 @@ always, as before this change.
 
 ## Testing checklist
 
-Not done yet; all on the board:
+Results 2026-12-08: 7" v1.x (COM10, 16 GB Toshiba TransMemory FAT32 straight on the port) and 7" v3.2 (COM6,
+on-board hub 214b:7260 with a low-speed keyboard + Xbox One pad).
 
-- [ ] Boot with nothing on the port; pads, keyboard, the Bluetooth dongle straight on the port (high speed now: was full speed)
-- [ ] Hub with pads (and a low-speed pad): log "high-speed hub ... full speed", then the pads work; unplug the hub,
-      log "high speed allowed again"
-- [ ] FAT32 stick straight on the port: home line, Settings line says high speed, `papp_dev.py info`, `ls /usb`
+- [x] Boot with a hub: hub turned away, port at full speed, keyboard (low speed) + Xbox pad behind it work. First
+      try looped (the port counted as empty right after our own power cycle, so high speed came back): fixed
+- [x] Stick straight on the port (v1.x): mounted at high speed; home line, `info`, `ls /usb`
+- [x] Stick behind the hub (v3): mounted at full speed, the pads still work; Settings line says full speed
+- [x] Speed, 16 MB file, 1 MB freads: high speed read 8.6 MB/s, write 2.9 MB/s (the SD card read 7.7 MB/s);
+      full speed read 1.08 MB/s, write 1.19 MB/s. Copies match
+- [x] Game Boy game from `/usb/roms/gb` through the browser's USB button (F2)
+- [x] Pull the stick while an app reads it in a loop: the read fails at once, no panic, "drive removed"; plugged
+      back it is mounted again and the app's next open works. (The interrupted pass ended as a short read,
+      without ferror, in the app)
+- [x] Pull/replug 3 times behind the hub: mounted every time (IDF's hub driver logs "EXT_PORT: Error on port" on
+      some plugs, then enumerates). Once, the stick's first plug into the hub was not seen at all; a replug worked
+- [x] Stick in at boot (v3, behind the hub): mounted at boot
+- [x] Eject in Settings: "can be removed now", 10 KB internal RAM back
 - [ ] exFAT stick, NTFS stick (orange "not FAT32 or exFAT"), a card reader with no card
-- [ ] Stick in at boot (mounted by the address scan in `lx_usbdisk_start`)
-- [ ] NES/GB ROM from `/usb/roms/...` through the browser's USB button; saves land on the SD card
-- [ ] Large read: a GBA ROM (paged) and a Neo Geo set from the stick; speed at high and at full speed
-- [ ] Media Player: a video from `/usb`
-- [ ] Pull the stick while an app reads from it: the app gets errors, no panic; plug it back: mounted again
-- [ ] Eject in Settings, then pull; files written by the web file manager are intact on a PC
+- [ ] Bluetooth dongle straight on the port (high speed now)
+- [ ] GBA (paged) / Neo Geo / Media Player from the stick
+- [ ] Files written by the web file manager intact on a PC
 - [ ] `/usb/update/launcher.bin` offered and installed
-- [ ] Internal RAM: `papp_dev.py info` free_internal with and without a stick (one 16 KB transfer buffer expected)
 - [ ] `usb_full_speed.txt` gives the old behaviour

@@ -62,6 +62,8 @@ static volatile bool s_fs_mode;     /* the port is held at full speed */
 static bool s_fs_forced;            /* usb_full_speed.txt: always */
 static volatile bool s_fs_applied;  /* full-speed values are in the registers */
 static volatile bool s_cycle_port;  /* the filter asks usb_lib_task to power-cycle the port */
+static volatile TickType_t s_cycle_tick;  /* when it asked */
+static TickType_t s_fs_since;       /* our own power cycle for full speed: the port is empty for a while after it */
 static bool s_utmi_saved;
 static uint8_t s_utmi_fseop, s_utmi_lsie;   /* the PHY's own values, for high speed */
 
@@ -116,6 +118,7 @@ static bool enum_filter(const usb_device_desc_t *desc, uint8_t *config)
         ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
                  desc->idVendor, desc->idProduct);
         s_fs_mode = true;
+        s_cycle_tick = xTaskGetTickCount();
         s_cycle_port = true;
         return false;
     }
@@ -826,6 +829,18 @@ static void port_power_cycle(void)
     if (power_err != ESP_OK) ESP_LOGW(TAG, "USB root-port power cycle failed: %s", esp_err_to_name(power_err));
 }
 
+#if CONFIG_USB_HOST_HUBS_SUPPORTED
+/* After the filter turned the hub away: power the port off. Powering it on at once fails
+ * (ESP_ERR_INVALID_STATE, the refused hub is still being released); the ALL_FREE that the
+ * power-off brings powers it on again (port_power_cycle) */
+static void port_power_off_for_fs(void)
+{
+    esp_err_t e = usb_host_lib_set_root_port_power(false);
+    if (e != ESP_OK) ESP_LOGW(TAG, "USB root-port power-off failed: %s", esp_err_to_name(e));
+    else ESP_LOGI(TAG, "USB root port powered off: back at full speed");
+}
+#endif
+
 static void usb_lib_task(void *arg)
 {
     usb_host_config_t cfg = { .intr_flags = ESP_INTR_FLAG_LEVEL3 };
@@ -841,12 +856,16 @@ static void usb_lib_task(void *arg)
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) usb_host_device_free_all();
         if (flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE) {
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
-            /* Nothing on the port any more: the next device may use high speed again */
-            if (s_fs_mode && !s_cycle_port && !USB_DWC_HS.hprt_reg.prtconnsts) {
+            /* Nothing on the port any more: the next device may use high speed again. Not
+             * right after the cycle for full speed: the hub is still coming back then. */
+            if (s_cycle_port) {
+                s_cycle_port = false;
+                s_fs_since = xTaskGetTickCount();
+            } else if (s_fs_mode && !USB_DWC_HS.hprt_reg.prtconnsts &&
+                       xTaskGetTickCount() - s_fs_since > pdMS_TO_TICKS(3000)) {
                 s_fs_mode = false;
                 ESP_LOGI(TAG, "USB port empty: high speed allowed again");
             }
-            s_cycle_port = false;
 #endif
             /* A failed root-port enumeration can leave the port disabled until
              * another physical disconnect. Power-cycle it after the device tree
@@ -855,12 +874,13 @@ static void usb_lib_task(void *arg)
             ESP_LOGI(TAG, "USB root port power-cycled after all devices were freed");
         }
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
-        else if (s_cycle_port) {
-            /* A high-speed hub was turned away: power the port down and up, the hub
-             * enumerates again, now at full speed (usb_port_speed_setup) */
+        else if (s_cycle_port && xTaskGetTickCount() - s_cycle_tick > pdMS_TO_TICKS(500)) {
+            /* A high-speed hub was turned away: power the port off; the ALL_FREE that
+             * follows powers it on, and the hub enumerates again at full speed
+             * (usb_port_speed_setup) */
             s_cycle_port = false;
-            port_power_cycle();
-            ESP_LOGI(TAG, "USB root port power-cycled for full speed");
+            s_fs_since = xTaskGetTickCount();
+            port_power_off_for_fs();
         }
 #endif
     }
