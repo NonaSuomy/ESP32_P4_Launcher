@@ -11,6 +11,7 @@
 
 #define LX_UPDATE_FILE  "/sd/update/launcher.bin"
 #define LX_UPDATE_DONE  "/sd/update/launcher.done"
+#define LX_UPDATE_USB   "/usb/update/launcher.bin"     /* the same on a USB drive (the SD card's wins) */
 
 /* Mark the running image good (no-op unless it is on probation). */
 void lx_update_confirm(void);
@@ -18,12 +19,16 @@ void lx_update_confirm(void);
 /* True when the running image came back from a failed update this boot. */
 bool lx_update_rolled_back(void);
 
-/* True if LX_UPDATE_FILE is a launcher for this chip with another version. */
+/* True if LX_UPDATE_FILE, else LX_UPDATE_USB, is a launcher for this chip with another version;
+ * lx_update_install() then installs that file. */
 bool lx_update_available(char *version, size_t len);
 
 /* Flash the file and select it for the next boot; progress in percent. The
  * caller restarts. The file is renamed first, so it can't be offered again. */
 esp_err_t lx_update_install(void (*progress)(int percent));
+
+/* Where lx_update_available()'s image is: "SD card" or "USB drive" */
+const char *lx_update_source(void);
 
 /* Online update from the newest GitHub release. Both calls run in the background;
  * follow them with lx_update_online_state(). READY means the checked file is in

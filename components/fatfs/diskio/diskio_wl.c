@@ -69,7 +69,7 @@ static DRESULT ff_wl_ioctl (BYTE pdrv, BYTE cmd, void *buff)
     case CTRL_SYNC:
         return RES_OK;
     case GET_SECTOR_COUNT:
-        *((DWORD *) buff) = wl_size(wl_handle) / wl_sector_size(wl_handle);
+        *((LBA_t *) buff) = wl_size(wl_handle) / wl_sector_size(wl_handle);   /* LBA_t: 64-bit with FF_LBA64 */
         return RES_OK;
     case GET_SECTOR_SIZE:
         *((WORD *) buff) = wl_sector_size(wl_handle);

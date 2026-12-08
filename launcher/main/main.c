@@ -12,6 +12,7 @@
 #include "lx_comp.h"
 #include "lx_audio.h"
 #include "lx_input.h"
+#include "lx_usbdisk.h"
 #include "lx_net.h"
 #include "home.h"
 
@@ -165,6 +166,8 @@ void app_main(void)
         play_chime();               /* straight to the BSP, before the mixer owns it */
         if (lx_audio_init() != ESP_OK) ESP_LOGE(TAG, "audio mixer init failed");
     }
+    if ((bsp_info()->caps & BSP_CAP_USB_HOST) && lx_usbdisk_start() != ESP_OK)
+        ESP_LOGE(TAG, "USB drive support failed to start");
     lx_bt_init();               /* USB Bluetooth dongles + the Bluetooth speaker (after the USB host) */
     if (home_start() != ESP_OK)
         ESP_LOGE(TAG, "home screen failed to start");

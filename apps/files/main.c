@@ -1,12 +1,46 @@
 /*
- * Files — browse the whole SD card: file details, text preview, delete.
- * Delete always asks first, and defaults to Cancel.
+ * Files — browse the whole SD card (and a USB drive): open a file with the app that
+ * plays it, file details, text preview, delete. Delete always asks first, and
+ * defaults to Cancel. "Open with" needs launcher 0.40.1+ (UI v5 open_app).
  */
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "papp/papp.h"
 
-PAPP_MANIFEST(.id = "tool.files", .name = "Files", .version = "1.0.0", .main_stack = 16384);
+PAPP_MANIFEST(.id = "tool.files", .name = "Files", .version = PAPP_APP_VERSION, .main_stack = 16384);
+
+/* Which app opens which file: by extension, or for a .zip / .bin by the ROM folder it is
+ * in (/sd/roms/<folder>/ or /usb/roms/<folder>/). Only apps that take the file as argv[1]. */
+typedef struct {
+    const char *id, *name, *folder;
+    const char *exts;          /* ",.gb," style: matched with the dots and commas */
+    bool zip_inside;           /* a .zip in its folder holds the ROM: open "X<first ext>" */
+} opener_t;
+
+static const opener_t OPENERS[] = {
+    { "emu.nes",      "NES",              "nes",      ",.nes,",                     true },
+    { "emu.gb",       "Game Boy",         "gb",       ",.gb,",                      true },
+    { "emu.gbc",      "Game Boy Color",   "gbc",      ",.gbc,",                     true },
+    { "emu.gba",      "Game Boy Advance", "gba",      ",.gba,.agb,",                true },
+    { "emu.sms",      "Master System",    "sms",      ",.sms,",                     true },
+    { "emu.gg",       "Game Gear",        "gg",       ",.gg,",                      true },
+    { "emu.col",      "ColecoVision",     "col",      ",.col,",                     true },
+    { "emu.pce",      "PC Engine",        "pce",      ",.pce,",                     true },
+    { "emu.genesis",  "Genesis",          "gen",      ",.md,.gen,",                 true },
+    { "emu.snes",     "SNES",             "snes",     ",.smc,.sfc,",                true },
+    { "emu.a26",      "Atari 2600",       "a26",      ",.a26,",                     true },
+    { "emu.a78",      "Atari 7800",       "a78",      ",.a78,",                     true },
+    { "emu.a800",     "Atari 800",        "a800",     ",.xex,.atr,.a52,.car,.cas,", true },
+    { "emu.lynx",     "Atari Lynx",       "lynx",     ",.lnx,",                     true },
+    { "emu.spectrum", "ZX Spectrum",      "spectrum", ",.z80,.sna,",                true },
+    { "emu.neogeo",   "Neo Geo",          "neogeo",   "",                           false },
+    { "emu.gw",       "Game & Watch",     "gw",       ",.gw,.lcd,",                 false },
+    { "emu.arduboy",  "Arduboy",          "arduboy",  ",.hex,.arduboy,",            false },
+    { "tool.player",  "Media Player",     NULL,       ",.mp4,.mov,.m4v,.m4a,.mp3,.aac,", false },
+};
+#define N_OPENERS (int)(sizeof(OPENERS) / sizeof(OPENERS[0]))
+#define MAX_OPEN 3
 
 #define PREVIEW 480
 
@@ -14,6 +48,65 @@ static const char *base_name(const char *path)
 {
     const char *s = strrchr(path, '/');
     return s ? s + 1 : path;
+}
+
+/* Is the file in <anything>/roms/<folder>/ ? */
+static bool in_folder(const char *path, const char *folder)
+{
+    const char *r = strstr(path, "/roms/");
+    if (!r || !folder) return false;
+    r += 6;
+    size_t n = strlen(folder);
+    return strncasecmp(r, folder, n) == 0 && r[n] == '/';
+}
+
+static bool has_ext(const char *exts, const char *ext)
+{
+    char key[16];
+    if (strlen(ext) > 12) return false;
+    snprintf(key, sizeof(key), ",%s,", ext);
+    for (char *k = key; *k; k++) if (*k >= 'A' && *k <= 'Z') *k += 32;
+    return strstr(exts, key) != NULL;
+}
+
+/* The apps that open this file, at most MAX_OPEN */
+static int find_openers(const char *path, const opener_t **out)
+{
+    const char *dot = strrchr(base_name(path), '.');
+    int n = 0;
+    if (!dot) return 0;
+    bool loose = !strcasecmp(dot, ".zip") || !strcasecmp(dot, ".bin") || !strcasecmp(dot, ".rom");
+    for (int i = 0; i < N_OPENERS && n < MAX_OPEN; i++) {
+        const opener_t *o = &OPENERS[i];
+        if (loose ? in_folder(path, o->folder) : has_ext(o->exts, dot)) out[n++] = o;
+    }
+    return n;
+}
+
+static void open_with(const opener_t *o, const char *path)
+{
+    char arg[256];
+    snprintf(arg, sizeof(arg), "%s", path);
+    /* A zipped ROM: ask for "X.nes"; the launcher hands over the .nes inside X.zip */
+    const char *dot = strrchr(arg, '.');
+    if (o->zip_inside && dot && !strcasecmp(dot, ".zip")) {
+        const char *first = o->exts + 1;
+        size_t len = strcspn(first, ",");
+        size_t at = (size_t)(dot - arg);
+        if (at + len < sizeof(arg)) snprintf(arg + at, sizeof(arg) - at, "%.*s", (int)len, first);
+    }
+    papp_log("files: open %s with %s\n", arg, o->id);
+    int err = papp_ui_open_app(o->id, arg);      /* does not return when it works */
+    if (err == PAPP_E_NOT_FOUND) {
+        static const char *const items[] = { "Cancel", "Get it in the Store" };
+        char title[64];
+        snprintf(title, sizeof(title), "%s isn't installed", o->name);
+        if (papp_ui_menu(title, items, 2, 1) == 1) papp_ui_open_store(o->id);
+    } else if (err == PAPP_E_UNSUPPORTED) {
+        papp_ui_message("Open with", "This needs a newer launcher (0.40.1 or later).");
+    } else if (err < 0) {
+        papp_ui_message("Open with", "Could not open this file.");
+    }
 }
 
 static void show_info(const char *path)
@@ -83,10 +176,21 @@ int main(int argc, char **argv)
     static const char *const actions[] = { "Details", "Preview text", "Delete", "Back" };
     papp_pick_result_t r;
     while (!papp_exit_requested() && papp_ui_pick_file(&pick, &r) != PAPP_PICK_CANCEL) {
+        const opener_t *open[MAX_OPEN];
+        int n_open = find_openers(r.path, open);
+        static char labels[MAX_OPEN][48];
+        const char *items[MAX_OPEN + 4];
+        for (int i = 0; i < n_open; i++) {
+            snprintf(labels[i], sizeof(labels[i]), "Open with %s", open[i]->name);
+            items[i] = labels[i];
+        }
+        for (int i = 0; i < 4; i++) items[n_open + i] = actions[i];
         for (bool stay = true; stay && !papp_exit_requested();) {
             char title[64];
             snprintf(title, sizeof(title), "%.60s", base_name(r.path));
-            switch (papp_ui_menu(title, actions, 4, 0)) {
+            int pick_i = papp_ui_menu(title, items, n_open + 4, 0);
+            if (pick_i >= 0 && pick_i < n_open) { open_with(open[pick_i], r.path); continue; }
+            switch (pick_i - n_open) {
             case 0: show_info(r.path); break;
             case 1: show_preview(r.path); break;
             case 2: stay = !ask_delete(r.path); break;

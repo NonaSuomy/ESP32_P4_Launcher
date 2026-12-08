@@ -88,7 +88,7 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           esp_hosted's slave + c6_ext/lx_espnow_c6.c, built by tools/build_c6_fw.py), carried by esp_hosted's
                           peer data messages (lx_net/lx_espnow.c, protocol lx_espnow_proto.h); C6 calls on task "lx_espn",
                           send = queued, recv/sent rings; lx_c6_query probes it (HELLO) and adds "-lx1" to the version; §7.12
-components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1, + FF_USE_LABEL fix): overrides IDF's;
+components/fatfs/         copy of IDF 5.5.6's fatfs with exFAT on (FF_FS_EXFAT 1, + FF_USE_LABEL fix) and GPT (FF_LBA64 1: GET_SECTOR_COUNT writes an LBA_t): overrides IDF's;
                           diskio_sdmmc.c: a 4-bit SD transfer that times out moves the card to 1-bit (CMD12 + ACMD6, no
                           re-init or controller reset: the C6 shares it) until reboot (v3.2 7" with bad D1-D3);
                           ff_sdmmc_bus_width() / ff_sdmmc_bus_fell_back() = home SD panel "SD Card (4-bit)" (orange
@@ -108,14 +108,14 @@ components/lx_comp/       compositor: app surfaces → PPA scale/rotate → pane
                           present is async with 2 buffers (task "lx_present" scales + flips while the app runs;
                           present_ext copies the app's frame into the spare buffer first), synchronous with 1 buffer
 components/lx_audio/      audio engine: per-stream rings → resample → mix → BSP codec (fixed rate)
-components/lx_ui/         launcher-drawn screens for apps: content browser (pick_file; <root>/gamenames.txt "mslug=Metal Slug" = the
+components/lx_ui/         launcher-drawn screens for apps: content browser (pick_file; PAPP_PICK_FILES_F = file manager mode: reopens on its last pick until reboot (apps/files: Files, "Open with <app>" = UI v5 open_app by extension or ROM folder); <root>/gamenames.txt "mslug=Metal Slug" = the
                           names shown, sorted and searched: the Neo Geo set, SDcard/roms/neogeo, downloaded by the Store) + message box; UI v4 wifi() = Wi-Fi picker
                           (scan list, password keyboard, joins with lx_net_connect = saved to wifi.txt; lx_net_restore on fail/cancel);
                           UI v5 open_app(app id | /sd/apps path, arg) / open_store(id) = hand-off: queued + checked (lx_app.c), app exits
                           PAPP_EXIT_OPEN_APP, app manager starts the next one (or home opens the Store page); ARCHITECTURE §8.2
 components/lx_input/      input manager: USB HID gamepads/keyboards, XInput (Xbox 360) pads (lx_input_xinput) + Xbox One / Series pads (GIP: lx_gip.c, same client; host test tests/host/test_gip_parse.py) + board buttons (merged into P1) → players + event queue; HOME chord;
                           USB hubs (CONFIG_USB_HOST_HUBS_SUPPORTED, every board): no TT in IDF, so lx_input_usb.c wraps hcd_port_command
-                          to keep the root port full speed (FSLS only, 30 MHz clock, frint 29999, UTMI fc_06 FS EOP + LS preamble bits);
+                          to put the root port at full speed once a high-speed hub was seen, else high speed for USB drives (FSLS only, 30 MHz clock, frint 29999, UTMI fc_06 FS EOP + LS preamble bits);
                           lx_hid_parse = HID descriptor parser; lx_padmap = per-pad button mapping as text on the card:
                           /sd/config/gamepads_mine.txt (Map controller) wins over /sd/config/gamepads.txt (shared database,
                           SDcard/config/gamepads.txt, downloaded by the Store); NVS "padmap" = pre-0.23, read-only fallback;
@@ -141,6 +141,11 @@ components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_ho
 components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
                           and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
                           DHCP, route preferred over Wi-Fi; DNS servers per interface (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF: unplugged = the Wi-Fi's again, `net` shows "dns in use"); esp_eth_start on its own task (no cable = 4 s auto-negotiation)
+components/lx_usbdisk/    USB drives at /usb (docs/USB_DRIVES.md): espressif/usb_host_msc + our own FatFS mount (16 KB transfers,
+                          a pulled stick fails at once); one drive at a time; file browser USB button (F2), home SD panel line,
+                          Settings line + Eject, /usb/update/launcher.bin, web file manager, DevLink info usb_drive. The USB port
+                          runs at high speed until a high-speed hub arrives (enumeration filter turns it away, port at full
+                          speed until empty; /sd/config/usb_full_speed.txt = always full speed), lx_input_usb.c
 components/lx_web/        Wi-Fi file manager: web page for the SD card, on request, with a PIN per start
 papp-sdk/                 App SDK: include/papp/papp.h, runtime/ (crt0, libc glue), ld/papp.ld,
                           tools/papp_build.py, tools/papp_pack.py. App version: apps/<app>/version.txt
