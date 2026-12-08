@@ -48,7 +48,7 @@ Uploads send 16 KiB chunks to reduce per-call overhead on the hosted Wi-Fi path.
 The speed needle is smoothed for display and uses a continuous scale; the measured
 number and test calculations remain unchanged.
 
-The app displays the launcher-selected interface as soon as it can read network status and refreshes it while open. On boards with Ethernet, the launcher prefers wired Ethernet when it has a DHCP address.
+The final upload rate uses the payload-send interval; the wait for the server's HTTP response is recorded separately and does not lower the Mbps result. SD/USB tests also include the time to read the prepared payload from the selected storage target. The app displays the launcher-selected interface as soon as it can read network status and refreshes it while open. On boards with Ethernet, the launcher prefers wired Ethernet when it has a DHCP address.
 
 Ookla mode needs Internet access. Local mode only needs the P4 and computer on
 the same LAN. Local mode uploads 8 MiB for a longer sustained-path check;

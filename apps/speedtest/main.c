@@ -783,7 +783,10 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
             if (connect_result != PAPP_E_OK) { err = connect_result; net->close(sock); sock = NULL; }
         }
     }
-    int64_t start = papp_time_us();
+    int64_t payload_start_us = 0;
+    int64_t payload_end_us = 0;
+    int64_t response_start_us = 0;
+    int64_t response_end_us = 0;
     int status = 0;
     size_t bytes_sent = 0;
     uint32_t send_calls = 0, partial_sends = 0, slow_sends = 0;
@@ -806,9 +809,10 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
             ? socket_send_all(net, sock, header, (size_t)hn) : PAPP_E_ARG;
         bool sent = send_result == PAPP_E_OK;
         if (!sent) transport_error = send_result;
+        if (sent) payload_start_us = papp_time_us();
         size_t offset = 0;
         uint64_t sample_bytes = 0;
-        int64_t sample_start = start;
+        int64_t sample_start = payload_start_us;
         while (sent && offset < upload_size && !cancelled()) {
             size_t remain = upload_size - offset;
             size_t chunk;
@@ -852,6 +856,7 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
             snprintf(status_text, sizeof(status_text), "Upload from %s", target_name());
             set_status(ST_UPLOAD, progress, status_text);
         }
+        payload_end_us = papp_time_us();
         if (sample_bytes) {
             int64_t sample_elapsed = papp_time_us() - sample_start;
             if (sample_elapsed > 0) {
@@ -864,6 +869,7 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
         if (offset == upload_size && !cancelled()) {
             s_upload_failure_phase = UPLOAD_PHASE_RESPONSE;
             set_status(ST_UPLOAD, 990, "Waiting for test server");
+            response_start_us = papp_time_us();
             char response[256] = {0};
             size_t used = 0;
             while (used < sizeof(response) - 1 && !strstr(response, "\r\n")) {
@@ -874,21 +880,26 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
             }
             if (used && sscanf(response, "HTTP/%*s %d", &status) != 1) status = 0;
             if (used) papp_log("speedtest: upload server response: %.96s\n", response);
+            response_end_us = papp_time_us();
         }
         net->close(sock);
     }
-    int64_t elapsed = papp_time_us() - start;
-    if (elapsed > 0) elapsed += file_read_us;
+    int64_t send_elapsed_us = payload_start_us > 0 && payload_end_us > payload_start_us
+        ? payload_end_us - payload_start_us : 0;
+    int64_t measured_elapsed_us = send_elapsed_us + file_read_us;
+    int64_t response_elapsed_us = response_start_us > 0 && response_end_us >= response_start_us
+        ? response_end_us - response_start_us : 0;
     papp_log("speedtest: upload trace target=%s bytes=%u/%u calls=%u partial=%u slow100ms=%u "
-             "max_send_ms=%llu file_read_ms=%lld total_ms=%lld\n",
+             "max_send_ms=%llu send_ms=%lld response_ms=%lld file_read_ms=%lld measured_ms=%lld\n",
              target_name(), (unsigned)bytes_sent, (unsigned)upload_size, (unsigned)send_calls,
              (unsigned)partial_sends, (unsigned)slow_sends,
              (unsigned long long)(max_send_us / 1000),
-             (long long)(file_read_us / 1000), (long long)(elapsed / 1000));
+             (long long)(send_elapsed_us / 1000), (long long)(response_elapsed_us / 1000),
+             (long long)(file_read_us / 1000), (long long)(measured_elapsed_us / 1000));
     if (payload_file) fs->close(payload_file);
     remove_temp_file(fs, temp_path);
     if (payload) papp_free(payload);
-    if (!sock || status < 200 || status >= 300 || elapsed <= 0) {
+    if (!sock || status < 200 || status >= 300 || measured_elapsed_us <= 0) {
         s_upload_error = status ? status : (transport_error ? transport_error : (err ? err : PAPP_E_HTTP));
         papp_log("speedtest: upload request failed: phase=%d status=%d transport=%d connect=%d sent=%u/%u file_read_ms=%lld url=%s\n",
                  s_upload_failure_phase, status, transport_error, err,
@@ -896,7 +907,7 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
                  (long long)(file_read_us / 1000), url);
         return -1;
     }
-    return (double)upload_size * 8.0 / ((double)elapsed / 1000000.0) / 1000000.0;
+    return (double)upload_size * 8.0 / ((double)measured_elapsed_us / 1000000.0) / 1000000.0;
 }
 
 static void format_server_label(const server_t *server)
