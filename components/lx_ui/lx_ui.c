@@ -23,6 +23,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -100,6 +101,9 @@ static bool ci_contains(const char *hay, const char *needle)
 }
 
 static bool s_real_names;               /* file manager: show names as they are */
+/* File manager's last pick (until reboot): the next call opens on it */
+static EXT_RAM_BSS_ATTR char s_fm_cfg_root[256], s_fm_root[256], s_fm_last[256];   /* PSRAM */
+static bool s_fm_on_usb;
 
 /* ── Line files (favorites, recents) ───────────────────────────────────── */
 
@@ -1436,8 +1440,18 @@ int lx_ui_pick_file(const papp_pick_cfg_t *cfg, papp_pick_result_t *out, volatil
             break;
         }
     s_real_names = cfg->flags & PAPP_PICK_FILES_F;
-    if (s_real_names) last[0] = 0;
-    else names_load(S.root);
+    if (s_real_names) {
+        /* File manager: no recents, but it opens on the file picked last time (SD or USB) */
+        last[0] = 0;
+        struct stat st;
+        if (s_fm_last[0] && !strcmp(s_fm_cfg_root, cfg->root) && stat(s_fm_root, &st) == 0) {
+            snprintf(S.root, sizeof(S.root), "%s", s_fm_root);
+            S.on_usb = s_fm_on_usb;
+            snprintf(last, sizeof(last), "%s", s_fm_last);
+        }
+    } else {
+        names_load(S.root);
+    }
     if (last[0]) {
         snprintf(S.dir, sizeof(S.dir), "%s", last);
         *strrchr(S.dir, '/') = 0;
@@ -1559,6 +1573,12 @@ done:
         guard_in();
         if (!s_real_names) lines_write(&S.recents, RECENT_FILE, rom, rom, MAX_RECENT);
         guard_out();
+        if (s_real_names) {
+            snprintf(s_fm_cfg_root, sizeof(s_fm_cfg_root), "%s", cfg->root);
+            snprintf(s_fm_root, sizeof(s_fm_root), "%s", S.root);
+            snprintf(s_fm_last, sizeof(s_fm_last), "%s", rom);
+            s_fm_on_usb = S.on_usb;
+        }
         ESP_LOGI(TAG, "picked %s (%s)", name, result == PAPP_PICK_RESUME ? "resume" :
                  result == PAPP_PICK_RESTART ? "restart" : "run");
     } else {

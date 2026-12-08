@@ -67,7 +67,8 @@ on-board hub 214b:7260 with a low-speed keyboard + Xbox One pad).
       some plugs, then enumerates). Once, the stick's first plug into the hub was not seen at all; a replug worked
 - [x] Stick in at boot (v3, behind the hub): mounted at boot
 - [x] Eject in Settings: "can be removed now", 10 KB internal RAM back
-- [ ] exFAT stick, NTFS stick (orange "not FAT32 or exFAT"), a card reader with no card
+- [x] exFAT stick behind the hub (v3): mounted, works
+- [ ] NTFS stick (orange "not FAT32 or exFAT"), a card reader with no card
 - [ ] Bluetooth dongle straight on the port (high speed now)
 - [ ] GBA (paged) / Neo Geo / Media Player from the stick
 - [ ] Files written by the web file manager intact on a PC
