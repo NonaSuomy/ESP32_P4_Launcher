@@ -59,6 +59,7 @@ usb_dwc_hal_chan_event_t __real_usb_dwc_hal_chan_decode_intr(usb_dwc_hal_chan_t 
  * RESET (2) are IDF's private hcd.h. */
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
 static volatile bool s_fs_mode;     /* the port is held at full speed */
+static volatile bool s_fs_fallback_pending; /* rejected HS hub has not returned at full speed yet */
 static bool s_fs_forced;            /* usb_full_speed.txt: always */
 static volatile bool s_fs_applied;  /* full-speed values are in the registers */
 static volatile bool s_cycle_port;  /* the filter asks usb_lib_task to power-cycle the port */
@@ -112,12 +113,22 @@ static void usb_port_speed_setup(void)
 /* Enumeration filter (usb_lib_task, inside usb_host_lib_handle_events): every device, hubs too */
 static bool enum_filter(const usb_device_desc_t *desc, uint8_t *config)
 {
-    if (desc->bDeviceClass == USB_CLASS_HUB && USB_DWC_HS.hprt_reg.prtspd == 0) {
-        ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
-                 desc->idVendor, desc->idProduct);
-        s_fs_mode = true;
-        s_cycle_port = true;
-        return false;
+    if (desc->bDeviceClass == USB_CLASS_HUB) {
+        if (USB_DWC_HS.hprt_reg.prtspd == 0) {
+            ESP_LOGW(TAG, "high-speed hub %04x:%04x: the port goes to full speed for the devices behind it",
+                     desc->idVendor, desc->idProduct);
+            s_fs_mode = true;
+            s_fs_fallback_pending = true;
+            s_cycle_port = true;
+            return false;
+        }
+        /* Do not mistake the disconnect caused by our own power-cycle for a
+         * physical unplug. ALL_FREE can arrive while the rejected hub is still
+         * being retried; keep full speed until we observe it enumerate there. */
+        if (s_fs_fallback_pending) {
+            s_fs_fallback_pending = false;
+            ESP_LOGI(TAG, "hub re-enumerated at full speed");
+        }
     }
     return true;
 }
@@ -842,7 +853,8 @@ static void usb_lib_task(void *arg)
         if (flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE) {
 #if CONFIG_USB_HOST_HUBS_SUPPORTED
             /* Nothing on the port any more: the next device may use high speed again */
-            if (s_fs_mode && !s_cycle_port && !USB_DWC_HS.hprt_reg.prtconnsts) {
+            if (s_fs_mode && !s_cycle_port && !s_fs_fallback_pending &&
+                !USB_DWC_HS.hprt_reg.prtconnsts) {
                 s_fs_mode = false;
                 ESP_LOGI(TAG, "USB port empty: high speed allowed again");
             }
