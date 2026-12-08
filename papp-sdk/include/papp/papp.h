@@ -78,7 +78,6 @@ int    papp_code_sync(void *code, size_t size);
 
 /* ── Files (also reachable through stdio when linking libc) ─────────────── */
 const papp_if_fs_t *papp_fs(void);   /* NULL if the launcher has no FS */
-bool papp_fs_space(const char *path, uint64_t *total_bytes, uint64_t *free_bytes);
 
 /* ── Display ────────────────────────────────────────────────────────────────
  * Draw into a surface of any size; the launcher scales it to the display

@@ -209,7 +209,7 @@ typedef struct {
 /* ── FS interface ───────────────────────────────────────────────────────── */
 
 #define PAPP_IF_FS        PAPP_FOURCC('F', 'S', ' ', ' ')
-#define PAPP_IF_FS_VER    3      /* v2: stat, rename, rmdir, directories; v3: filesystem space */
+#define PAPP_IF_FS_VER    2      /* v2: stat, rename, rmdir, directories */
 
 typedef struct papp_file papp_file_t;
 typedef struct papp_dir  papp_dir_t;
@@ -247,8 +247,6 @@ typedef struct {
     papp_dir_t *(*opendir)(const char *path);            /* NULL: missing / no slot */
     int     (*readdir)(papp_dir_t *d, papp_dirent_t *out);   /* 1 an entry, 0 the end ("." and ".." left out) */
     void    (*closedir)(papp_dir_t *d);
-    /* v3. 0 on success; paths are mount points such as "/sd" or "/usb". */
-    int     (*space)(const char *path, uint64_t *total_bytes, uint64_t *free_bytes);
 } papp_if_fs_t;
 
 /* ── DISP interface ─────────────────────────────────────────────────────── */

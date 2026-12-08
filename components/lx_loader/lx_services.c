@@ -26,7 +26,6 @@
 #include "esp_timer.h"
 #include "esp_chip_info.h"
 #include "esp_log.h"
-#include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -755,15 +754,6 @@ static void fs_closedir(papp_dir_t *d)
     SVC_LEAVE();
 }
 
-static int fs_space(const char *path, uint64_t *total_bytes, uint64_t *free_bytes)
-{
-    if (!path || !path[0]) return -1;
-    SVC_ENTER();
-    esp_err_t err = esp_vfs_fat_info(path, total_bytes, free_bytes);
-    SVC_LEAVE();
-    return err == ESP_OK ? 0 : -1;
-}
-
 static const papp_if_fs_t s_if_fs = {
     .hdr = { PAPP_IF_FS, PAPP_IF_FS_VER, sizeof(papp_if_fs_t) },
     .open   = fs_open,
@@ -781,7 +771,6 @@ static const papp_if_fs_t s_if_fs = {
     .opendir  = fs_opendir,
     .readdir  = fs_readdir,
     .closedir = fs_closedir,
-    .space    = fs_space,
 };
 
 /* â”€â”€ Registry & run bookkeeping â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */

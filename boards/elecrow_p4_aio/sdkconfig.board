@@ -36,13 +36,6 @@ CONFIG_WIFI_RMT_AMPDU_TX_ENABLED=y
 CONFIG_WIFI_RMT_TX_BA_WIN=16
 CONFIG_WIFI_RMT_AMPDU_RX_ENABLED=y
 CONFIG_WIFI_RMT_RX_BA_WIN=16
-# Improve TCP streaming throughput over the hosted C6 Wi-Fi link. ESP-IDF's P4 iperf
-# profile uses these same larger windows; the 5,760-byte defaults caused frequent
-# partial sends and long write waits during sustained Speedtest uploads.
-CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534
-CONFIG_LWIP_TCP_WND_DEFAULT=65534
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
 # The speaker amp's current peaks dip the 3.3 V rail on weak USB supplies
 CONFIG_ESP_BROWNOUT_DET_LVL_SEL_5=y
 
