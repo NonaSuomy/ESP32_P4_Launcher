@@ -770,7 +770,16 @@ static double run_upload(const papp_if_net_t *net, const server_t *server)
     int err = 0, transport_error = 0;
     papp_sock_t *sock;
     s_upload_failure_phase = UPLOAD_PHASE_CONNECT;
-    if (tls) sock = net->tls_connect(host, port, NULL, &err);
+    papp_log("speedtest: upload connect server=%s id=%s host=%s port=%u tls=%d\n",
+             server->name[0] ? server->name : server->sponsor,
+             server->id, host, (unsigned)port, tls);
+    if (tls) {
+        sock = net->tls_connect(host, port, NULL, &err);
+        if (!sock)
+            papp_log("speedtest: upload TLS connect failed server=%s id=%s host=%s port=%u error=%d\n",
+                     server->name[0] ? server->name : server->sponsor,
+                     server->id, host, (unsigned)port, err);
+    }
     else {
         papp_addr_t addr = { .family = PAPP_AF_INET };
         err = net->resolve(host, &addr, 8000);
@@ -1060,7 +1069,8 @@ static int test_thread(void *arg)
             snprintf(msg, sizeof(msg), "Upload timed out sending data");
         else if (s_upload_error == PAPP_E_TIMEOUT && s_upload_failure_phase == UPLOAD_PHASE_RESPONSE)
             snprintf(msg, sizeof(msg), "Upload timed out waiting for server");
-        else if (s_upload_error == PAPP_E_TLS || s_upload_error == PAPP_E_CERT) snprintf(msg, sizeof(msg), "Upload TLS connection failed");
+        else if (s_upload_error == PAPP_E_CERT) snprintf(msg, sizeof(msg), "Upload server certificate rejected");
+        else if (s_upload_error == PAPP_E_TLS) snprintf(msg, sizeof(msg), "Upload TLS handshake failed");
         else if (s_upload_error == PAPP_E_DNS) snprintf(msg, sizeof(msg), "Upload DNS lookup failed");
         else if (s_upload_error == PAPP_E_REFUSED) snprintf(msg, sizeof(msg), "Upload server refused connection");
         else if (s_upload_error == PAPP_E_IO && target_uses_file())
