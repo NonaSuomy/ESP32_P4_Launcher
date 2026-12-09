@@ -38,12 +38,18 @@ extern volatile bool lx_svc_exit_flag;     /* set by lx_svc_request_exit() */
 
 extern const papp_if_disp_t lx_if_disp;
 extern const papp_if_audi_t lx_if_audi;
+extern const papp_if_micr_t lx_if_micr;
 extern const papp_if_inpt_t lx_if_inpt;
 extern const papp_if_thrd_t lx_if_thrd;
 extern const papp_if_ui_t lx_if_ui;
 extern const papp_if_net_t lx_if_net;
 extern const papp_if_ble_t lx_if_ble;     /* only on boards with BLE (lx_svc_ble_present) */
 extern const papp_if_usbh_t lx_if_usbh;
+void lx_svc_mic_end_run(void);
+bool lx_svc_usb_mic_available(uint32_t *rate);
+bool lx_svc_usb_mic_open(int gain_db, uint32_t *rate);
+size_t lx_svc_usb_mic_read(int16_t *mono, size_t frames, uint32_t timeout_ms);
+void lx_svc_usb_mic_close(void);
 
 /* USBH bookkeeping (lx_svc_usbh.c) */
 int  lx_svc_usbh_end_run(void);             /* -> devices the app left open */
