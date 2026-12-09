@@ -23,6 +23,9 @@ CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y
 # esp_hosted 2.12 takes its SDIO buffer pools from internal RAM; keep them small
 CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=12
 CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=12
+# Wi-Fi at full power (20 dBm) pulled the supply down while joining: brownout / watchdog resets ~6 s after
+# start, a washed-out panel after them. 13 dBm: none in 5 restarts (0.42.x)
+CONFIG_LX_WIFI_MAX_TX_QDBM=52
 
 # Bluetooth: Bluedroid (dual mode) on the P4. BLE for apps (BLE interface) with the controller on the C6
 # over esp_hosted (VHCI); Classic (A2DP to speakers) needs a USB Bluetooth dongle (the C6 is LE only).

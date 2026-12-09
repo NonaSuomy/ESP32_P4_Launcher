@@ -1,0 +1,12 @@
+menu "Launcher: network"
+
+config LX_WIFI_MAX_TX_QDBM
+    int "Wi-Fi transmit power cap (0.25 dBm units, 0 = the radio's default)"
+    range 0 84
+    default 0
+    help
+        Caps the C6's Wi-Fi transmit power after every radio start. A board whose supply dips when
+        the radio transmits at full power (M5Stack Tab5: brownout or watchdog resets while joining,
+        and a washed-out panel after them) sets it in its sdkconfig.board.
+
+endmenu
