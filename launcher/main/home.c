@@ -112,6 +112,8 @@ static uint32_t s_web_seen;      /* file manager + DevLink changes already on th
 static uint32_t files_changed(void);
 static temperature_sensor_handle_t s_tsens;
 static char s_launch[160];      /* set by a click; launched by the task loop */
+static void *s_launch_image;    /* verified Store download for a one-time PSRAM launch */
+static size_t s_launch_image_len;
 static int s_volume = 60, s_brightness = 100;
 static bool s_show_dev;          /* show PAPP_MF_HIDDEN apps */
 static lv_obj_t *s_dev_switch;
@@ -3140,6 +3142,17 @@ lv_obj_t *ui_screen(void)
 
 void home_launch(const char *path)
 {
+    if (s_launch_image) heap_caps_free(s_launch_image);
+    s_launch_image = NULL;
+    s_launch_image_len = 0;
+    snprintf(s_launch, sizeof(s_launch), "%s", path);
+}
+
+void home_launch_memory(const char *path, void *image, size_t image_len)
+{
+    if (s_launch_image) heap_caps_free(s_launch_image);
+    s_launch_image = image;
+    s_launch_image_len = image_len;
     snprintf(s_launch, sizeof(s_launch), "%s", path);
 }
 
@@ -3851,7 +3864,22 @@ static void home_task(void *arg)
             char path[160];
             snprintf(path, sizeof(path), "%s", s_launch);
             s_launch[0] = 0;
-            launch(path);
+            if (s_launch_image) {
+                void *image = s_launch_image;
+                size_t image_len = s_launch_image_len;
+                s_launch_image = NULL;
+                s_launch_image_len = 0;
+                char err[160];
+                ESP_LOGI(TAG, "starting %s from verified PSRAM download", path);
+                if (lx_app_launch_memory(path, image, image_len, 0, NULL, err, sizeof(err)) != ESP_OK) {
+                    lv_obj_t *mb = lv_msgbox_create(NULL);
+                    lv_msgbox_add_title(mb, "Cannot start the app");
+                    lv_msgbox_add_text(mb, err);
+                    lv_msgbox_add_close_button(mb);
+                }
+            } else {
+                launch(path);
+            }
             continue;
         }
         vTaskDelay(pdMS_TO_TICKS(wait < 5 ? 5 : wait > 20 ? 20 : wait));

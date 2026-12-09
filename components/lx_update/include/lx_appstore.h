@@ -7,6 +7,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include "esp_err.h"
 
 #define LX_APPSTORE_MAX 256             /* project + community apps (79 in Dec 2026: 64 hid the last 15) */
@@ -50,6 +51,12 @@ const lx_appstore_app_t *lx_appstore_app(int i);     /* changes while a fetch ru
  * The codec modules the app needs (catalogue "codecs") go to LX_APPSTORE_CODEC_DIR
  * when the card has no copy or another one. */
 void lx_appstore_install(int i, const char *papp_path, const char *icon_path, const char *folder_icon_path);
+
+/* Fetch catalogue app i into PSRAM, verifying its declared size and SHA-256.
+ * It can then be taken with lx_appstore_take_stream() and launched without an
+ * SD-card install. The normal install path remains available separately. */
+void lx_appstore_stream(int i);
+bool lx_appstore_take_stream(void **image, size_t *image_len);
 
 lx_appstore_state_t lx_appstore_state(void);
 void lx_appstore_reset(void);           /* result read: back to IDLE */

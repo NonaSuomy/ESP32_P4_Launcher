@@ -69,7 +69,7 @@ static int s_nitems, s_updates;
 static lx_appstore_app_t *s_cat;        /* LX_APPSTORE_MAX, in PSRAM */
 static int s_ncat;
 static bool s_cat_ok;                   /* the catalogue has been read */
-static bool s_fetching, s_changed;
+static bool s_fetching, s_changed, s_streaming;
 static int16_t s_queue[LX_APPSTORE_MAX];   /* catalogue indexes; int16_t: it is in internal RAM */
 static int s_nqueue;
 static int s_doing = -1;                /* catalogue index being installed */
@@ -82,7 +82,7 @@ static char (*s_row_id)[32];            /* MAX_ITEMS: the app of each row in s_l
 static lv_obj_t **s_row_state;          /* MAX_ITEMS: its Get / Update / Installed label */
 static int s_nrows;
 
-static lv_obj_t *s_dscr, *s_dback, *s_dbody, *s_dget, *s_dopen, *s_dremove, *s_dstate;
+static lv_obj_t *s_dscr, *s_dback, *s_dbody, *s_dget, *s_dopen, *s_dstream, *s_dremove, *s_dstate;
 static char s_detail_id[32];            /* the app on the app page */
 static lv_obj_t *s_confirm, *s_confirm_no, *s_confirm_yes;
 
@@ -374,11 +374,12 @@ static bool in_tab(const item_t *it, int tab)
 static bool item_state(const item_t *it, char *buf, int len)
 {
     if (it->cat >= 0 && it->cat == s_doing) {
-        snprintf(buf, len, "%d%%", lx_appstore_state() == LX_APPSTORE_BUSY ? lx_appstore_percent() : 0);
+        snprintf(buf, len, s_streaming ? "Loading %d%%" : "%d%%",
+                 lx_appstore_state() == LX_APPSTORE_BUSY ? lx_appstore_percent() : 0);
         return false;
     }
     if (it->cat >= 0 && queued(it->cat)) { snprintf(buf, len, "Waiting"); return false; }
-    if (!it->path[0]) { snprintf(buf, len, "Get"); return true; }
+    if (!it->path[0]) { snprintf(buf, len, "Launch"); return true; }
     if (has_update(it)) { snprintf(buf, len, "Update"); return true; }
     snprintf(buf, len, it->cat >= 0 || !s_cat_ok ? "Installed" : "On the card");
     return false;
@@ -415,7 +416,7 @@ static void leave(void)
     lv_obj_clean(s_list);
     s_nrows = 0;
     lv_obj_clean(s_dbody);
-    s_dget = s_dopen = s_dremove = s_dstate = NULL;
+    s_dget = s_dopen = s_dstream = s_dremove = s_dstate = NULL;
     show_home();
 }
 
@@ -609,6 +610,18 @@ static void on_open(lv_event_t *ev)
     if (it && it->path[0]) home_launch(it->path);
 }
 
+static void on_stream(lv_event_t *ev)
+{
+    item_t *it = item_by_id(s_detail_id);
+    if (!it || it->cat < 0 || s_doing >= 0 || s_streaming || s_nqueue || s_fetching ||
+        lx_appstore_state() != LX_APPSTORE_IDLE) return;
+    s_doing = it->cat;
+    s_streaming = true;
+    snprintf(s_status_text, sizeof(s_status_text), "Loading %s into PSRAM...", it->name);
+    lx_appstore_stream(it->cat);
+    detail_show();
+}
+
 static void confirm_close(void)
 {
     if (!s_confirm) return;
@@ -694,7 +707,7 @@ static void detail_show(void)
     ui_focus_drop();
     if (lv_screen_active() != s_dscr) lv_screen_load(s_dscr);
     lv_obj_clean(s_dbody);
-    s_dget = s_dopen = s_dremove = NULL;
+    s_dget = s_dopen = s_dstream = s_dremove = NULL;
     const lx_appstore_app_t *a = it->cat >= 0 ? cat_app(it->cat) : NULL;
     int w = 752 + ui_dx();
 
@@ -764,7 +777,15 @@ static void detail_show(void)
     int bx = 0;
     char state[24];
     item_state(it, state, sizeof(state));
-    bool busy = it->cat >= 0 && (it->cat == s_doing || queued(it->cat));
+    bool busy = it->cat >= 0 && (it->cat == s_doing || queued(it->cat) || s_nqueue);
+    /* Keep catalogue launch available even when a local SD copy exists. The
+     * Store's Launch action deliberately streams the catalogue build into
+     * PSRAM, which is useful for testing a newer build without replacing the
+     * installed copy. */
+    if (a && !busy) {
+        s_dstream = ui_button(s_dbody, bx, by, 220, LV_SYMBOL_PLAY " Launch", on_stream);
+        bx += 236;
+    }
     if (a && !busy) {
         const char *verb = !it->path[0] ? LV_SYMBOL_DOWNLOAD " Install" :
                            has_update(it) ? LV_SYMBOL_REFRESH " Update" : LV_SYMBOL_REFRESH " Reinstall";
@@ -785,7 +806,7 @@ static void detail_show(void)
     s_dstate = ui_label(s_dbody, &lv_font_montserrat_20, C_ACCENT, "");
     lv_obj_set_pos(s_dstate, bx + 6, by + 10);
     if (it->cat >= 0 && it->cat == s_doing) {
-        snprintf(buf, sizeof(buf), "Installing... %s", state);
+        snprintf(buf, sizeof(buf), s_streaming ? "Loading into PSRAM... %s" : "Installing... %s", state);
         lv_label_set_text(s_dstate, buf);
     } else if (it->cat >= 0 && queued(it->cat)) {
         lv_label_set_text(s_dstate, "Waiting to install");
@@ -795,13 +816,16 @@ static void detail_show(void)
     ui_focus_add(s_dback);
     if (s_dget) ui_focus_add(s_dget);
     if (s_dopen) ui_focus_add(s_dopen);
+    if (s_dstream) ui_focus_add(s_dstream);
     if (s_dremove) ui_focus_add(s_dremove);
     /* The buttons are new objects: Back stays focused when it was chosen over them;
      * after an install (no buttons meanwhile) the focus goes to Open */
     static bool had_buttons;
-    lv_obj_t *to = s_dget && (!it->path[0] || has_update(it)) ? s_dget : s_dopen ? s_dopen : s_dget ? s_dget : s_dback;
+    lv_obj_t *to = s_dstream ? s_dstream :
+                   s_dget && (!it->path[0] || has_update(it)) ? s_dget :
+                   s_dopen ? s_dopen : s_dget ? s_dget : s_dback;
     if (keep == s_dback && had_buttons) to = s_dback;
-    had_buttons = s_dget || s_dopen;
+    had_buttons = s_dget || s_dopen || s_dstream;
     ui_focus_set(to);
 }
 
@@ -916,7 +940,7 @@ static void show_percent(int pct)
     char buf[48];
     const lx_appstore_app_t *a = cat_app(s_doing);
     if (!a) return;
-    snprintf(s_status_text, sizeof(s_status_text), "Installing %s... %d%%", a->name, pct);
+    snprintf(s_status_text, sizeof(s_status_text), s_streaming ? "Loading %s into PSRAM... %d%%" : "Installing %s... %d%%", a->name, pct);
     if (lv_screen_active() == s_scr) {
         lv_label_set_text(s_status, s_status_text);
         for (int k = 0; k < s_nrows; k++) {
@@ -925,7 +949,7 @@ static void show_percent(int pct)
             lv_label_set_text(s_row_state[k], buf);
         }
     } else if (lv_screen_active() == s_dscr && s_dstate && strcmp(s_detail_id, a->id) == 0) {
-        snprintf(buf, sizeof(buf), "Installing... %d%%", pct);
+        snprintf(buf, sizeof(buf), s_streaming ? "Loading into PSRAM... %d%%" : "Installing... %d%%", pct);
         lv_label_set_text(s_dstate, buf);
     }
 }
@@ -954,6 +978,34 @@ void store_tick(void)
     if (st == LX_APPSTORE_IDLE) return;
     char err[112];
     snprintf(err, sizeof(err), "%s", lx_appstore_error());
+    if (s_streaming && s_doing >= 0) {
+        const lx_appstore_app_t *a = cat_app(s_doing);
+        void *image = NULL;
+        size_t image_len = 0;
+        bool got_image = st == LX_APPSTORE_DONE && lx_appstore_take_stream(&image, &image_len);
+        char path[160] = "";
+        if (a) {
+            if (a->folder[0])
+                snprintf(path, sizeof(path), APPS_DIR "/%s/%s/%s", a->folder, a->dir, a->file);
+            else
+                snprintf(path, sizeof(path), APPS_DIR "/%s/%s", a->dir, a->file);
+        }
+        lx_appstore_reset();
+        s_streaming = false;
+        s_doing = -1;
+        shown = -1;
+        if (got_image && path[0]) {
+            ESP_LOGI(TAG, "launching %s from PSRAM without installing", path);
+            home_launch_memory(path, image, image_len);
+            return;
+        }
+        if (image) heap_caps_free(image);
+        snprintf(s_status_text, sizeof(s_status_text), LV_SYMBOL_WARNING " %s",
+                 err[0] ? err : "Could not launch app from PSRAM");
+        redraw();
+        ui_message("Could not launch app", err[0] ? err : "The downloaded app could not be launched from PSRAM.");
+        return;
+    }
     lx_appstore_reset();
     shown = -1;
     if (s_fetching) {
