@@ -101,13 +101,14 @@ int       bsp_audio_rate(void);
  * returns frames written. */
 size_t    bsp_audio_write(const int16_t *stereo, size_t frames, uint32_t timeout_ms);
 void      bsp_audio_volume(int percent);          /* 0 = mute                    */
-/* Microphone (BSP_CAP_MIC): mono 16-bit at bsp_audio_rate(), only between start and stop.
+/* Microphone (BSP_CAP_MIC): mono 16-bit at bsp_audio_in_rate(), only between start and stop.
  * read blocks until frames are in or timeout_ms passes; returns frames read. The launcher
  * has weak defaults (no microphone) for boards without one. */
 esp_err_t bsp_audio_in_start(void);
 void      bsp_audio_in_stop(void);
+int       bsp_audio_in_rate(void);                 /* 0 when the board has no microphone */
 size_t    bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms);
-void      bsp_audio_in_gain(int db);              /* analog gain, 0..42 dB       */
+void      bsp_audio_in_gain(int db);              /* input gain, hardware or PCM, 0..42 dB */
 
 /* ── Buttons and analog inputs ─────────────────────────────────────────────
  * Buttons on the board (or an add-on found at init), decoded into the

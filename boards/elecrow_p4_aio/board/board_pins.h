@@ -40,6 +40,11 @@
 #define BOARD_I2S_DOUT      23
 #define BOARD_AUDIO_PA      6       /* amplifier on when LOW */
 #define BOARD_AUDIO_RATE    48000
+/* Onboard LMD4737T261 PDM microphone: GPIO3 clock, GPIO4 data, 16 kHz mono.
+ * Elecrow V1 straps L/R select high, so capture the right PDM slot. */
+#define BOARD_AUDIO_MIC_CLK 3
+#define BOARD_AUDIO_MIC_DIN 4
+#define BOARD_AUDIO_MIC_RATE 16000
 
 #define BOARD_SD_CLK        43      /* slot 0 (IOMUX pins), 1-bit */
 #define BOARD_SD_CMD        44
