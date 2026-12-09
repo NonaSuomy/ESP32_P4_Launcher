@@ -300,6 +300,19 @@ static void on_sta_start_stop(void *arg, esp_event_base_t base, int32_t id, void
     s_sta_up = true;
 }
 
+/* esp_wifi_start + the board's transmit power cap (CONFIG_LX_WIFI_MAX_TX_QDBM: the Tab5's supply dips at full power) */
+static esp_err_t wifi_start(void)
+{
+    esp_err_t e = esp_wifi_start();
+#if CONFIG_LX_WIFI_MAX_TX_QDBM > 0
+    if (e == ESP_OK) {
+        esp_err_t pe = esp_wifi_set_max_tx_power(CONFIG_LX_WIFI_MAX_TX_QDBM);
+        if (pe != ESP_OK) ESP_LOGW(TAG, "tx power cap: %s", esp_err_to_name(pe));
+    }
+#endif
+    return e;
+}
+
 static void join(void);
 
 static bool radio_start(void)
@@ -324,7 +337,7 @@ static bool radio_start(void)
         esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
         esp_wifi_set_storage(WIFI_STORAGE_RAM);
         esp_wifi_set_mode(WIFI_MODE_STA);
-        e = esp_wifi_start();
+        e = wifi_start();
     }
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "radio start failed: %s", esp_err_to_name(e));
@@ -476,7 +489,7 @@ static void net_task(void *arg)
             s_call_err = radio_start() ? ESP_OK : ESP_FAIL;     /* BLE needs the C6 link too */
             if (s_call_err == ESP_OK && s_paused) {
                 s_paused = false;
-                esp_wifi_start();
+                wifi_start();
                 if (s_want) {
                     s_retries = 0;
                     s_state = LX_NET_CONNECTING;
@@ -558,7 +571,7 @@ static void net_task(void *arg)
                 esp_wifi_stop();
                 esp_wifi_restore();     /* and whatever the C6 saved for itself, or it rejoins at boot */
                 esp_wifi_set_mode(WIFI_MODE_STA);
-                esp_wifi_start();
+                wifi_start();
             }
             s_state = s_started ? LX_NET_IDLE : LX_NET_OFF;
             break;
@@ -569,7 +582,7 @@ static void net_task(void *arg)
             if (!radio_start()) break;
             if (s_paused) {
                 s_paused = false;
-                esp_wifi_start();
+                wifi_start();
             }
             esp_wifi_disconnect();          /* the link carries only the update now */
             lx_c6_update(s_c6_path);        /* restarts the board when it worked */
@@ -590,7 +603,7 @@ static void net_task(void *arg)
         case CMD_RESUME:
             if (s_paused) {
                 s_paused = false;
-                esp_wifi_start();
+                wifi_start();
                 if (s_want) {
                     s_retries = 0;
                     s_state = LX_NET_CONNECTING;

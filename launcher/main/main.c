@@ -44,6 +44,35 @@ static void *json_malloc(size_t n)
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 static RTC_NOINIT_ATTR struct { uint32_t magic, size, caps, free_int, largest_int, n; char task[16]; } s_failed;
+
+/* Start-up breadcrumbs, kept over a reset: a boot that ends in a brownout or watchdog reset says at the next
+ * boot which step it was in and how long after start (a timer keeps the time for the first 30 s) */
+static RTC_NOINIT_ATTR struct { uint32_t magic; char step[20]; int32_t ms; } s_crumb;
+static void crumb(const char *step)
+{
+    s_crumb.magic = 0x4352554D;
+    snprintf(s_crumb.step, sizeof(s_crumb.step), "%s", step);
+    s_crumb.ms = (int32_t)(esp_timer_get_time() / 1000);
+}
+static void crumb_tick(void *arg)
+{
+    s_crumb.ms = (int32_t)(esp_timer_get_time() / 1000);
+    if (s_crumb.ms > 30000) esp_timer_stop(*(esp_timer_handle_t *)arg);
+}
+static void crumb_report(void)
+{
+    esp_reset_reason_t r = esp_reset_reason();
+    if (s_crumb.magic == 0x4352554D && r != ESP_RST_POWERON && r != ESP_RST_SW && r != ESP_RST_DEEPSLEEP) {
+        s_crumb.step[sizeof(s_crumb.step) - 1] = 0;
+        ESP_LOGW(TAG, "reset %d: the last boot was at \"%s\", %d ms after its start", (int)r, s_crumb.step,
+                 (int)s_crumb.ms);
+    }
+    memset(&s_crumb, 0, sizeof(s_crumb));
+    static esp_timer_handle_t t;
+    const esp_timer_create_args_t a = { .callback = crumb_tick, .arg = &t, .name = "crumb" };
+    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_periodic(t, 50000);
+    crumb("start");
+}
 static void failed_alloc(size_t size, uint32_t caps, const char *fn)
 {
     (void)fn;
@@ -120,6 +149,7 @@ void app_main(void)
                  (unsigned)s_failed.n, (unsigned)s_failed.size, (unsigned)s_failed.caps, s_failed.task,
                  (unsigned)s_failed.free_int, (unsigned)s_failed.largest_int);
     memset(&s_failed, 0, sizeof(s_failed));
+    crumb_report();
     heap_caps_register_failed_alloc_callback(failed_alloc);
     cJSON_InitHooks(&(cJSON_Hooks){ .malloc_fn = json_malloc, .free_fn = free });
     lx_lpram_claim();           /* before anything can land in the slow low-power RAM (#38) */
@@ -129,6 +159,7 @@ void app_main(void)
         nvs_flash_init();
     }
 
+    crumb("bsp_init");
     ESP_ERROR_CHECK(bsp_init());
     ESP_LOGI(TAG, "board: %s", bsp_info()->name);
 
@@ -144,32 +175,45 @@ void app_main(void)
         }
     }
 
+    crumb("display");
     if (bsp_display_init() != ESP_OK || lx_comp_init() != ESP_OK)
         ESP_LOGE(TAG, "display init failed — continuing headless");
 
+    crumb("touch");
     if (bsp_touch_init() != ESP_OK)
         ESP_LOGW(TAG, "no touch");
+    crumb("audio");
     if (bsp_audio_init() != ESP_OK)
         ESP_LOGW(TAG, "no audio");
 
+    crumb("sd");
     if (bsp_sdcard_mount("/sd") != ESP_OK) {
         ESP_LOGE(TAG, "no SD card — DevLink file commands will fail");
         xTaskCreate(sd_retry_task, "sd_retry", 4096, NULL, 2, NULL);
     }
 
+    crumb("app_init");
     ESP_ERROR_CHECK(lx_app_init(lx_devlink_app_log, on_app_exit));
+    crumb("input");
     if (lx_input_init(on_system_input) != ESP_OK)
         ESP_LOGE(TAG, "input init failed — DevLink injection only");
+    crumb("net");
     if (lx_net_init() != ESP_OK) ESP_LOGE(TAG, "network init failed");
+    crumb("devlink");
     ESP_ERROR_CHECK(lx_devlink_start());
     if (bsp_info()->caps & BSP_CAP_AUDIO) {
+        crumb("chime");
         play_chime();               /* straight to the BSP, before the mixer owns it */
         if (lx_audio_init() != ESP_OK) ESP_LOGE(TAG, "audio mixer init failed");
     }
+    crumb("usb");
     if ((bsp_info()->caps & BSP_CAP_USB_HOST) && lx_usbdisk_start() != ESP_OK)
         ESP_LOGE(TAG, "USB drive support failed to start");
+    crumb("bt");
     lx_bt_init();               /* USB Bluetooth dongles + the Bluetooth speaker (after the USB host) */
+    crumb("home");
     if (home_start() != ESP_OK)
         ESP_LOGE(TAG, "home screen failed to start");
+    crumb("ready");
     ESP_LOGI(TAG, "ready");
 }
