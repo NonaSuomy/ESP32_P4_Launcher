@@ -179,14 +179,20 @@ static uint32_t usbh_generation(void)
 }
 
 /* Gets a submitted transfer back without its completion: flushed (EP0's cannot be: waited out). */
-static void abandon(papp_usb_dev_t *d, pipe_t *p)
+static bool abandon(papp_usb_dev_t *d, pipe_t *p)
 {
     /* An isochronous URB has a fixed, short run of scheduled packets and cannot be
      * halted/flushed like bulk endpoints. Wait for its completion before freeing it. */
     if (p->isoc_packets) {
-        while (!p->fin) xSemaphoreTake(p->done, pdMS_TO_TICKS(SLICE_MS));
+        for (int i = 0; i < 40 && !p->fin; i++)
+            xSemaphoreTake(p->done, pdMS_TO_TICKS(SLICE_MS));
+        if (!p->fin) {
+            ESP_LOGE(TAG, "isochronous endpoint 0x%02x did not complete within 2 s; keeping its buffer alive",
+                     p->ep);
+            return false;
+        }
         p->inflight = false;
-        return;
+        return true;
     }
     if (p->ep & 0x0F) {
         usb_host_endpoint_halt(d->h, p->ep);
@@ -194,25 +200,31 @@ static void abandon(papp_usb_dev_t *d, pipe_t *p)
     }
     for (int i = 0; i < 40 && !p->fin; i++) xSemaphoreTake(p->done, pdMS_TO_TICKS(SLICE_MS));
     if (p->ep & 0x0F) usb_host_endpoint_clear(d->h, p->ep);
+    if (!p->fin) {
+        ESP_LOGE(TAG, "endpoint 0x%02x did not stop within 2 s; keeping its buffer alive", p->ep);
+        return false;
+    }
     p->inflight = false;
+    return true;
 }
 
-static void free_dev(papp_usb_dev_t *d)
+static bool free_dev(papp_usb_dev_t *d)
 {
     for (int i = 0; i < PIPES; i++) {
         pipe_t *p = &d->pipe[i];
-        if (p->inflight && d->h) abandon(d, p);       /* its thread was killed mid-transfer */
-        if (p->t) usb_host_transfer_free(p->t);
-        if (p->done) vSemaphoreDelete(p->done);
-        if (p->busy) vSemaphoreDelete(p->busy);
+        if (p->inflight && d->h && !abandon(d, p)) return false; /* keep callback state/buffer alive */
+        if (p->t) { usb_host_transfer_free(p->t); p->t = NULL; }
+        if (p->done) { vSemaphoreDelete(p->done); p->done = NULL; }
+        if (p->busy) { vSemaphoreDelete(p->busy); p->busy = NULL; }
     }
     if (d->h) {
         for (int i = 0; i < 16; i++)
             if (d->claimed & (1u << i)) usb_host_interface_release(s_client, d->h, (uint8_t)i);
         usb_host_device_close(s_client, d->h);
     }
-    if (d->lock) vSemaphoreDelete(d->lock);
+    if (d->lock) { vSemaphoreDelete(d->lock); d->lock = NULL; }
     memset(d, 0, sizeof(*d));
+    return true;
 }
 
 static papp_usb_dev_t *usbh_open(uint8_t addr, int *err)
@@ -268,7 +280,7 @@ static void usbh_close(papp_usb_dev_t *d)
         for (int i = 0; i < PIPES; i++)
             if (d->pipe[i].busy) xSemaphoreTake(d->pipe[i].busy, portMAX_DELAY);
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        free_dev(d);
+        if (!free_dev(d)) ESP_LOGE(TAG, "USB device %u remains allocated after transfer teardown timeout", d->addr);
         xSemaphoreGive(s_lock);
     }
     SVC_LEAVE();
@@ -526,10 +538,14 @@ static int usbh_transfer_iso(papp_usb_dev_t *d, uint8_t ep, void *data,
     SVC_ENTER();
     xSemaphoreTake(p->busy, portMAX_DELAY);
     int result = PAPP_E_IO;
-    usb_transfer_t *t = buffer(p, total, packet_count);
-    if (!t) {
-        result = PAPP_E_NOMEM;
+    usb_transfer_t *t = NULL;
+    if (p->inflight) {
+        result = PAPP_E_TIMEOUT;
     } else {
+        t = buffer(p, total, packet_count);
+        if (!t) result = PAPP_E_NOMEM;
+    }
+    if (t) {
         memset(t->data_buffer, 0, total);
         for (uint16_t i = 0; i < packet_count; ++i) {
             t->isoc_packet_desc[i].num_bytes = packets[i].bytes;
@@ -618,8 +634,9 @@ int lx_svc_usbh_end_run(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 0; i < PAPP_USBH_MAX_DEVS; i++)
         if (s_devs[i].used) {
-            free_dev(&s_devs[i]);                      /* app threads are gone; free_dev abandons what they left */
-            n++;
+            s_devs[i].closing = true;
+            if (free_dev(&s_devs[i])) n++;             /* app threads are gone; bound any transfer they left */
+            else ESP_LOGE(TAG, "USB device %u retained to avoid freeing an active transfer", s_devs[i].addr);
         }
     xSemaphoreGive(s_lock);
     if (n) ESP_LOGI(TAG, "closed %d USB device%s the app left open", n, n == 1 ? "" : "s");

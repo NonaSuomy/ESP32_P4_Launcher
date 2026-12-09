@@ -2,6 +2,7 @@
 #include "lx_services.h"
 
 #include <string.h>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -43,13 +44,34 @@ static uint32_t s_probe_generation;
 static bool s_probe_valid;
 static papp_usb_dev_t *s_device;
 static uint32_t s_active_rate;
-static uint32_t s_rate_phase;
 static uint32_t s_gain_q16;
-static int16_t s_samples[UAC_SAMPLE_QUEUE];
+static int16_t *s_samples;
 static size_t s_head;
 static size_t s_queued;
-static uint8_t s_urb[UAC_MAX_URB_BYTES];
+static uint8_t *s_urb;
 static papp_usb_iso_packet_t s_packets[UAC_PACKET_COUNT];
+
+static bool mic_buffers_alloc(void)
+{
+    if (s_samples && s_urb) return true;
+    s_samples = heap_caps_malloc(sizeof(*s_samples) * UAC_SAMPLE_QUEUE,
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_urb = heap_caps_malloc(UAC_MAX_URB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_samples && s_urb) return true;
+    heap_caps_free(s_samples);
+    heap_caps_free(s_urb);
+    s_samples = NULL;
+    s_urb = NULL;
+    return false;
+}
+
+static void mic_buffers_free(void)
+{
+    heap_caps_free(s_samples);
+    heap_caps_free(s_urb);
+    s_samples = NULL;
+    s_urb = NULL;
+}
 
 static const papp_if_usbh_t *usbh(void)
 {
@@ -162,35 +184,37 @@ static void probe_usb_mic(void)
     s_probe_generation = generation;
     s_probe_valid = true;
 
-    papp_usb_info_t devices[UAC_MAX_DEVICES] = {0};
+    papp_usb_info_t *devices = heap_caps_calloc(UAC_MAX_DEVICES, sizeof(*devices),
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *descriptor = heap_caps_malloc(UAC_MAX_CONFIG, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!devices || !descriptor) {
+        heap_caps_free(devices);
+        heap_caps_free(descriptor);
+        s_probe_valid = false;
+        return;
+    }
     int count = api->list(devices, UAC_MAX_DEVICES);
-    if (count < 0) return;
+    if (count < 0) count = 0;
     if (count > UAC_MAX_DEVICES) count = UAC_MAX_DEVICES;
-    uint8_t descriptor[UAC_MAX_CONFIG];
     for (int i = 0; i < count; ++i) {
         int error = 0;
         papp_usb_dev_t *device = api->open(devices[i].addr, &error);
         if (!device) continue;
-        const int length = api->config_descriptor(device, descriptor, sizeof(descriptor));
+        const int length = api->config_descriptor(device, descriptor, UAC_MAX_CONFIG);
         uac_candidate_t found = {0};
-        if (length > 0 && length <= (int)sizeof(descriptor) &&
+        if (length > 0 && length <= UAC_MAX_CONFIG &&
             parse_config(descriptor, (size_t)length, &found)) {
             found.address = devices[i].addr;
             s_candidate = found;
-            api->close(device);
             ESP_LOGI(TAG, "found USB Audio Class 1 microphone %04x:%04x, mono PCM at %lu Hz",
                      devices[i].vid, devices[i].pid, (unsigned long)found.rate);
-            return;
+            api->close(device);
+            break;
         }
         api->close(device);
     }
-}
-
-bool lx_svc_usb_mic_available(uint32_t *rate)
-{
-    probe_usb_mic();
-    if (rate) *rate = s_candidate.valid ? s_candidate.rate : 0;
-    return s_candidate.valid;
+    heap_caps_free(descriptor);
+    heap_caps_free(devices);
 }
 
 static uint32_t gain_q16(int gain_db)
@@ -206,12 +230,27 @@ bool lx_svc_usb_mic_open(int gain_db, uint32_t *rate)
 {
     probe_usb_mic();
     const papp_if_usbh_t *api = usbh();
-    if (!api || !s_candidate.valid || s_device) return false;
+    if (rate) *rate = 0;
+    if (!api || !s_candidate.valid || s_device || !mic_buffers_alloc()) return false;
     int error = 0;
     papp_usb_dev_t *device = api->open(s_candidate.address, &error);
-    if (!device) return false;
+    if (!device) {
+        mic_buffers_free();
+        return false;
+    }
     if (api->claim_endpoint(device, s_candidate.interface_number, s_candidate.alternate_setting, s_candidate.endpoint) < 0) {
         api->close(device);
+        mic_buffers_free();
+        return false;
+    }
+    /* Claiming the host endpoint does not change the UAC streaming alternate setting. */
+    int result = api->control(device, 0x01, 0x0B, s_candidate.alternate_setting,
+                              s_candidate.interface_number, NULL, 0, 100);
+    if (result < 0) {
+        ESP_LOGW(TAG, "USB microphone could not select streaming alt %u (%d)",
+                 s_candidate.alternate_setting, result);
+        api->close(device);
+        mic_buffers_free();
         return false;
     }
     if (s_candidate.sample_rate_control) {
@@ -220,19 +259,21 @@ bool lx_svc_usb_mic_open(int gain_db, uint32_t *rate)
             (uint8_t)(s_candidate.rate >> 8),
             (uint8_t)(s_candidate.rate >> 16),
         };
-        const int result = api->control(device, 0x22, 0x01, 0x0100,
-                                        s_candidate.endpoint, sample_rate,
-                                        sizeof(sample_rate), 100);
+        result = api->control(device, 0x22, 0x01, 0x0100,
+                              s_candidate.endpoint, sample_rate,
+                              sizeof(sample_rate), 100);
         if (result < 0) {
             ESP_LOGW(TAG, "USB microphone rejected %lu Hz sample rate (%d)",
                      (unsigned long)s_candidate.rate, result);
+            api->control(device, 0x01, 0x0B, 0, s_candidate.interface_number,
+                         NULL, 0, 100);
             api->close(device);
+            mic_buffers_free();
             return false;
         }
     }
     s_device = device;
     s_active_rate = s_candidate.rate;
-    s_rate_phase = 0;
     s_gain_q16 = gain_q16(gain_db);
     s_head = 0;
     s_queued = 0;
@@ -252,31 +293,27 @@ static int16_t apply_gain(int16_t sample)
 static bool queue_packet_samples(const uint8_t *data, uint16_t requested,
                                  uint16_t actual, int32_t status)
 {
-    const size_t expected = requested / sizeof(int16_t);
-    if (expected > UAC_SAMPLE_QUEUE - s_queued) return false;
+    (void)requested;
     const size_t valid = status == PAPP_E_OK ? actual / sizeof(int16_t) : 0;
+    if (valid > UAC_SAMPLE_QUEUE - s_queued) return false;
     const size_t tail = (s_head + s_queued) % UAC_SAMPLE_QUEUE;
-    for (size_t i = 0; i < expected; ++i) {
+    for (size_t i = 0; i < valid; ++i) {
         int16_t sample = 0;
-        if (i < valid) memcpy(&sample, data + i * sizeof(sample), sizeof(sample));
-        s_samples[(tail + i) % UAC_SAMPLE_QUEUE] = i < valid ? apply_gain(sample) : 0;
+        memcpy(&sample, data + i * sizeof(sample), sizeof(sample));
+        s_samples[(tail + i) % UAC_SAMPLE_QUEUE] = apply_gain(sample);
     }
-    s_queued += expected;
+    s_queued += valid;
     return true;
 }
 
 static bool usb_mic_fill(uint32_t timeout_ms)
 {
     const papp_if_usbh_t *api = usbh();
-    if (!api || !s_device || api->gone(s_device)) return false;
+    if (!api || !s_device || !s_samples || !s_urb || api->gone(s_device)) return false;
     size_t total_bytes = 0;
-    uint16_t frame_counts[UAC_PACKET_COUNT];
     for (uint16_t i = 0; i < UAC_PACKET_COUNT; ++i) {
-        s_rate_phase += s_active_rate;
-        frame_counts[i] = (uint16_t)(s_rate_phase / 1000u);
-        s_rate_phase %= 1000u;
-        const uint16_t bytes = (uint16_t)(frame_counts[i] * sizeof(int16_t));
-        if (!bytes || bytes > s_candidate.max_packet || total_bytes + bytes > sizeof(s_urb))
+        const uint16_t bytes = s_candidate.max_packet;
+        if (!bytes || bytes > UAC_MAX_PACKET_BYTES || total_bytes + bytes > UAC_MAX_URB_BYTES)
             return false;
         s_packets[i] = (papp_usb_iso_packet_t){ .bytes = bytes };
         total_bytes += bytes;
@@ -321,11 +358,16 @@ void lx_svc_usb_mic_close(void)
 {
     if (s_device) {
         const papp_if_usbh_t *api = usbh();
-        if (api) api->close(s_device);
+        if (api) {
+            /* Return the stream interface to its idle alt before releasing the device. */
+            api->control(s_device, 0x01, 0x0B, 0, s_candidate.interface_number,
+                         NULL, 0, 100);
+            api->close(s_device);
+        }
     }
     s_device = NULL;
     s_active_rate = 0;
-    s_rate_phase = 0;
     s_head = 0;
     s_queued = 0;
+    mic_buffers_free();
 }

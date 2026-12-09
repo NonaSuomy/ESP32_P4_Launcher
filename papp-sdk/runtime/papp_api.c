@@ -370,7 +370,8 @@ const papp_if_usbh_t *papp_usbh(void) { return USBH; }
 const papp_if_micr_t *papp_micr(void) { return MICR; }
 bool papp_mic_available(void) { return MICR && MICR->available(); }
 uint32_t papp_mic_sample_rate(void) { return MICR ? MICR->sample_rate() : 0; }
-papp_mic_stream_t *papp_mic_open(int gain_db) { return MICR ? MICR->open(gain_db) : NULL; }
+papp_mic_stream_t *papp_mic_open(int gain_db, uint32_t *sample_rate)
+{ return MICR ? MICR->open(gain_db, sample_rate) : NULL; }
 size_t papp_mic_read(papp_mic_stream_t *s, int16_t *mono, size_t frames, uint32_t timeout_ms)
 { return MICR && s ? MICR->read(s, mono, frames, timeout_ms) : 0; }
 void papp_mic_close(papp_mic_stream_t *s) { if (MICR && s) MICR->close(s); }

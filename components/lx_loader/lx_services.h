@@ -8,6 +8,7 @@
 #include "lx_app.h"
 
 void lx_svc_init(lx_app_log_sink_t log_sink);
+void lx_svc_mic_init(void);
 
 /* Low-power RAM, kept out of the heap (lx_lpram.c): PAPP_MEM_LPRAM */
 void   lx_lpram_sweep(void);               /* before each app: pieces IDF gave back since */
@@ -59,7 +60,6 @@ void lx_svc_cam_end_run(void);               /* lx_svc_cam.c: recording finished
 void lx_svc_mic_end_run(void);               /* microphone capture closed */
 bool lx_svc_mic_claim(void);                  /* exclusive BSP RX channel, shared with camera audio */
 void lx_svc_mic_release(void);
-bool   lx_svc_usb_mic_available(uint32_t *rate);
 bool   lx_svc_usb_mic_open(int gain_db, uint32_t *rate);
 size_t lx_svc_usb_mic_read(int16_t *mono, size_t frames, uint32_t timeout_ms);
 void   lx_svc_usb_mic_close(void);

@@ -75,7 +75,8 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           a C6 on 1.x firmware (stock Tab5) runs its controller from boot; bonds in /sd/config/ble_bonds.bin.
                           The slot is NULL on the Waveshare 3.5"; BLE v2 = pairing;
                           FS v2 = stat/rename/rmdir/opendir (closed at teardown); SYS v5 = random; USBH (lx_svc_usbh.c) = raw USB host
-                          client; PWR (lx_svc_pwr.c) = battery, charging back on at teardown; HIDD (components/lx_usbd, TinyUSB pinned) =
+                          client (USBH v3 includes isochronous transfers); MICR (lx_svc_mic.c) = exclusive onboard/USB microphone
+                          capture, actual sample rate returned by open; PWR (lx_svc_pwr.c) = battery, charging back on at teardown; HIDD (components/lx_usbd, TinyUSB pinned) =
                           USB-C as the app's HID device: DevLink paused, the FS OTG takes PHY 0; a boot after a crash with it taken
                           resets the USB units (RTC mark); IRQ (lx_svc_irq.c) = free header pins (bsp_app_gpio_mask per board) +
                           gptimers, interrupts on the app's core: GPIO line 1 = core 0, line 2 = core 1 (IDF's ISR service has line 0),

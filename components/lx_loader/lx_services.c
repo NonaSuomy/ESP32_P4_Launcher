@@ -813,6 +813,7 @@ void lx_svc_init(lx_app_log_sink_t log_sink)
 {
     s_log_sink = log_sink;
     s_track_lock = xSemaphoreCreateMutex();
+    lx_svc_mic_init();
     lx_svc_codec_init();
     lx_svc_net_init();
     lx_svc_ble_init();

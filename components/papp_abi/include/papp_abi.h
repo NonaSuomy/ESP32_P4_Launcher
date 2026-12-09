@@ -407,7 +407,8 @@ typedef struct {
     papp_iface_hdr_t hdr;
     bool     (*available)(void);
     uint32_t (*sample_rate)(void);
-    papp_mic_stream_t *(*open)(int gain_db);
+    /* On success, returns a stream and writes its actual source rate. */
+    papp_mic_stream_t *(*open)(int gain_db, uint32_t *sample_rate);
     size_t   (*read)(papp_mic_stream_t *s, int16_t *mono, size_t frames, uint32_t timeout_ms);
     void     (*close)(papp_mic_stream_t *s);
 } papp_if_micr_t;

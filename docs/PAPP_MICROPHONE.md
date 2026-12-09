@@ -2,13 +2,20 @@
 
 PAPP2 apps can capture mono signed 16-bit PCM through the optional `MICR` ABI
 interface. Capture is exclusive and starts only when an app calls
-`papp_mic_open()`; the DMA channel is released by `papp_mic_close()` and is
-also stopped automatically when the app exits.
+`papp_mic_open()`. The active capture backend and its temporary buffers are
+released by `papp_mic_close()` and also stopped automatically when the app exits.
+
+`papp_mic_available()` reports whether the board has a microphone input path
+or USB host support; it does not enumerate USB devices. Opening performs the
+USB Audio Class 1 probe and can fail when no compatible USB microphone is
+connected. `papp_mic_sample_rate()` is a cheap onboard/default rate hint. The
+rate written by a successful `papp_mic_open()` is authoritative, since USB
+capture can fail and fall back to the onboard microphone.
 
 ```c
 if (papp_mic_available()) {
-    uint32_t rate = papp_mic_sample_rate();
-    papp_mic_stream_t *mic = papp_mic_open(24);  /* gain: 0..42 dB */
+    uint32_t rate = 0;
+    papp_mic_stream_t *mic = papp_mic_open(24, &rate);  /* gain: 0..42 dB */
     if (mic) {
         int16_t samples[256];
         size_t frames = papp_mic_read(mic, samples, 256, 50);
