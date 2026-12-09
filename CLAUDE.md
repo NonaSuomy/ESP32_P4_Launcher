@@ -13,6 +13,10 @@ launcher/                 ESP-IDF project (factory app; main.c + home.c = LVGL h
                           (any folder, USB keyboard letter opens it) + red dot on the gear when an online update waits (quiet check, 12 h)
                           + start at boot (Settings "At boot" = search screen in pick mode, /sd/config/autostart.txt; 2.5 s
                           "Starting" screen, held touch/button/key = Quit or Start box; skipped after a crash or panic/WDT reset); store.c = the Store,
+                          Settings top right: Unmount SD (web file manager stopped, bsp_sdcard_unmount = FatFS unmount with the SDMMC host
+                          kept for the C6 + card power off; then Wait for a card (seen out, then in) or Back to launcher: the button says
+                          Mount SD) and Shut down (USB ejected, SD unmounted, bsp_power_off: Tab5 = IOX2 P4 off pulse on battery; else
+                          "Safe to switch off" + Restart, the 4.3" = hold its power button ~10 s);
                           first home tile: categories, app pages, install/update/remove; home_ui.h = what it uses from home.c). Board: -DLX_BOARD=<id> (default guition_p4_43)
 boards/<id>/board/        BSP implementation (component "board", pins esp_hosted for its C6); boards/<id>/sdkconfig.board.
                           guition_p4_43 (4.3" 480x800, image "launcher"; guition_p4_43_v3 = same sources built for

@@ -52,6 +52,9 @@ const bsp_info_t *bsp_info(void);
 /* Mount the SD card FAT filesystem at mount_point (e.g. "/sd"). */
 esp_err_t bsp_sdcard_mount(const char *mount_point);
 bool      bsp_sdcard_mounted(void);
+/* Unmount the card (open files must be closed first) and turn its power off, so it can be taken out;
+ * bsp_sdcard_mount mounts it again. The SDMMC host stays up (the C6 may share it). */
+esp_err_t bsp_sdcard_unmount(void);
 
 /* ── Display ───────────────────────────────────────────────────────────────
  * The panel scans out one of bsp_display_fb_count() RGB565 framebuffers
@@ -176,6 +179,9 @@ typedef struct {
 } bsp_power_t;
 esp_err_t bsp_power_read(bsp_power_t *out);
 esp_err_t bsp_set_charge(bool on);
+/* Switch the board off, if it can do that itself (Tab5: the power chip's off pulse). Returns only when it
+ * could not: ESP_ERR_NOT_SUPPORTED (the launcher's weak version) or it is still powered (from USB). */
+esp_err_t bsp_power_off(void);
 
 /* ── Camera (boards with BSP_CAP_CAMERA) ─────────────────────────────────────
  * A MIPI-CSI sensor through the ISP. bsp_camera_init sets it up the first time (slow: probes the sensor,

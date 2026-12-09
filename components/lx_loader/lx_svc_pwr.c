@@ -13,6 +13,7 @@ static const char *TAG = "lx_pwr";
 static bool s_stopped;           /* the running app stopped charging */
 
 __attribute__((weak)) esp_err_t bsp_power_read(bsp_power_t *out) { (void)out; return ESP_ERR_NOT_SUPPORTED; }
+__attribute__((weak)) esp_err_t bsp_power_off(void) { return ESP_ERR_NOT_SUPPORTED; }
 __attribute__((weak)) esp_err_t bsp_set_charge(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
 
 static int pwr_read(papp_power_t *out)
