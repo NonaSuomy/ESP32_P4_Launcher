@@ -1,7 +1,7 @@
 /*
  * Online app catalogue: reads apps.json from the "apps" release and installs an
  * app (its .papp, checked against the SHA-256 in the catalogue, and its icon) on
- * the SD card. The new file is written beside the old one and only replaces it
+ * removable storage. The new file is written beside the old one and only replaces it
  * once complete, so a failed download leaves the installed app as it was.
  *
  * apps.json: {"format":1, "folders":{"Emulators":{"icon":url}, ...},
@@ -18,8 +18,8 @@
  * kept in /sd/config/pads the same way (0.38+; files the catalogue doesn't name are left alone).
  * community lists apps shared without their source (community/ in the repository),
  * not reviewed: they come after the project's apps and always go to the Community folder.
- * codecs are the CODC modules (/sd/launcher/codecs/<name>.papp): an app's "needs":["h264"]
- * installs them with it, and reading the catalogue updates the ones already on the card.
+ * codecs are CODC modules (normally /sd/launcher/codecs/<name>.papp): an app's "needs":["h264"]
+ * installs them with it, and reading the catalogue updates the ones already on storage.
  * category and description (launcher 0.26+) are what the Store shows. The apps' icons
  * are kept in /sd/launcher/store/<id>.png for the Store's list.
  */
@@ -64,6 +64,13 @@ static int s_nfolders;
 static volatile bool s_pads_updated;
 static EXT_RAM_BSS_ATTR struct { char name[16], url[192], sha256[65]; long size; } s_codecs[MAX_CODECS];
 static int s_ncodecs;
+
+static void codec_path(char *path, size_t len, const char *name)
+{
+    struct stat st;
+    const char *root = stat("/sd", &st) == 0 ? "/sd/launcher/codecs" : "/usb/launcher/codecs";
+    snprintf(path, len, "%s/%s.papp", root, name);
+}
 
 static struct {
     int index;
@@ -283,7 +290,7 @@ static bool codec_sync(int i, bool only_update, bool progress)
 {
     char path[80], have[65];
     struct stat st;
-    snprintf(path, sizeof(path), LX_APPSTORE_CODEC_DIR "/%s.papp", s_codecs[i].name);
+    codec_path(path, sizeof(path), s_codecs[i].name);
     bool there = stat(path, &st) == 0;
     if (only_update && !there) return true;
     if (there && st.st_size == s_codecs[i].size) {
@@ -304,7 +311,7 @@ long lx_appstore_codec_bytes(const lx_appstore_app_t *a)
     for (char *save, *n = strtok_r(needs, ",", &save); n; n = strtok_r(NULL, ",", &save))
         for (int i = 0; i < s_ncodecs; i++) {
             if (strcmp(s_codecs[i].name, n) != 0) continue;
-            snprintf(path, sizeof(path), LX_APPSTORE_CODEC_DIR "/%s.papp", n);
+            codec_path(path, sizeof(path), n);
             if (stat(path, &st) != 0 || st.st_size != s_codecs[i].size) bytes += s_codecs[i].size;
         }
     return bytes;
@@ -492,7 +499,7 @@ static bool download(const char *url, const char *path, const char *sha, long si
         mbedtls_sha256_update(&ctx, buf, n);
         if (fwrite(buf, 1, n, f) != (size_t)n) {
             ok = false;
-            snprintf(s_why, sizeof(s_why), "SD card write failed");
+            snprintf(s_why, sizeof(s_why), "storage write failed");
         }
         got += n;
         if (progress && size) s_percent = (int)(got * 100 / size);

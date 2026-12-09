@@ -8,17 +8,19 @@
  * the card's apps, also the ones the catalogue doesn't have (copied by hand).
  *
  * An installed app is updated where it is; a new one goes to the catalogue's
- * folder. Installs run one at a time from a queue, in the background, and the
+ * folder on SD, or on USB when SD is not mounted. Installs run one at a time from a queue, in the background, and the
  * home screen starts no app meanwhile. The catalogue is read once when Wi-Fi
  * first connects (for the update count on the Store tile) and again when the
  * Store is opened after a while. Without a network the Store opens on Installed.
  */
 #include "store.h"
 #include "home_ui.h"
+#include "bsp.h"
 #include "lx_app.h"
 #include "lx_appstore.h"
 #include "lx_input.h"
 #include "lx_net.h"
+#include "lx_usbdisk.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -122,6 +124,22 @@ static bool file_exists(const char *path)
     return stat(path, &st) == 0;
 }
 
+static bool app_storage(const char **root)
+{
+    if (bsp_sdcard_mounted()) {
+        if (root) *root = "/sd/apps";
+        return true;
+    }
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    if (usb.mounted) {
+        if (root) *root = "/usb/apps";
+        return true;
+    }
+    if (root) *root = NULL;
+    return false;
+}
+
 /* The app in dir (one per directory); false if there is no .papp in it */
 static bool card_app(const char *dir)
 {
@@ -166,15 +184,15 @@ static bool card_app(const char *dir)
 }
 
 /* Apps are in /sd/apps/<dir> or /sd/apps/<folder>/<dir> */
-static void card_scan(void)
+static void card_scan(const char *root)
 {
-    DIR *d = opendir(APPS_DIR);
+    DIR *d = opendir(root);
     if (!d) return;
     struct dirent *de;
     while ((de = readdir(d))) {
         if (de->d_name[0] == '.' || de->d_type != DT_DIR) continue;
         char dir[128];
-        snprintf(dir, sizeof(dir), APPS_DIR "/%s", de->d_name);
+        snprintf(dir, sizeof(dir), "%s/%s", root, de->d_name);
         if (card_app(dir)) continue;
         DIR *sub = opendir(dir);                            /* a folder of apps */
         if (!sub) continue;
@@ -227,7 +245,10 @@ static void items_refresh(void)
         if (lx_appstore_icon_path(a, icon, sizeof(icon))[0] && file_exists(icon))
             snprintf(it->icon, sizeof(it->icon), "S:%s", icon);
     }
-    card_scan();
+    card_scan("/sd/apps");
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    if (usb.mounted) card_scan("/usb/apps");
     qsort(s_items, s_nitems, sizeof(item_t), item_cmp);
     s_updates = 0;
     for (int i = 0; i < s_nitems; i++) s_updates += has_update(&s_items[i]);
@@ -250,18 +271,26 @@ static void install_next(void)
     const lx_appstore_app_t *a = cat_app(i);
     const item_t *it = item_by_cat(i);
     char papp[160], icon[160], ficon[160] = "";
+    const char *root = NULL;
+    if (!app_storage(&root)) {
+        s_doing = -1;
+        s_nqueue = 0;
+        snprintf(s_status_text, sizeof(s_status_text), "Mount an SD card or USB drive to install apps.");
+        list_show();
+        return;
+    }
     if (it && it->path[0]) {                                /* update in place */
         snprintf(papp, sizeof(papp), "%s", it->path);
         snprintf(icon, sizeof(icon), "%s", papp);
         char *slash = strrchr(icon, '/');
         snprintf(slash, sizeof(icon) - (slash - icon), "/icon.png");
     } else if (a->folder[0]) {
-        snprintf(papp, sizeof(papp), APPS_DIR "/%s/%s/%s", a->folder, a->dir, a->file);
-        snprintf(icon, sizeof(icon), APPS_DIR "/%s/%s/icon.png", a->folder, a->dir);
-        snprintf(ficon, sizeof(ficon), APPS_DIR "/%s/icon.png", a->folder);
+        snprintf(papp, sizeof(papp), "%s/%s/%s/%s", root, a->folder, a->dir, a->file);
+        snprintf(icon, sizeof(icon), "%s/%s/%s/icon.png", root, a->folder, a->dir);
+        snprintf(ficon, sizeof(ficon), "%s/%s/icon.png", root, a->folder);
     } else {
-        snprintf(papp, sizeof(papp), APPS_DIR "/%s/%s", a->dir, a->file);
-        snprintf(icon, sizeof(icon), APPS_DIR "/%s/icon.png", a->dir);
+        snprintf(papp, sizeof(papp), "%s/%s/%s", root, a->dir, a->file);
+        snprintf(icon, sizeof(icon), "%s/%s/icon.png", root, a->dir);
     }
     s_doing = i;
     snprintf(s_status_text, sizeof(s_status_text), "Installing %s...", a->name);
@@ -289,13 +318,13 @@ static bool idle(void)
 
 /* ── Remove ────────────────────────────────────────────────────────────── */
 
-/* The directory of an installed app, only when it is /sd/apps/<dir> or
- * /sd/apps/<folder>/<dir>: never the apps directory or a folder itself */
+/* The directory of an installed app, only under /sd/apps or /usb/apps. */
 static bool app_dir(const char *papp, char *dir, int len)
 {
-    const char *root = APPS_DIR "/";
+    const char *root = !strncmp(papp, "/sd/apps/", 9) ? "/sd/apps/" :
+                       !strncmp(papp, "/usb/apps/", 10) ? "/usb/apps/" : NULL;
+    if (!root || strstr(papp, "..")) return false;
     size_t rn = strlen(root);
-    if (strncmp(papp, root, rn) != 0 || strstr(papp, "..")) return false;
     snprintf(dir, len, "%s", papp);
     char *slash = strrchr(dir, '/');
     if (!slash || slash <= dir + rn) return false;
@@ -306,11 +335,11 @@ static bool app_dir(const char *papp, char *dir, int len)
     return true;
 }
 
-/* What the POSIX calls can't do, through FatFS: readdir ends at an entry it can't
- * name (hiding the rest), and a read-only directory can't be deleted. The card is
- * the only FAT volume: drive 0. */
+/* What POSIX calls can't do on SD: readdir may stop at entries it can't name,
+ * and read-only directories need their FAT attributes cleared first. */
 static bool ff_rm_dir(const char *path)
 {
+    if (strncmp(path, "/sd/", 4) != 0) return false;
     char fp[200], c[300];
     snprintf(fp, sizeof(fp), "0:%s", path + strlen("/sd"));
     FILINFO fi;
@@ -355,7 +384,8 @@ static bool rm_tree(const char *path, int depth)
         if (!child[0]) break;
         if (!rm_tree(child, depth + 1)) return false;
     }
-    return rmdir(path) == 0 || ff_rm_dir(path);
+    if (rmdir(path) == 0) return true;
+    return ff_rm_dir(path);
 }
 
 /* ── Front page ────────────────────────────────────────────────────────── */
@@ -427,6 +457,11 @@ static void on_back(lv_event_t *ev)
 
 static void on_all(lv_event_t *ev)
 {
+    if (!app_storage(NULL)) {
+        snprintf(s_status_text, sizeof(s_status_text), "Mount an SD card or USB drive to install apps.");
+        list_show();
+        return;
+    }
     /* Updates when there are any, otherwise every project app not on the card (a new card) */
     int n = 0;
     for (int i = 0; i < s_nitems; i++) {
@@ -551,15 +586,26 @@ static void list_show(void)
         note(s_list, s_tab == CAT_INSTALLED ? "No apps on the card yet." : "No apps here yet.");
 
     char buf[40];
-    if (s_updates) snprintf(buf, sizeof(buf), LV_SYMBOL_REFRESH " Update all (%d)", s_updates);
+    bool storage_mounted = app_storage(NULL);
+    if (!storage_mounted) snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " Storage required");
+    else if (s_updates) snprintf(buf, sizeof(buf), LV_SYMBOL_REFRESH " Update all (%d)", s_updates);
     else if (s_cat_ok && missing) snprintf(buf, sizeof(buf), LV_SYMBOL_DOWNLOAD " Install all (%d)", missing);
     else snprintf(buf, sizeof(buf), LV_SYMBOL_OK " Up to date");
     lv_label_set_text(lv_obj_get_child(s_all, 0), buf);
+    if (storage_mounted) {
+        lv_obj_clear_state(s_all, LV_STATE_DISABLED);
+        lv_obj_set_style_bg_color(s_all, C_BLUE, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_all, 0), C_TEXT, 0);
+    } else {
+        lv_obj_add_state(s_all, LV_STATE_DISABLED);
+        lv_obj_set_style_bg_color(s_all, C_PANEL, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_all, 0), C_DIM, 0);
+    }
     lv_label_set_text(s_status, s_status_text);
 
     ui_focus_clear();
     ui_focus_add(s_back);
-    ui_focus_add(s_all);
+    if (storage_mounted) ui_focus_add(s_all);
     for (int c = 0; c < CAT_N; c++) ui_focus_add(s_rail[c]);
     for (int k = 0; k < s_nrows; k++) ui_focus_add(lv_obj_get_child(s_list, k));
     lv_obj_t *to = NULL;
@@ -958,6 +1004,12 @@ void store_tick(void)
 {
     static int shown = -1;
     static bool tried;
+    static int storage_seen = -1;
+    int storage_now = app_storage(NULL) ? 1 : 0;
+    if (storage_now != storage_seen) {
+        storage_seen = storage_now;
+        if (lv_screen_active() == s_scr) list_show();
+    }
     if (!tried && lx_net_state() == LX_NET_CONNECTED && idle()) {
         tried = true;                   /* once Wi-Fi is up: the update count for the tile */
         fetch();

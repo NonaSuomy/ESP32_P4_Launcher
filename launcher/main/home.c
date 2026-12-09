@@ -316,6 +316,9 @@ static void scan_apps(void)
     s_files_app[0] = 0;
     if (!apps_room()) return;
     scan_dir(APPS_DIR, "");
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    if (usb.mounted && apps_room()) scan_dir("/usb/apps", "");
     bool here = false;
     for (int i = 0; i < s_napps; i++) here |= s_apps[i].is_folder && strcmp(s_apps[i].name, s_folder) == 0;
     if (!here) s_folder[0] = 0;
@@ -2652,6 +2655,7 @@ static void update_status(lv_timer_t *t)
     if (lx_usbdisk_generation() != usb_gen) {
         usb_gen = lx_usbdisk_generation();
         tick = 0;
+        if (lv_screen_active() == s_home) refresh_home();
     }
     if (tick++ % 10 == 0) {
         uint64_t total = 0, free_b = 0;
