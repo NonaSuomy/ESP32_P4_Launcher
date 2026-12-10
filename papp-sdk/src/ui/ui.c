@@ -20,6 +20,10 @@ const ui_font_t *const ui_large = (const ui_font_t *)&F_LARGE;
 static uint16_t *s_px;
 static int s_stride;
 
+/* Clip rectangles, innermost last. Depth 0 means the whole screen. */
+static int s_cd;
+static int s_cx[8], s_cy[8], s_cw[8], s_ch[8];
+
 /* ── Frame ─────────────────────────────────────────────────────────────── */
 
 static int s_nhit;
@@ -35,6 +39,7 @@ void ui_begin_keep(papp_surface_t *s)
 {
     s_px = papp_disp_lock(s, &s_stride);
     s_nhit = 0;
+    s_cd = 0;
 }
 
 void ui_begin(papp_surface_t *s)
@@ -70,6 +75,10 @@ uint16_t ui_mix(uint16_t a, uint16_t b, int t)
 static inline void plot(int x, int y, uint16_t c, int a)
 {
     if ((unsigned)x >= W || (unsigned)y >= H || a <= 0) return;
+    if (s_cd) {
+        int i = s_cd - 1;
+        if (x < s_cx[i] || x >= s_cx[i] + s_cw[i] || y < s_cy[i] || y >= s_cy[i] + s_ch[i]) return;
+    }
     uint16_t *p = &s_px[y * s_stride + x];
     *p = a >= 255 ? c : ui_mix(*p, c, a + (a >> 7));
 }
@@ -82,6 +91,16 @@ void ui_fill(int x, int y, int w, int h, uint16_t c)
     if (y < 0) { h += y; y = 0; }
     if (x + w > W) w = W - x;
     if (y + h > H) h = H - y;
+    if (s_cd) {
+        int i = s_cd - 1;
+        int x1 = x + w, y1 = y + h;
+        if (x < s_cx[i]) x = s_cx[i];
+        if (y < s_cy[i]) y = s_cy[i];
+        if (x1 > s_cx[i] + s_cw[i]) x1 = s_cx[i] + s_cw[i];
+        if (y1 > s_cy[i] + s_ch[i]) y1 = s_cy[i] + s_ch[i];
+        w = x1 - x; h = y1 - y;
+    }
+    if (w <= 0 || h <= 0) return;
     for (int j = y; j < y + h; j++) {
         uint16_t *p = &s_px[j * s_stride + x];
         for (int i = 0; i < w; i++) p[i] = c;
@@ -202,6 +221,80 @@ int ui_text_wrap(const ui_font_t *f, int x, int y, int w, const char *s, uint16_
         lines++;
     }
     return lines;
+}
+
+/* ── Clipping ─────────────────────────────────────────────── */
+
+void ui_clip_push(int x, int y, int w, int h)
+{
+    if (s_cd >= (int)(sizeof s_cx / sizeof s_cx[0])) return;
+    int px = 0, py = 0, pw = W, ph = H;
+    if (s_cd) {
+        int i = s_cd - 1;
+        px = s_cx[i]; py = s_cy[i]; pw = s_cw[i]; ph = s_ch[i];
+    }
+    int x0 = x > px ? x : px, y0 = y > py ? y : py;
+    int x1 = x + w < px + pw ? x + w : px + pw;
+    int y1 = y + h < py + ph ? y + h : py + ph;
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    s_cx[s_cd] = x0; s_cy[s_cd] = y0; s_cw[s_cd] = x1 - x0; s_ch[s_cd] = y1 - y0;
+    s_cd++;
+}
+
+void ui_clip_pop(void) { if (s_cd > 0) s_cd--; }
+
+/* ── Widgets ────────────────────────────────────────────── */
+
+void ui_progress(int x, int y, int w, int h, int value, int max, uint16_t fill, uint16_t track)
+{
+    if (w <= 0 || h <= 0) return;
+    ui_rrect(x, y, w, h, h / 2, track);
+    if (max <= 0 || value <= 0) return;
+    if (value > max) value = max;
+    ui_rrect(x, y, (int)((long)w * value / max), h, h / 2, fill);
+}
+
+int ui_slider_value(int x, int w, int max, int tx)
+{
+    if (w <= 0 || max <= 0) return 0;
+    int v = (int)(((long)(tx - x) * max + w / 2) / w);
+    if (v < 0) v = 0;
+    if (v > max) v = max;
+    return v;
+}
+
+void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id)
+{
+    ui_progress(x, y, w, 8, value, max, col, C_BORDER);
+    int kx = x + (max > 0 ? (int)((long)w * value / max) : 0);
+    if (kx < x) kx = x;
+    if (kx > x + w) kx = x + w;
+    ui_disc((float)kx, (float)y + 4, 14.0f, C_TEXT, 255);
+    ui_hit(x, y - 16, w, 40, id, UI_DRAG);
+}
+
+static char s_toast[96];
+static int64_t s_toast_until;
+
+void ui_toast(const char *msg, int hold_ms)
+{
+    if (!msg || !*msg || hold_ms <= 0) { s_toast[0] = 0; return; }
+    snprintf(s_toast, sizeof s_toast, "%s", msg);
+    s_toast_until = papp_time_us() + (int64_t)hold_ms * 1000;
+}
+
+bool ui_toast_draw(void)
+{
+    if (!s_toast[0] || papp_time_us() >= s_toast_until) { s_toast[0] = 0; return false; }
+    int w = ui_text_w(ui_med, s_toast) + 48;
+    if (w > W - 40) w = W - 40;
+    int x = (W - w) / 2, y = H - 72;
+    ui_rrect(x, y, w, 48, 12, C_PANEL);
+    ui_clip_push(x + 12, y, w - 24, 48);
+    ui_text_c(ui_med, W / 2, y + 24, s_toast, C_TEXT);
+    ui_clip_pop();
+    return true;
 }
 
 /* ── Touch ─────────────────────────────────────────────────────────────── */

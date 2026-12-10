@@ -90,6 +90,7 @@ int main(void)
         } else if (!strcmp(cmd, "begin")) {
             papp_surface_t *s = ui_open();
             ui_begin(s);
+            ui_target(buf, BW);          /* keep drawing into the test buffer */
             printf("begin=1\n");
 
         } else if (!strcmp(cmd, "fill")) {
@@ -126,6 +127,38 @@ int main(void)
             int c = 0;
             if (sscanf(rest, "%d", &c) != 1) { printf("err=rightmost\n"); continue; }
             printf("rightmost=%d\n", rightmost_px((uint16_t)c));
+
+        } else if (!strcmp(cmd, "clip")) {
+            int x, y, w, h;
+            if (sscanf(rest, "%d %d %d %d", &x, &y, &w, &h) != 4) { printf("err=clip\n"); continue; }
+            ui_clip_push(x, y, w, h);
+            printf("clip=1\n");
+
+        } else if (!strcmp(cmd, "unclip")) {
+            ui_clip_pop();
+            printf("unclip=1\n");
+
+        } else if (!strcmp(cmd, "progress")) {
+            int x, y, w, h, v, mx, fc, tc;
+            if (sscanf(rest, "%d %d %d %d %d %d %d %d", &x, &y, &w, &h, &v, &mx, &fc, &tc) != 8) {
+                printf("err=progress\n"); continue;
+            }
+            ui_progress(x, y, w, h, v, mx, (uint16_t)fc, (uint16_t)tc);
+            printf("progress=1\n");
+
+        } else if (!strcmp(cmd, "sliderval")) {
+            int x, w, mx, tx;
+            if (sscanf(rest, "%d %d %d %d", &x, &w, &mx, &tx) != 4) { printf("err=sliderval\n"); continue; }
+            printf("sliderval=%d\n", ui_slider_value(x, w, mx, tx));
+
+        } else if (!strcmp(cmd, "toast")) {
+            int hold = 0, n = 0;
+            if (sscanf(rest, "%d%n", &hold, &n) != 1) { printf("err=toast\n"); continue; }
+            ui_toast(trim(rest + n), hold);
+            printf("toast=1\n");
+
+        } else if (!strcmp(cmd, "toastdraw")) {
+            printf("drew=%d\n", ui_toast_draw() ? 1 : 0);
 
         } else if (!strcmp(cmd, "hit")) {
             int x, y, w, h, id;

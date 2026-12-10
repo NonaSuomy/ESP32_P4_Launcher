@@ -129,6 +129,51 @@ def main():
     check("wrap honours max_lines", v["lines"][2], "3")
     check("wrap is deterministic", v["lines"][3], v["lines"][1])
 
+    # ---- 9. clipping gates both write paths, and nests as an intersection ----
+    v = run(drv, "reset\nclip 100 100 50 50\nfill 0 0 800 480 65535\ncount 65535\nrightmost 65535\n")
+    check("fill is clipped to the rect", v["count"][0], "2500")
+    check("clip right edge", v["rightmost"][0], "149")
+
+    v = run(drv, "reset\nclip 0 0 100 100\nclip 50 50 100 100\nfill 0 0 800 480 65535\ncount 65535\n")
+    check("nested clip is the intersection", v["count"][0], "2500")
+
+    v = run(drv, "reset\nclip 0 0 10 10\nunclip\nfill 0 0 20 20 65535\ncount 65535\n"
+                 "unclip\nunclip\nfill 100 100 10 10 65535\ncount 65535\n")
+    check("pop restores the whole frame", v["count"][0], "400")
+    check("extra pops are harmless", v["count"][1], "500")   # 400 + the new 10x10
+
+    v = run(drv, "reset\nclip 0 0 10 10\nbegin\nfill 0 0 20 20 65535\ncount 65535\n")
+    check("ui_begin resets the clip", v["count"][0], "400")
+
+    # text inside a clip stops at its edge (the toast uses exactly this)
+    v = run(drv, "reset\nfont med\nclip 0 0 50 400\ntextn 10 40 A long line of text that runs past the clip\n"
+                 "rightmost_nz\n")
+    check("clipped text stops at the edge", int(v["rightmost_nz"][0]) < 50, True)
+
+    # ---- 10. progress bar: the fill ends where the value says ----
+    v = run(drv, "reset\nprogress 0 100 200 20 0 100 65535 0\nrightmost 65535\n"
+                 "progress 0 100 200 20 50 100 65535 0\nrightmost 65535\n"
+                 "progress 0 100 200 20 100 100 65535 0\nrightmost 65535\n")
+    check("progress 0% has no fill", v["rightmost"][0], "-1")
+    check("progress 50% ends mid-bar", v["rightmost"][1], "98")   # rounded cap
+    check("progress 100% reaches the end", v["rightmost"][2], "198")
+
+    # ---- 11. slider value mapping is pure and clamps ----
+    v = run(drv, "sliderval 100 200 100 100\nsliderval 100 200 100 200\nsliderval 100 200 100 300\n"
+                 "sliderval 100 200 100 0\nsliderval 100 200 100 500\n")
+    check("slider left edge", v["sliderval"][0], "0")
+    check("slider midpoint", v["sliderval"][1], "50")
+    check("slider right edge", v["sliderval"][2], "100")
+    check("slider clamps below", v["sliderval"][3], "0")
+    check("slider clamps above", v["sliderval"][4], "100")
+
+    # ---- 12. toast: time is injected, so expiry is arithmetic ----
+    v = run(drv, "now 1000000\ntoast 1000 hello\ntoastdraw\nnow 1500000\ntoastdraw\n"
+                 "now 2500000\ntoastdraw\n")
+    check("toast visible during hold", v["drew"][0], "1")
+    check("toast visible mid-hold", v["drew"][1], "1")
+    check("toast gone after hold", v["drew"][2], "0")
+
     # ---- report ----
     if failures:
         print(f"{len(failures)} of {checks} checks FAILED")

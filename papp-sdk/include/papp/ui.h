@@ -60,6 +60,21 @@ void ui_rrect(int x, int y, int w, int h, int r, uint16_t c);
 void ui_disc(float cx, float cy, float r, uint16_t c, int alpha); /* alpha 0..255 */
 void ui_line(float x0, float y0, float x1, float y1, float width, uint16_t c);
 
+/* ── Clipping: everything drawn until the matching pop stays inside the rect ──
+ * ui_clip_push intersects with the rect already in force; 8 levels deep. */
+void ui_clip_push(int x, int y, int w, int h);
+void ui_clip_pop(void);
+
+/* ── Widgets on top of the shapes ── */
+void ui_progress(int x, int y, int w, int h, int value, int max, uint16_t fill, uint16_t track);
+/* Value under a finger at tx on a bar from x, w wide. Pure: no state, no drawing. */
+int  ui_slider_value(int x, int w, int max, int tx);
+void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id);  /* DRAG target */
+/* A message in a pill near the bottom. ui_toast() sets it; ui_toast_draw() draws it
+ * while it lasts and returns true when it did, so the caller can skip other overlays. */
+void ui_toast(const char *msg, int hold_ms);
+bool ui_toast_draw(void);
+
 /* ── Text: cy = vertical centre of capitals; ui_text_n takes the line top ── */
 int  ui_text_w(const ui_font_t *f, const char *s);
 int  ui_line_h(const ui_font_t *f);
