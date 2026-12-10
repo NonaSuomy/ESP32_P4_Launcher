@@ -1,0 +1,7 @@
+{
+  "author": "michaelblostein",
+  "description": "A 3D platformer on the e3d engine: a small dragon runs, glides and breathes fire across three sky worlds",
+  "category": "games",
+  "license": "MIT",
+  "source": "https://github.com/giltal/ESP32_P4_3D_Engine/tree/main/game/cinderhorn"
+}
