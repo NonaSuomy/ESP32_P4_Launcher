@@ -1,0 +1,7 @@
+{
+  "author": "michaelblostein",
+  "description": "3D missile defence on the e3d engine: guard six cities from missiles, MIRVs, bombers and smart bombs",
+  "category": "games",
+  "license": "MIT",
+  "source": "https://github.com/giltal/ESP32_P4_3D_Engine/tree/main/game/skyguard"
+}
