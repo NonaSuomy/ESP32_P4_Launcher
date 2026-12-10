@@ -12,6 +12,21 @@
 #define W UI_W
 #define H UI_H
 
+/* ── Palette ─────────────────────────────────────────────── */
+
+ui_theme_t ui_theme = {
+    .bg = UI_RGB(0x081226), .panel = UI_RGB(0x0E1A30), .raised = UI_RGB(0x16274A),
+    .border = UI_RGB(0x24406E), .text = UI_RGB(0xFFFFFF), .dim = UI_RGB(0x8FA3BF),
+    .faint = UI_RGB(0x4A5C7A), .blue = UI_RGB(0x1E6FFF), .green = UI_RGB(0x3DDC84),
+    .orange = UI_RGB(0xF5A623), .red = UI_RGB(0xD9453B), .in = UI_RGB(0x7CE0A8),
+    .out = UI_RGB(0x7FB4FF),
+};
+
+void ui_set_theme(const ui_theme_t *t)
+{
+    if (t) ui_theme = *t;
+}
+
 const ui_font_t *const ui_small = (const ui_font_t *)&F_SMALL;
 const ui_font_t *const ui_med = (const ui_font_t *)&F_MED;
 const ui_font_t *const ui_large = (const ui_font_t *)&F_LARGE;
@@ -272,6 +287,131 @@ void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id)
     if (kx > x + w) kx = x + w;
     ui_disc((float)kx, (float)y + 4, 14.0f, UI_C_TEXT, 255);
     ui_hit(x, y - 16, w, 40, id, UI_DRAG);
+}
+
+void ui_blit_rgba(int x, int y, int w, int h, const uint16_t *px, const uint8_t *a)
+{
+    if (!px || w <= 0 || h <= 0) return;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            if (a) {
+                int al = a[j * w + i];
+                if (al) plot(x + i, y + j, px[j * w + i], al);
+            } else {
+                plot(x + i, y + j, px[j * w + i], 255);
+            }
+        }
+}
+
+void ui_icon(int cx, int cy, int size, ui_icon_t which, uint16_t col)
+{
+    int h = size / 2;
+    if (h <= 0) return;
+
+    switch (which) {
+    case UI_ICON_PLAY:
+        for (int j = -h; j <= h; j++) {
+            int d = h - (j < 0 ? -j : j);
+            ui_fill(cx - h / 2, cy + j, d, 1, col);
+        }
+        break;
+
+    case UI_ICON_BACK:
+        for (int j = -h; j <= h; j++) {
+            int d = h - (j < 0 ? -j : j);
+            ui_fill(cx + h / 2 - d, cy + j, d, 1, col);
+        }
+        break;
+
+    case UI_ICON_PAUSE: {
+        int bw = h / 2 > 0 ? h / 2 : 1;
+        ui_fill(cx - h / 2, cy - h, bw, size, col);
+        ui_fill(cx + h / 2 - bw, cy - h, bw, size, col);
+        break;
+    }
+
+    case UI_ICON_VOLUME:
+        ui_fill(cx - h, cy - h / 3, h / 2 + 1, 2 * (h / 3) + 1, col);      /* box */
+        for (int j = -h / 2; j <= h / 2; j++) {                             /* cone */
+            int d = h / 2 - (j < 0 ? -j : j);
+            ui_fill(cx - h / 2, cy + j, d, 1, col);
+        }
+        ui_line((float)(cx + h / 2), (float)(cy - h / 2),
+                (float)(cx + h / 2), (float)(cy + h / 2), 2.0f, col);       /* wave */
+        break;
+
+    case UI_ICON_BATTERY: {
+        int bh = size / 2;
+        ui_fill(cx - h, cy - bh / 2, size, 2, col);
+        ui_fill(cx - h, cy + bh / 2 - 2, size, 2, col);
+        ui_fill(cx - h, cy - bh / 2, 2, bh, col);
+        ui_fill(cx - h + size - 2, cy - bh / 2, 2, bh, col);
+        ui_fill(cx - h + 4, cy - bh / 2 + 4, (size - 8) / 2, bh - 8, col);  /* half charge */
+        ui_fill(cx - h + size, cy - 3, 3, 6, col);                          /* terminal */
+        break;
+    }
+
+    case UI_ICON_WIFI:
+        for (int k = 1; k <= 3; k++) {
+            float r = (float)(h * k) / 3.0f;
+            for (int a = -140; a <= -40; a += 4) {
+                float rad = (float)a * 3.14159265f / 180.0f;
+                ui_disc((float)cx + r * cosf(rad), (float)cy + h + r * sinf(rad), 1.6f, col, 255);
+            }
+        }
+        ui_disc((float)cx, (float)cy + h, 2.5f, col, 255);
+        break;
+    }
+}
+
+void ui_focus_reset(ui_focus_t *f)
+{
+    if (!f) return;
+    f->count = 0;
+    f->current = -1;
+}
+
+void ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h)
+{
+    if (!f || f->count >= (int)(sizeof f->item / sizeof f->item[0])) return;
+    f->item[f->count].id = id;
+    f->item[f->count].x = x; f->item[f->count].y = y;
+    f->item[f->count].w = w; f->item[f->count].h = h;
+    f->count++;
+    if (f->current < 0) f->current = id;
+}
+
+int ui_focus_current(const ui_focus_t *f) { return f ? f->current : -1; }
+
+int ui_focus_move(ui_focus_t *f, int dx, int dy)
+{
+    if (!f || f->count <= 0) return -1;
+    if (dx == 0 && dy == 0) return f->current;
+    if (f->current < 0) { f->current = f->item[0].id; return f->current; }
+
+    int ci = -1;
+    for (int i = 0; i < f->count; i++) if (f->item[i].id == f->current) { ci = i; break; }
+    if (ci < 0) { f->current = f->item[0].id; return f->current; }
+
+    int cx = f->item[ci].x + f->item[ci].w / 2;
+    int cy = f->item[ci].y + f->item[ci].h / 2;
+    int best = -1;
+    long best_score = 0;
+
+    for (int i = 0; i < f->count; i++) {
+        if (i == ci) continue;
+        int ix = f->item[i].x + f->item[i].w / 2;
+        int iy = f->item[i].y + f->item[i].h / 2;
+        long ddx = ix - cx, ddy = iy - cy;
+        long along = ddx * dx + ddy * dy;             /* how far in the direction asked */
+        if (along <= 0) continue;
+        long across = ddx * dy - ddy * dx;            /* how far off that axis */
+        if (across < 0) across = -across;
+        long score = along + 2 * across;
+        if (best < 0 || score < best_score) { best = i; best_score = score; }
+    }
+    if (best >= 0) f->current = f->item[best].id;
+    return f->current;
 }
 
 void ui_list_draw(ui_list_t *l, const char *const *rows)

@@ -24,19 +24,29 @@
 #endif
 
 #define UI_RGB(h) PAPP_RGB565(((h) >> 16) & 255, ((h) >> 8) & 255, (h) & 255)
-#define UI_C_BG     UI_RGB(0x081226)
-#define UI_C_PANEL  UI_RGB(0x0E1A30)
-#define UI_C_RAISED UI_RGB(0x16274A)
-#define UI_C_BORDER UI_RGB(0x24406E)
-#define UI_C_BLUE   UI_RGB(0x1E6FFF)
-#define UI_C_TEXT   UI_RGB(0xFFFFFF)
-#define UI_C_DIM    UI_RGB(0x8FA3BF)
-#define UI_C_FAINT  UI_RGB(0x4A5C7A)
-#define UI_C_GREEN  UI_RGB(0x3DDC84)
-#define UI_C_ORANGE UI_RGB(0xF5A623)
-#define UI_C_RED    UI_RGB(0xD9453B)
-#define UI_C_IN     UI_RGB(0x7CE0A8)
-#define UI_C_OUT    UI_RGB(0x7FB4FF)
+/* The palette is data, not constants: ui_set_theme() swaps all thirteen at once. The
+ * defaults are the dark set the education apps were drawn against, so an app that never
+ * calls it looks exactly as it did. UI_C_* read the palette in use (they are not
+ * compile-time constants, so not for static initializers). */
+typedef struct {
+    uint16_t bg, panel, raised, border, text, dim, faint;
+    uint16_t blue, green, orange, red, in, out;
+} ui_theme_t;
+extern ui_theme_t ui_theme;                  /* the palette in use */
+void ui_set_theme(const ui_theme_t *t);
+#define UI_C_BG     (ui_theme.bg)
+#define UI_C_PANEL  (ui_theme.panel)
+#define UI_C_RAISED (ui_theme.raised)
+#define UI_C_BORDER (ui_theme.border)
+#define UI_C_BLUE   (ui_theme.blue)
+#define UI_C_TEXT   (ui_theme.text)
+#define UI_C_DIM    (ui_theme.dim)
+#define UI_C_FAINT  (ui_theme.faint)
+#define UI_C_GREEN  (ui_theme.green)
+#define UI_C_ORANGE (ui_theme.orange)
+#define UI_C_RED    (ui_theme.red)
+#define UI_C_IN     (ui_theme.in)
+#define UI_C_OUT    (ui_theme.out)
 
 typedef struct ui_font ui_font_t;
 extern const ui_font_t *const ui_small;      /* 23 px line */
@@ -84,6 +94,22 @@ typedef struct {
 void ui_list_draw(ui_list_t *l, const char *const *rows);
 int  ui_list_index(const ui_list_t *l, int ty);      /* row under ty, or -1 */
 int  ui_list_clamp_scroll(const ui_list_t *l, int scroll);
+
+/* ── Pictures, icons and pad focus ── */
+/* RGB565 pixels with a per-pixel alpha map (NULL = opaque), confined by the clip. */
+void ui_blit_rgba(int x, int y, int w, int h, const uint16_t *px, const uint8_t *a);
+typedef enum { UI_ICON_PLAY, UI_ICON_PAUSE, UI_ICON_BACK, UI_ICON_VOLUME,
+               UI_ICON_BATTERY, UI_ICON_WIFI } ui_icon_t;
+void ui_icon(int cx, int cy, int size, ui_icon_t which, uint16_t col);
+
+/* Pad/keyboard focus over a set of rectangles: ui_focus_move(-1,0) finds the nearest
+ * item to the left of the focused one, preferring the axis of travel. */
+typedef struct { int id, x, y, w, h; } ui_focus_item_t;
+typedef struct { int count, current; ui_focus_item_t item[32]; } ui_focus_t;
+void ui_focus_reset(ui_focus_t *f);
+void ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h);
+int  ui_focus_current(const ui_focus_t *f);        /* id, or -1 */
+int  ui_focus_move(ui_focus_t *f, int dx, int dy); /* new id, or the current one */
 
 /* A message in a pill near the bottom. ui_toast() sets it; ui_toast_draw() draws it
  * while it lasts and returns true when it did, so the caller can skip other overlays. */

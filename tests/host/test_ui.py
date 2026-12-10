@@ -203,6 +203,39 @@ def main():
     v = run(drv, "begin\nlist 0 100 400 80 40 10 0 0 10\ntap 20 210\n")
     check("row outside the viewport is not tappable", v["act"][0], "-2")
 
+    # ---- 14. sprite blit: opaque, half, transparent ----
+    v = run(drv, "reset\nfill 0 0 8 8 65535\nblit 0 0 4 4 0 255\npx 1 1\npx 6 6\n"
+                 "reset\nfill 0 0 8 8 65535\nblit 0 0 4 4 0 128\npx 1 1\n"
+                 "reset\nfill 0 0 8 8 65535\nblit 0 0 4 4 0 0\npx 1 1\n")
+    check("opaque blit replaces", v["px"][0], "0")
+    check("blit leaves the rest alone", v["px"][1], "65535")
+    check("half-alpha blit blends", v["px"][2], "31727")
+    check("zero-alpha blit is a no-op", v["px"][3], "65535")
+
+    # ---- 15. icons draw inside their box ----
+    for idx, name in enumerate(["play", "pause", "back", "volume", "battery", "wifi"]):
+        v = run(drv, f"reset\nicon 100 100 40 {idx}\nnonzero\npx 400 400\n")
+        n = int(v["nonzero"][0])
+        check(f"icon {name} draws", 0 < n <= 40 * 40, True)
+        check(f"icon {name} stays in its box", v["px"][0], "0")
+
+    # ---- 16. pad focus: nearest in the direction asked ----
+    grid = ("focusreset\nfocusadd 1 0 0 50 50\nfocusadd 2 100 0 50 50\n"
+            "focusadd 3 0 100 50 50\nfocusadd 4 100 100 50 50\n")
+    v = run(drv, grid + "focusmove 0 0\nfocusmove 1 0\nfocusmove 0 1\n"
+                       "focusmove 1 0\nfocusmove 0 -1\nfocusmove 0 1\n")
+    check("focus starts on the first item", v["focusid"][0], "1")
+    check("focus right", v["focusid"][1], "2")
+    check("focus down goes to the item below", v["focusid"][2], "4")
+    check("focus right at the edge stays", v["focusid"][3], "4")
+    check("focus up", v["focusid"][4], "2")
+    check("focus down again", v["focusid"][5], "4")
+
+    # ---- 17. theme: the palette is data ----
+    v = run(drv, "theme 4660 65535\nfillbg\ncount 4660\npx 0 0\n")
+    check("theme swaps the background", v["px"][0], "4660")
+    check("the whole frame uses it", v["count"][0], "384000")
+
     # ---- report ----
     if failures:
         print(f"{len(failures)} of {checks} checks FAILED")
