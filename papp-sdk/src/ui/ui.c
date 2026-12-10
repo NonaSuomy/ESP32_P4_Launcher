@@ -274,6 +274,41 @@ void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id)
     ui_hit(x, y - 16, w, 40, id, UI_DRAG);
 }
 
+void ui_list_draw(ui_list_t *l, const char *const *rows)
+{
+    if (!l || l->count <= 0 || l->row_h <= 0 || l->w <= 0 || l->h <= 0) return;
+    ui_clip_push(l->x, l->y, l->w, l->h);
+    int first = l->scroll / l->row_h;
+    int y = l->y - (l->scroll % l->row_h);
+    for (int i = first; i < l->count && y < l->y + l->h; i++, y += l->row_h) {
+        if (y + l->row_h > l->y) {
+            uint16_t bg = (i == l->selected) ? C_RAISED : C_PANEL;
+            ui_rrect(l->x, y + 2, l->w, l->row_h - 4, 6, bg);
+            ui_text_l(ui_med, l->x + 16, y + l->row_h / 2, rows[i],
+                      (i == l->selected) ? C_TEXT : C_DIM);
+            ui_hit(l->x, y, l->w, l->row_h, l->base_id + i, UI_TAP);
+        }
+    }
+    ui_clip_pop();
+}
+
+int ui_list_index(const ui_list_t *l, int ty)
+{
+    if (!l || l->row_h <= 0) return -1;
+    int rel = ty - l->y + l->scroll;
+    if (rel < 0) return -1;
+    int i = rel / l->row_h;
+    return (i >= 0 && i < l->count) ? i : -1;
+}
+
+int ui_list_clamp_scroll(const ui_list_t *l, int scroll)
+{
+    int max = l ? l->count * l->row_h - l->h : 0;
+    if (max < 0) max = 0;
+    if (scroll < 0) return 0;
+    return scroll > max ? max : scroll;
+}
+
 static char s_toast[96];
 static int64_t s_toast_until;
 

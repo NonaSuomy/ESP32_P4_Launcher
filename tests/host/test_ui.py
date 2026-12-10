@@ -174,6 +174,35 @@ def main():
     check("toast visible mid-hold", v["drew"][1], "1")
     check("toast gone after hold", v["drew"][2], "0")
 
+    # ---- 13. list: index mapping, scroll clamping, and tappable rows ----
+    # viewport y=100, rows 40 px: ty 110 -> row 0, ty 145 -> row 1, ty 95 -> -1
+    v = run(drv, "listindex 0 100 40 10 0 110\nlistindex 0 100 40 10 0 145\n"
+                 "listindex 0 100 40 10 0 95\n"
+                 "listindex 0 100 40 10 20 110\nlistindex 0 100 40 10 20 130\n")
+    check("list row 0", v["listindex"][0], "0")
+    check("list row 1", v["listindex"][1], "1")
+    check("list above the viewport", v["listindex"][2], "-1")
+    check("list honours scroll", v["listindex"][3], "0")
+    check("list honours scroll (2)", v["listindex"][4], "1")
+
+    # 10 rows of 40 in a 200 px viewport: max scroll 200
+    v = run(drv, "listclamp 10 40 200 -5\nlistclamp 10 40 200 0\n"
+                 "listclamp 10 40 200 120\nlistclamp 10 40 200 500\nlistclamp 3 40 400 100\n")
+    check("scroll clamps below zero", v["listclamp"][0], "0")
+    check("scroll at zero", v["listclamp"][1], "0")
+    check("scroll mid", v["listclamp"][2], "120")
+    check("scroll clamps to max", v["listclamp"][3], "200")
+    check("short list cannot scroll", v["listclamp"][4], "0")
+
+    # visible rows are tappable and carry base_id + row
+    v = run(drv, "begin\nlist 0 100 400 200 40 10 0 2 10\ntap 20 110\ntap 20 200\n")
+    check("tap row 0 -> base_id", v["act"][0], "10")
+    check("tap row 2 -> base_id + 2", v["act"][1], "12")
+
+    # rows scrolled out of the viewport are not registered
+    v = run(drv, "begin\nlist 0 100 400 80 40 10 0 0 10\ntap 20 210\n")
+    check("row outside the viewport is not tappable", v["act"][0], "-2")
+
     # ---- report ----
     if failures:
         print(f"{len(failures)} of {checks} checks FAILED")

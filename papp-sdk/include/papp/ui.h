@@ -70,6 +70,21 @@ void ui_progress(int x, int y, int w, int h, int value, int max, uint16_t fill, 
 /* Value under a finger at tx on a bar from x, w wide. Pure: no state, no drawing. */
 int  ui_slider_value(int x, int w, int max, int tx);
 void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id);  /* DRAG target */
+/* A scrolling list. Fill the struct, then ui_list_draw() every frame: it draws the rows
+ * that intersect the viewport and registers one UI_TAP target per visible row, numbered
+ * base_id + row. Touch acts on that id; ui_list_index() turns a y into a row number. */
+typedef struct {
+    int x, y, w, h;         /* viewport */
+    int row_h;
+    int count;
+    int scroll;             /* pixels scrolled; use ui_list_clamp_scroll() */
+    int selected;           /* -1 for none */
+    int base_id;            /* touch id of row 0; keep 1..199 */
+} ui_list_t;
+void ui_list_draw(ui_list_t *l, const char *const *rows);
+int  ui_list_index(const ui_list_t *l, int ty);      /* row under ty, or -1 */
+int  ui_list_clamp_scroll(const ui_list_t *l, int scroll);
+
 /* A message in a pill near the bottom. ui_toast() sets it; ui_toast_draw() draws it
  * while it lasts and returns true when it did, so the caller can skip other overlays. */
 void ui_toast(const char *msg, int hold_ms);

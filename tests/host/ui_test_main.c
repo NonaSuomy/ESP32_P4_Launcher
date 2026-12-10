@@ -160,6 +160,39 @@ int main(void)
         } else if (!strcmp(cmd, "toastdraw")) {
             printf("drew=%d\n", ui_toast_draw() ? 1 : 0);
 
+        } else if (!strcmp(cmd, "list")) {
+            int x, y, w, hh, rh, n, sc, sel, base;
+            if (sscanf(rest, "%d %d %d %d %d %d %d %d %d",
+                       &x, &y, &w, &hh, &rh, &n, &sc, &sel, &base) != 9) {
+                printf("err=list\n"); continue;
+            }
+            static char labels[64][16];
+            static const char *rows[64];
+            if (n > 64) n = 64;
+            for (int i = 0; i < n; i++) {
+                snprintf(labels[i], sizeof labels[i], "row %d", i);
+                rows[i] = labels[i];
+            }
+            ui_list_t l = { x, y, w, hh, rh, n, sc, sel, base };
+            ui_list_draw(&l, rows);
+            printf("list=%d\n", n);
+
+        } else if (!strcmp(cmd, "listindex")) {
+            int x, y, rh, n, sc, ty;
+            if (sscanf(rest, "%d %d %d %d %d %d", &x, &y, &rh, &n, &sc, &ty) != 6) {
+                printf("err=listindex\n"); continue;
+            }
+            ui_list_t l = { x, y, 100, 400, rh, n, sc, -1, 1 };
+            printf("listindex=%d\n", ui_list_index(&l, ty));
+
+        } else if (!strcmp(cmd, "listclamp")) {
+            int n, rh, hh, sc;
+            if (sscanf(rest, "%d %d %d %d", &n, &rh, &hh, &sc) != 4) {
+                printf("err=listclamp\n"); continue;
+            }
+            ui_list_t l = { 0, 0, 100, hh, rh, n, 0, -1, 1 };
+            printf("listclamp=%d\n", ui_list_clamp_scroll(&l, sc));
+
         } else if (!strcmp(cmd, "hit")) {
             int x, y, w, h, id;
             if (sscanf(rest, "%d %d %d %d %d", &x, &y, &w, &h, &id) != 5) { printf("err=hit\n"); continue; }
