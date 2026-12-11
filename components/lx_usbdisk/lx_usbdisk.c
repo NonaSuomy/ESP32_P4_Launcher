@@ -35,6 +35,7 @@ static const char *TAG = "lx_usbdisk";
 #define CHUNK_BYTES   (16 * 1024)   /* largest USB transfer: its buffer is internal DMA RAM */
 #define MAX_FILES     16
 #define FREE_CACHE_US (10 * 1000 * 1000)
+#define MEDIA_POLL_MS 3000
 
 typedef enum { EV_CONNECTED, EV_DISCONNECTED, EV_EJECT, EV_FREE } ev_type_t;
 typedef struct {
@@ -164,6 +165,7 @@ static void drop_device(void)
     s_dev = NULL;
     s_addr = 0;
     s_total = s_free = 0;
+    s_block = s_blocks = 0;
     s_label[0] = s_product[0] = 0;
     s_error = NULL;
     s_gen++;
@@ -212,7 +214,13 @@ static void take_device(uint8_t addr)
             err = "VFS register failed";
             fs = NULL;
         } else if ((fr = f_mount(fs, drv, 1)) != FR_OK) {
-            err = fr == FR_NO_FILESYSTEM ? "not FAT32 or exFAT" : "mount failed";
+            if (fr == FR_NO_FILESYSTEM) {
+                if (s_block == 2048) err = "optical disc (read-only)";
+                else if ((uint64_t)s_block * s_blocks <= 3500000ULL) err = "unformatted floppy/media";
+                else err = "not FAT32 or exFAT";
+            } else {
+                err = "mount failed";
+            }
             f_mount(NULL, drv, 0);
             esp_vfs_fat_unregister_path(LX_USBDISK_PATH);
             fs = NULL;
@@ -259,11 +267,41 @@ static void wait_for_turn(uint8_t addr)
         }
 }
 
+/* An optical drive keeps its USB MSC handle when media is swapped. Refresh
+ * the cached capacity so status labels follow the newly inserted disc. */
+static void refresh_removable_media_capacity(void)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (!s_dev || s_gone || s_mounted ||
+        (s_block != 2048 && !((uint64_t)s_block * s_blocks <= 3500000ULL))) {
+        xSemaphoreGive(s_mx);
+        return;
+    }
+
+    uint32_t block_size = 0, block_count = 0;
+    const esp_err_t err = scsi_cmd_read_capacity(s_dev, &block_size, &block_count);
+    if (err == ESP_OK && block_size >= 512 && block_size <= 4096 &&
+        (block_size & (block_size - 1)) == 0 && block_count > 0 &&
+        (block_size != s_block || block_count != s_blocks)) {
+        const uint32_t old_block = s_block, old_count = s_blocks;
+        s_block = block_size;
+        s_blocks = block_count;
+        s_gen++;
+        ESP_LOGI(TAG, "removable media changed: %lu x %lu bytes -> %lu x %lu bytes",
+                 (unsigned long)old_count, (unsigned long)old_block,
+                 (unsigned long)block_count, (unsigned long)block_size);
+    }
+    xSemaphoreGive(s_mx);
+}
+
 static void disk_task(void *arg)
 {
     ev_t ev;
     for (;;) {
-        if (!xQueueReceive(s_q, &ev, portMAX_DELAY)) continue;
+        if (!xQueueReceive(s_q, &ev, pdMS_TO_TICKS(MEDIA_POLL_MS))) {
+            refresh_removable_media_capacity();
+            continue;
+        }
         switch (ev.type) {
         case EV_CONNECTED:
             if (!s_dev) take_device(ev.addr);
@@ -351,6 +389,14 @@ void lx_usbdisk_info(lx_usbdisk_info_t *out)
     }
     out->total_bytes = s_total;
     out->free_bytes = s_free;
+    out->device_bytes = (uint64_t)s_block * s_blocks;
+    if (s_block == 2048) {
+        out->media_type = out->device_bytes <= 900000000ULL ?
+                          LX_USBDISK_MEDIA_CDROM : LX_USBDISK_MEDIA_DVDROM;
+    } else if (s_block == 512 && out->device_bytes >= 700000ULL &&
+               out->device_bytes <= 3500000ULL) {
+        out->media_type = LX_USBDISK_MEDIA_FLOPPY;
+    }
     strlcpy(out->label, s_label, sizeof(out->label));
     strlcpy(out->product, s_product, sizeof(out->product));
     out->error = out->present ? s_error : NULL;

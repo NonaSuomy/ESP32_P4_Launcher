@@ -1899,6 +1899,17 @@ static void build_settings(void)
     apply_settings();
 }
 
+static void usb_floppy_capacity(uint64_t bytes, char *out, size_t cap)
+{
+    const char *known = bytes == 1474560ULL ? "1.44 MB" :
+                        bytes == 737280ULL ? "720 KB" :
+                        bytes == 1228800ULL ? "1.2 MB" :
+                        bytes == 2949120ULL ? "2.88 MB" : NULL;
+    if (known) snprintf(out, cap, "%s", known);
+    else if (bytes < 1000000ULL) snprintf(out, cap, "%.0f KB", bytes / 1000.0);
+    else snprintf(out, cap, "%.2f MB", bytes / 1e6);
+}
+
 static void refresh_info(void)
 {
     const bsp_info_t *b = bsp_info();
@@ -1931,13 +1942,25 @@ static void refresh_info(void)
     if (!buf[n]) snprintf(buf + n, sizeof(buf) - n, "no gamepad or keyboard");
     lx_usbdisk_info_t usb;
     lx_usbdisk_info(&usb);
+    char floppy_size[20];
+    usb_floppy_capacity(usb.device_bytes, floppy_size, sizeof(floppy_size));
     n = strlen(buf);
-    if (usb.mounted)
+    if (usb.media_type == LX_USBDISK_MEDIA_CDROM)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB media     CD-ROM, %.0f MB, read-only",
+                 usb.device_bytes / 1e6);
+    else if (usb.media_type == LX_USBDISK_MEDIA_DVDROM)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB media     DVD-ROM, %.1f GB, read-only",
+                 usb.device_bytes / 1e9);
+    else if (usb.media_type == LX_USBDISK_MEDIA_FLOPPY)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB media     Floppy, %s%s",
+                 floppy_size, usb.mounted ? "" : ", not mounted");
+    else if (usb.mounted)
         snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s%s%.1f GB free of %.1f GB,  %s speed",
                  usb.label[0] ? usb.label : usb.product, usb.label[0] || usb.product[0] ? ",  " : "",
                  usb.free_bytes / 1e9, usb.total_bytes / 1e9, usb.high_speed ? "high" : "full");
     else if (usb.present)
-        snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s: %s", usb.product[0] ? usb.product : "drive",
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB disk      %s, %.1f GB: %s",
+                 usb.product[0] ? usb.product : "removable media", usb.device_bytes / 1e9,
                  usb.error ? usb.error : "mounting");
     lv_label_set_text(s_info, buf);
     if (usb.mounted == lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) {
@@ -2667,11 +2690,23 @@ static void update_status(lv_timer_t *t)
         lv_color_t col = C_DIM;
         lx_usbdisk_info_t usb;                                 /* a USB drive: its line instead */
         lx_usbdisk_info(&usb);
-        if (usb.mounted) {
+        char floppy_size[20];
+        usb_floppy_capacity(usb.device_bytes, floppy_size, sizeof(floppy_size));
+        if (usb.media_type == LX_USBDISK_MEDIA_CDROM) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " CD-ROM %.0f MB", usb.device_bytes / 1e6);
+            col = C_ORANGE;
+        } else if (usb.media_type == LX_USBDISK_MEDIA_DVDROM) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " DVD-ROM %.1f GB", usb.device_bytes / 1e9);
+            col = C_ORANGE;
+        } else if (usb.media_type == LX_USBDISK_MEDIA_FLOPPY) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " Floppy %s", floppy_size);
+            col = C_ORANGE;
+        } else if (usb.mounted) {
             snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %.1f GB free", usb.free_bytes / 1e9);
             col = C_GREEN;
         } else if (usb.present && usb.error) {
-            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %s", usb.error);
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %.1f GB: %s",
+                     usb.device_bytes / 1e9, usb.error);
             col = C_ORANGE;
         }
         lv_label_set_text(s_sd_apps, buf);

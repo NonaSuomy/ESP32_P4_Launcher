@@ -15,12 +15,21 @@ extern "C" {
 
 #define LX_USBDISK_PATH "/usb"
 
+typedef enum {
+    LX_USBDISK_MEDIA_DISK = 0,
+    LX_USBDISK_MEDIA_FLOPPY,
+    LX_USBDISK_MEDIA_CDROM,
+    LX_USBDISK_MEDIA_DVDROM,
+} lx_usbdisk_media_t;
+
 typedef struct {
     bool     present;           /* a mass-storage device is attached */
     bool     mounted;           /* its file system is at /usb */
     bool     high_speed;        /* the port runs at 480 Mbit/s (else 12: a hub is in use) */
     uint64_t total_bytes;       /* file system size (0 if not mounted) */
     uint64_t free_bytes;
+    uint64_t device_bytes;      /* raw media capacity, even when it has no mountable FS */
+    lx_usbdisk_media_t media_type;
     char     label[24];         /* volume label, "" if none */
     char     product[32];       /* the device's product string (ASCII) */
     const char *error;          /* why a present device is not mounted, else NULL */

@@ -371,9 +371,15 @@ static void h_info(uint16_t seq)
                   (unsigned long)run->address, (unsigned long)run->size);
     lx_usbdisk_info_t usb;                  /* a USB drive at /usb (lx_usbdisk) */
     lx_usbdisk_info(&usb);
-    jcat(&j, ",\"usb_drive\":{\"present\":%s,\"mounted\":%s,\"high_speed\":%s,\"total\":%llu,\"free\":%llu,\"label\":",
-         usb.present ? "true" : "false", usb.mounted ? "true" : "false", usb.high_speed ? "true" : "false",
-         (unsigned long long)usb.total_bytes, (unsigned long long)usb.free_bytes);
+    const char *usb_media = usb.media_type == LX_USBDISK_MEDIA_FLOPPY ? "floppy" :
+                            usb.media_type == LX_USBDISK_MEDIA_CDROM ? "cdrom" :
+                            usb.media_type == LX_USBDISK_MEDIA_DVDROM ? "dvdrom" : "disk";
+    jcat(&j, ",\"usb_drive\":{\"present\":%s,\"mounted\":%s,\"high_speed\":%s,\"media\":",
+         usb.present ? "true" : "false", usb.mounted ? "true" : "false", usb.high_speed ? "true" : "false");
+    jstr(&j, usb_media);
+    jcat(&j, ",\"device_bytes\":%llu,\"total\":%llu,\"free\":%llu,\"label\":",
+         (unsigned long long)usb.device_bytes, (unsigned long long)usb.total_bytes,
+         (unsigned long long)usb.free_bytes);
     jstr(&j, usb.label);
     jcat(&j, ",\"product\":");
     jstr(&j, usb.product);
