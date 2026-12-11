@@ -13,7 +13,7 @@ Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and th
 |---|---|
 | Apps | Nothing new: the FS service opens any path, so `/usb/roms/nes/game.nes` works in every app |
 | File browser (`papp_ui_pick_file`, the emulators) | A **USB / Disc** button in the footer (touch, or F2 on a keyboard) while media is available and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. Saves stay on the SD card (`save_dir`) |
-| Files app | Two independent panes with SD/USB-disc selectors; copy files and folders in either direction. ISO9660 discs are read-only; FAT12 floppy disks and FAT USB drives are writable. Files on discs can be opened and previewed. |
+| Files app | Two independent panes with SD/USB-disc selectors; tap a selector or move Up from the first file to focus it, then press A/Enter to switch drives. The USB choice stays available even if media detection is delayed. Copy files and folders in either direction. ISO9660 discs are read-only; FAT12 floppy disks and FAT USB drives are writable. Files on discs can be opened and previewed. |
 | Home screen | The SD panel's third line shows `USB 12.3 GB free` (green), or why a drive isn't mounted (orange) |
 | Settings | An info line (label, free space, high or full speed) and an **Eject USB** button |
 | Launcher update | `/usb/update/launcher.bin` is offered like `/sd/update/launcher.bin` (the SD card's wins), at boot and when the drive is plugged in on the home screen |

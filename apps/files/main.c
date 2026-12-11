@@ -50,7 +50,7 @@ static const opener_t OPENERS[] = {
 #define FILES_H 270
 #define ROW_H 18
 #define ROW_Y 68
-#define FOOT_Y 240
+#define FOOT_Y 230
 #define PANE_ENTRIES 256
 
 typedef struct {
@@ -65,6 +65,7 @@ static uint16_t *s_pixels;
 static int s_stride;
 static pane_t s_panes[2];
 static int s_active_pane;
+static bool s_drive_focus;
 static char s_status[96];
 static const char *base_name(const char *path);
 static int find_openers(const char *path, const opener_t **out);
@@ -136,6 +137,8 @@ static bool path_is_dir(const char *path)
 
 static bool usb_available(void)
 {
+    papp_stat_t st;
+    if (papp_fs()->stat("/usb", &st) == 0 && st.is_dir) return true;
     papp_dir_t *d = papp_fs()->opendir("/usb");
     if (!d) return false;
     papp_fs()->closedir(d);
@@ -149,16 +152,17 @@ static int entry_cmp(const void *a, const void *b)
     return strcasecmp(x->name, y->name);
 }
 
-static void pane_reload(pane_t *pane)
+static bool pane_reload(pane_t *pane)
 {
     pane->count = pane->selected = pane->top = 0;
     papp_dir_t *d = papp_fs()->opendir(pane->path);
-    if (!d) return;
+    if (!d) return false;
     papp_dirent_t item;
     while (pane->count < PANE_ENTRIES && papp_fs()->readdir(d, &item) > 0)
         pane->entries[pane->count++] = item;
     papp_fs()->closedir(d);
     qsort(pane->entries, pane->count, sizeof(*pane->entries), entry_cmp);
+    return true;
 }
 
 static void pane_parent(pane_t *pane)
@@ -190,8 +194,10 @@ static void render_manager(const char *status)
     for (int pane_i = 0; pane_i < 2; pane_i++) {
         pane_t *pane = &s_panes[pane_i];
         int x = pane_i * (FILES_W / 2), w = FILES_W / 2;
-        uint16_t head = pane_i == s_active_pane ? C_HEAD : C_BUTTON;
+        uint16_t head = pane_i == s_active_pane ? (s_drive_focus ? C_SEL : C_HEAD) : C_BUTTON;
         fill_rect(s_pixels, s_stride, x, 0, w - 2, 27, head);
+        if (pane_i == s_active_pane && s_drive_focus)
+            fill_rect(s_pixels, s_stride, x, 25, w - 2, 2, C_OK);
         char drive[32];
         snprintf(drive, sizeof(drive), "%c: %s v", pane_i ? 'R' : 'L', drive_label(pane));
         text_at(s_pixels, s_stride, x + 6, 5, drive, 28, C_TEXT);
@@ -221,24 +227,20 @@ static void render_manager(const char *status)
     }
 
     fill_rect(s_pixels, s_stride, 0, FOOT_Y, FILES_W, FILES_H - FOOT_Y, C_HEAD);
-    const char *help = "A OPEN   B UP   X COPY   Y ACTIONS   L/R PANE";
-    text_at(s_pixels, s_stride, 8, FOOT_Y + 7, help, 58, C_TEXT);
+    const char *help = s_drive_focus ? "A DRIVE   B FILE LIST   L/R PANE" :
+                                      "A OPEN   B UP   X COPY   Y ACTIONS   L/R PANE";
+    text_at(s_pixels, s_stride, 8, FOOT_Y + 1, help, 58, C_TEXT);
     if (status && *status) {
-        fill_rect(s_pixels, s_stride, 0, FILES_H - 16, FILES_W, 16, C_BG);
-        text_clip(s_pixels, s_stride, 8, FILES_H - 15, status, 58, C_WARN);
+        fill_rect(s_pixels, s_stride, 0, FILES_H - 18, FILES_W, 18, C_BG);
+        text_clip(s_pixels, s_stride, 8, FILES_H - 17, status, 58, C_WARN);
     }
     papp_disp_present(s_files_surface);
 }
 
 static void toggle_drive(pane_t *pane)
 {
-    bool has_usb = usb_available();
     static const char *const choices[] = { "SD card", "USB drive / disc / floppy" };
     int selected = !strcmp(pane->root, "/sd") ? 0 : 1;
-    if (!has_usb) {
-        papp_ui_message("USB / disc", "No readable USB drive, disc, or floppy is connected.");
-        return;
-    }
     int choice = papp_ui_menu("Choose drive", choices, 2, selected);
     if (choice < 0) return;
     const char *new_root = choice == 0 ? "/sd" : "/usb";
@@ -248,7 +250,10 @@ static void toggle_drive(pane_t *pane)
     if (!path_is_dir(next)) snprintf(next, sizeof(next), "%s", new_root);
     strlcpy(pane->root, new_root, sizeof(pane->root));
     strlcpy(pane->path, next, sizeof(pane->path));
-    pane_reload(pane);
+    if (!pane_reload(pane))
+        snprintf(s_status, sizeof(s_status), "Cannot read %s; check the drive or disc", new_root);
+    else
+        s_status[0] = 0;
 }
 
 static bool copy_file(const char *src, const char *dst, uint8_t *buf, size_t buf_size)
@@ -555,10 +560,9 @@ int main(int argc, char **argv)
     bool touch_latched = false;
     int last_touch_pane = -1, last_touch_row = -1;
     int64_t last_touch_us = 0;
-    static const char *const help = "A OPEN   B UP   X COPY   Y ACTIONS   L/R PANE";
     bool quit = false;
     while (!papp_exit_requested() && !quit) {
-        render_manager(s_status[0] ? s_status : help);
+        render_manager(s_status);
         papp_gamepad_t pad = {0};
         (void)papp_input_gamepad(0, &pad);
         uint32_t pressed = pad.buttons & ~previous_buttons;
@@ -574,13 +578,30 @@ int main(int argc, char **argv)
         uint32_t key_pressed = keys & ~previous_keys;
         previous_keys = keys;
         pane_t *active = &s_panes[s_active_pane];
-        if ((pressed & PAPP_BTN_UP) || (key_pressed & (1u << 0))) move_selection(active, -1);
-        if ((pressed & PAPP_BTN_DOWN) || (key_pressed & (1u << 1))) move_selection(active, 1);
+        if ((pressed & PAPP_BTN_UP) || (key_pressed & (1u << 0))) {
+            if (s_drive_focus) {
+                /* Stay on the drive selector until Down, B or A changes focus. */
+            } else if (active->selected == 0 && active->top == 0) {
+                s_drive_focus = true;
+            } else {
+                move_selection(active, -1);
+            }
+        }
+        if ((pressed & PAPP_BTN_DOWN) || (key_pressed & (1u << 1))) {
+            if (s_drive_focus) s_drive_focus = false;
+            else move_selection(active, 1);
+        }
         if ((pressed & (PAPP_BTN_LEFT | PAPP_BTN_L1)) || (key_pressed & (1u << 2))) s_active_pane = 0;
         if ((pressed & (PAPP_BTN_RIGHT | PAPP_BTN_R1)) || (key_pressed & ((1u << 3) | (1u << 5)))) s_active_pane = 1;
         active = &s_panes[s_active_pane];
-        if ((pressed & PAPP_BTN_A) || (key_pressed & (1u << 4))) selected_action();
-        if ((pressed & PAPP_BTN_B) || (key_pressed & (1u << 6))) pane_parent(active);
+        if ((pressed & PAPP_BTN_A) || (key_pressed & (1u << 4))) {
+            if (s_drive_focus) toggle_drive(active);
+            else selected_action();
+        }
+        if ((pressed & PAPP_BTN_B) || (key_pressed & (1u << 6))) {
+            if (s_drive_focus) s_drive_focus = false;
+            else pane_parent(active);
+        }
         if (pressed & PAPP_BTN_X) copy_selected();
         if (pressed & PAPP_BTN_Y) do_more();
         if (pressed & PAPP_BTN_START) quit = true;
