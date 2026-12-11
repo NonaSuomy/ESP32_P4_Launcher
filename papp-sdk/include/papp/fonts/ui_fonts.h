@@ -14,11 +14,7 @@
  * so an app that only wants UI text does not link 80 KB of digits.
  */
 #pragma once
-#include <stdint.h>
-
-typedef struct { uint8_t ch, w, h; int8_t x; int16_t y; uint8_t adv; uint32_t off; } cf_glyph_t;
-typedef struct { const cf_glyph_t *g; int n; const uint8_t *px; int ascent, height; } cf_font_t;
-/* y = top of the glyph below the top of the line; px = 4-bit alpha, two pixels a byte, rows padded */
+#include "papp/fonts/font_types.h"
 
 static const uint8_t f_small_px[6621] = {
     9,246,0,8,246,0,8,245,0,7,244,0,6,244,0,6,243,0,5,243,0,5,242,0,

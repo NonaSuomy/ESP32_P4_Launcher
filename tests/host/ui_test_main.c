@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "papp/ui.h"
+#include "papp/fonts/ui_fonts_latin1.h"
 
 #define BW 800
 #define BH 480
@@ -22,6 +23,8 @@ static uint16_t buf[BW * BH];
 static const ui_font_t *font = NULL;
 static int s_act = -2;
 static ui_focus_t s_focus;
+static char s_para_buf[4096];
+static ui_flow_t s_flow[24];
 
 static void on_act(int id, int x) { s_act = id; (void)x; }
 
@@ -193,6 +196,76 @@ int main(void)
             }
             ui_list_t l = { 0, 0, 100, hh, rh, n, 0, -1, 1 };
             printf("listclamp=%d\n", ui_list_clamp_scroll(&l, sc));
+
+        } else if (!strcmp(cmd, "u8next")) {
+            char buf[8] = {0};
+            int n = 0, hi = 1;
+            for (const char *s = rest; *s && n < 7; s++) {
+                int v;
+                if (*s >= '0' && *s <= '9') v = *s - '0';
+                else if (*s >= 'a' && *s <= 'f') v = *s - 'a' + 10;
+                else break;
+                if (hi) { buf[n] = (char)(v << 4); hi = 0; }
+                else { buf[n++] |= (char)v; hi = 1; }
+            }
+            const char *p = buf;
+            int cp = ui_utf8_next(&p);
+            printf("cp=%d\nn=%d\n", cp, (int)(p - buf));
+
+        } else if (!strcmp(cmd, "u8map")) {
+            int cp;
+            if (sscanf(rest, "%d", &cp) != 1) { printf("err=u8map\n"); continue; }
+            printf("map=%d\n", ui_utf8_map(cp));
+
+        } else if (!strcmp(cmd, "u8w")) {
+            int which;
+            const char *txt;
+            if (sscanf(rest, "%d", &which) != 1 || !(txt = strchr(rest, ' '))) {
+                printf("err=u8w\n"); continue;
+            }
+            static const ui_font_t *F[4] = { 0 };
+            F[0] = ui_small; F[1] = ui_med; F[2] = UI_SMALL_L1; F[3] = UI_MED_L1;
+            printf("u8w=%d\n", ui_utf8_w(F[which & 3], txt + 1));
+
+        } else if (!strcmp(cmd, "u8draw")) {
+            int which;
+            const char *txt;
+            if (sscanf(rest, "%d", &which) != 1 || !(txt = strchr(rest, ' '))) {
+                printf("err=u8draw\n"); continue;
+            }
+            static const ui_font_t *F[4] = { 0 };
+            F[0] = ui_small; F[1] = ui_med; F[2] = UI_SMALL_L1; F[3] = UI_MED_L1;
+            ui_text_utf8(F[which & 3], 0, 0, txt + 1, 65535);
+            printf("u8draw=1\n");
+
+        } else if (!strcmp(cmd, "flow") || !strcmp(cmd, "flowdraw")) {
+            int w, hh, page = 0;
+            int is_draw = !strcmp(cmd, "flowdraw");
+            int got = is_draw ? sscanf(rest, "%d %d %d", &w, &hh, &page)
+                              : sscanf(rest, "%d %d", &w, &hh);
+            if (got < 2) { printf("err=flow\n"); continue; }
+            const char *txt = rest;
+            for (int k = 0; k < got; k++) txt = strchr(txt, ' ') + 1;
+            if (!txt) { printf("err=flow-text\n"); continue; }
+
+            snprintf(s_para_buf, sizeof s_para_buf, "%s", txt);
+            int np = 1;
+            s_flow[0].text = s_para_buf;
+            s_flow[0].gap = 12;
+            for (char *q = s_para_buf; *q; q++)
+                if (*q == '|' && np < 24) { *q = 0; s_flow[np].text = q + 1; s_flow[np].gap = 12; np++; }
+
+            ui_page_t pages[64];
+            int n = ui_flow_layout(ui_small, w, hh, s_flow, np, pages, 64);
+            if (is_draw) {
+                if (page >= 0 && page < n) ui_flow_draw(ui_small, &pages[page], 0, 0, s_flow, 65535);
+                printf("pages=%d drawn=%d\n", n, page);
+            } else {
+                printf("pages=%d\n", n);
+                for (int i = 0; i < n; i++)
+                    printf("pg %d p%d o%d ep%d eo%d l%d\n", i, pages[i].para, pages[i].off,
+                           pages[i].end_para, pages[i].end_off, pages[i].lines);
+            }
 
         } else if (!strcmp(cmd, "px")) {
             int x, y;
