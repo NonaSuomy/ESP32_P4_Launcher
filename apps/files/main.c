@@ -381,8 +381,9 @@ static void copy_selected(void)
     pane_t *src = &s_panes[s_active_pane], *dst = &s_panes[1 - s_active_pane];
     if (src->selected < 0 || src->selected >= src->count) return;
     uint64_t total_bytes = 0, free_bytes = 0;
-    if (!strcmp(dst->root, "/usb") && !papp_fs_space("/usb", &total_bytes, &free_bytes)) {
-        papp_ui_message("Copy", "Optical discs are read-only. Choose the SD card as the destination.");
+    if (!strncmp(dst->root, "/usb", 4) &&
+        !papp_fs_space(dst->root, &total_bytes, &free_bytes)) {
+        papp_ui_message("Copy", "Optical discs are read-only. Choose writable media as the destination.");
         return;
     }
     char from[520], to[520];
