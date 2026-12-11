@@ -85,6 +85,7 @@ static bool ask_delete(const char *path);
 #define C_BUTTON   PAPP_RGB565(37, 53, 77)
 #define C_OK       PAPP_RGB565(72, 176, 120)
 #define C_WARN     PAPP_RGB565(227, 164, 69)
+#define C_CLOSE    PAPP_RGB565(166, 55, 63)
 
 static void fill_rect(uint16_t *fb, int stride, int x, int y, int w, int h, uint16_t color)
 {
@@ -198,9 +199,13 @@ static void render_manager(const char *status)
         fill_rect(s_pixels, s_stride, x, 0, w - 2, 27, head);
         if (pane_i == s_active_pane && s_drive_focus)
             fill_rect(s_pixels, s_stride, x, 25, w - 2, 2, C_OK);
-        char drive[32];
-        snprintf(drive, sizeof(drive), "%c: %s v", pane_i ? 'R' : 'L', drive_label(pane));
-        text_at(s_pixels, s_stride, x + 6, 5, drive, 28, C_TEXT);
+        char drive[40];
+        if (!strcmp(pane->root, "/sd"))
+            snprintf(drive, sizeof(drive), "%c: SD CARD v", pane_i ? 'R' : 'L');
+        else
+            snprintf(drive, sizeof(drive), "%c: USB%d %s v", pane_i ? 'R' : 'L',
+                     pane->root[4] ? atoi(pane->root + 4) + 1 : 1, drive_label(pane));
+        text_at(s_pixels, s_stride, x + 6, 5, drive, pane_i ? 25 : 28, C_TEXT);
         fill_rect(s_pixels, s_stride, x, 28, w - 2, 21, C_LINE);
         text_clip(s_pixels, s_stride, x + 6, 30, pane->path, 28, C_DIM);
         fill_rect(s_pixels, s_stride, x, 50, w - 2, 17, C_BG);
@@ -234,6 +239,8 @@ static void render_manager(const char *status)
         fill_rect(s_pixels, s_stride, 0, FILES_H - 18, FILES_W, 18, C_BG);
         text_clip(s_pixels, s_stride, 8, FILES_H - 17, status, 58, C_WARN);
     }
+    fill_rect(s_pixels, s_stride, FILES_W - 26, 0, 24, 27, C_CLOSE);
+    text_at(s_pixels, s_stride, FILES_W - 20, 5, "X", 1, C_TEXT);
     papp_disp_present(s_files_surface);
 }
 
@@ -612,8 +619,11 @@ int main(int argc, char **argv)
         if (touching && !touch_latched) {
             int x = touch[0].x, y = touch[0].y;
             if (y < 28) {
-                s_active_pane = x >= FILES_W / 2;
-                toggle_drive(&s_panes[s_active_pane]);
+                if (x >= FILES_W - 28) quit = true;
+                else {
+                    s_active_pane = x >= FILES_W / 2;
+                    toggle_drive(&s_panes[s_active_pane]);
+                }
             } else if (y >= FOOT_Y) {
                 if (x < 120) selected_action();
                 else if (x < 240) copy_selected();

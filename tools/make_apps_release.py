@@ -63,7 +63,8 @@ GAMENAMES = os.path.join(ROOT, "SDcard", "roms", "neogeo", "gamenames.txt")
 PADS = os.path.join(ROOT, "SDcard", "config", "pads")   # controller pictures (tools/make_pad_pictures.py)
 STORE = os.path.join(ROOT, "apps", "store.json")
 CATEGORIES = ("emulators", "games", "tools", "productivity", "education")
-FOLDERS = {"emu.": "Emulators", "game.": "Games", "edu.": "Education"}   # by app id prefix; others: main page
+FOLDERS = {"emu.": "Emulators", "game.": "Games", "edu.": "Education",
+           "tool.files": "Tools"}   # app id prefixes and exact ids; others: main page
 FOLDER_ICONS = {"Emulators": "folder_emulators.png", "Games": "folder_games.png",
                 "Community": "folder_community.png", "Education": "folder_education.png"}
 COMMUNITY_FOLDER = "Community"
