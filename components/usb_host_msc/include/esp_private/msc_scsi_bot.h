@@ -36,9 +36,6 @@ esp_err_t scsi_cmd_write10(msc_host_device_handle_t device,
 esp_err_t scsi_cmd_read_capacity(msc_host_device_handle_t device,
                                  uint32_t *block_size,
                                  uint32_t *block_count);
-esp_err_t scsi_cmd_read_format_capacities(msc_host_device_handle_t device,
-                                          uint32_t *block_size,
-                                          uint32_t *block_count);
 
 esp_err_t scsi_cmd_sense(msc_host_device_handle_t device, scsi_sense_data_t *sense);
 

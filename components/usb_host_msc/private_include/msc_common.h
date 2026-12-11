@@ -41,10 +41,10 @@ typedef enum {
 
 typedef struct {
     uint16_t bulk_in_mps;
-    uint16_t intr_in_mps;
     uint8_t bulk_in_ep;
     uint8_t bulk_out_ep;
-    uint8_t intr_in_ep;
+    uint8_t interrupt_in_ep;
+    uint16_t interrupt_in_mps;
     uint8_t iface_num;
     uint8_t subclass;
     uint8_t protocol;
@@ -78,6 +78,7 @@ typedef struct msc_host_device {
  * @return esp_err_t
  */
 esp_err_t msc_bulk_transfer(msc_device_t *device_handle, uint8_t *data, size_t size, msc_endpoint_t ep);
+esp_err_t msc_interrupt_transfer(msc_device_t *device_handle, uint8_t *data, size_t size);
 
 /**
  * @brief Trigger a CTRL transfer to device
@@ -89,9 +90,6 @@ esp_err_t msc_bulk_transfer(msc_device_t *device_handle, uint8_t *data, size_t s
  * @return esp_err_t
  */
 esp_err_t msc_control_transfer(msc_device_t *device_handle, size_t len);
-
-/* CBI floppy devices report command completion through their interrupt endpoint. */
-esp_err_t msc_interrupt_transfer(msc_device_t *device_handle, uint8_t *data, size_t len);
 
 /**
  * @brief Reset endpoint and clear feature

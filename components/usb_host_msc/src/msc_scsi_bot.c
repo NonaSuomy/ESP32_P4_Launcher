@@ -17,6 +17,7 @@
 #include "msc_common.h"
 #include "msc_scsi_bot.h"
 #include "usb/msc_host.h"
+#include "usb/usb_types_ch9.h"
 
 static const char *TAG = "USB_MSC_SCSI";
 
@@ -38,12 +39,16 @@ static const char *TAG = "USB_MSC_SCSI";
 #define SCSI_CMD_REZERO 0x01
 #define SCSI_CMD_SEEK10 0x2B
 #define SCSI_CMD_SEND_DIAGNOSTIC 0x1D
-#define SCSI_CMD_START_STOP Unit 0x1B
+#define SCSI_CMD_START_STOP_UNIT 0x1B
 #define SCSI_CMD_TEST_UNIT_READY 0x00
 #define SCSI_CMD_VERIFY 0x2F
 #define SCSI_CMD_WRITE10 0x2A
 #define SCSI_CMD_WRITE12 0xAA
 #define SCSI_CMD_WRITE_AND_VERIFY 0x2E
+#define UFI_COMMAND_SET 0x04
+#define MSC_PROTOCOL_CBI 0x00
+#define CBI_ADSC_REQUEST 0x00
+#define CBI_INTERRUPT_STATUS_SIZE 2
 
 #define IN_DIR   CWB_FLAG_DIRECTION_IN
 #define OUT_DIR  0
@@ -139,8 +144,26 @@ typedef struct __attribute__((packed))
     uint32_t address;
     uint8_t reserved1;
     uint16_t length;
-    uint8_t reserved2[1];
+    uint8_t reserved2[3];
 } cbw_write10_t;
+
+typedef struct __attribute__((packed))
+{
+    msc_cbw_t base;
+    uint8_t opcode;
+    uint8_t reserved[6];
+    uint16_t allocation_length;
+    uint8_t control[3];
+} cbw_read_format_capacities_t;
+
+typedef struct __attribute__((packed))
+{
+    uint8_t reserved;
+    uint8_t capacity_list_length[3];
+    uint8_t descriptor_code;
+    uint8_t block_count[4];
+    uint8_t block_length[3];
+} read_format_capacities_response_t;
 
 typedef struct __attribute__((packed))
 {
@@ -268,62 +291,52 @@ static esp_err_t check_csw(msc_csw_t *csw, uint32_t tag)
  */
 esp_err_t bot_execute_command(msc_device_t *device, msc_cbw_t *cbw, void *data, size_t size)
 {
-    if (device->config.subclass == 0x04 && device->config.protocol == 0x00) {
-        /* UFI over CBI: commands travel in a 12-byte ADSC control request,
-         * data uses the bulk endpoints, and completion arrives on interrupt IN.
-         * Unlike BOT, the UFI interrupt payload is ASC/ASCQ, not a CSW. */
-        uint8_t cdb[12] = { 0 };
-        if (cbw->cbw_length > sizeof(cdb)) return ESP_ERR_INVALID_SIZE;
-        memcpy(cdb, (const uint8_t *)cbw + sizeof(*cbw), cbw->cbw_length);
-
+    if (device->config.protocol == MSC_PROTOCOL_CBI) {
         usb_transfer_t *xfer = device->xfer;
-        if (xfer->data_buffer_size < USB_SETUP_PACKET_SIZE + sizeof(cdb)) {
-            MSC_RETURN_ON_ERROR(usb_host_transfer_free(xfer));
-            MSC_RETURN_ON_ERROR(usb_host_transfer_alloc(USB_SETUP_PACKET_SIZE + sizeof(cdb), 0, &device->xfer));
-            xfer = device->xfer;
-        }
         usb_setup_packet_t *setup = (usb_setup_packet_t *)xfer->data_buffer;
-        setup->bmRequestType = 0x21; /* class, host-to-device, interface */
-        setup->bRequest = 0x00;      /* Accept Device-Specific Command */
+        uint8_t *cdb = (uint8_t *)(cbw + 1);
+        uint8_t ufi_cdb[12] = {0};
+        uint8_t status[CBI_INTERRUPT_STATUS_SIZE] = {0};
+        const size_t cdb_len = device->config.subclass == UFI_COMMAND_SET ?
+                               sizeof(ufi_cdb) : cbw->cbw_length;
+
+        if (cbw->cbw_length == 0 || cbw->cbw_length > 16 ||
+            cdb_len > sizeof(ufi_cdb) ||
+            xfer->data_buffer_size < USB_SETUP_PACKET_SIZE + cdb_len) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+
+        if (device->config.subclass == UFI_COMMAND_SET) {
+            const size_t copy_len = cbw->cbw_length < sizeof(ufi_cdb) ?
+                                    cbw->cbw_length : sizeof(ufi_cdb);
+            memcpy(ufi_cdb, cdb, copy_len);
+            cdb = ufi_cdb;
+        }
+
+        /* CBI sends the command block through the ADSC control request. */
+        setup->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT |
+                               USB_BM_REQUEST_TYPE_TYPE_CLASS |
+                               USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
+        setup->bRequest = CBI_ADSC_REQUEST;
         setup->wValue = 0;
         setup->wIndex = device->config.iface_num;
-        setup->wLength = sizeof(cdb);
-        memcpy(xfer->data_buffer + USB_SETUP_PACKET_SIZE, cdb, sizeof(cdb));
-        esp_err_t command_err = msc_control_transfer(device, USB_SETUP_PACKET_SIZE + sizeof(cdb));
-        if (command_err != ESP_OK) {
-            ESP_LOGE(TAG, "UFI ADSC failed for opcode=0x%02x CDB length=%u data length=%u",
-                     cdb[0], cbw->cbw_length, (unsigned)size);
-            ESP_LOG_BUFFER_HEX_LEVEL(TAG, cdb, sizeof(cdb), ESP_LOG_ERROR);
-            return command_err;
+        setup->wLength = cdb_len;
+        memmove(xfer->data_buffer + USB_SETUP_PACKET_SIZE, cdb, cdb_len);
+        MSC_RETURN_ON_ERROR(msc_control_transfer(device,
+                                                  USB_SETUP_PACKET_SIZE + cdb_len));
+
+        /* CBI has the same optional bulk data stage, but no CBW or CSW. */
+        if (data != NULL && size != 0) {
+            const msc_endpoint_t ep = (cbw->flags & CWB_FLAG_DIRECTION_IN) ?
+                                      MSC_EP_IN : MSC_EP_OUT;
+            MSC_RETURN_ON_ERROR(msc_bulk_transfer(device, (uint8_t *)data, size, ep));
         }
 
-        const msc_endpoint_t ep = (cbw->flags & CWB_FLAG_DIRECTION_IN) ? MSC_EP_IN : MSC_EP_OUT;
-        if (data && size) {
-            esp_err_t data_err = msc_bulk_transfer(device, data, size, ep);
-            if (data_err != ESP_OK) {
-                /* CBI requires clearing the data endpoint after a failed data
-                 * phase before issuing REQUEST SENSE or another command. */
-                if (data_err == ESP_ERR_MSC_STALL) {
-                    const uint8_t halted_ep = ep == MSC_EP_IN ? device->config.bulk_in_ep : device->config.bulk_out_ep;
-                    esp_err_t clear_err = clear_feature(device, halted_ep);
-                    if (clear_err != ESP_OK) {
-                        ESP_LOGE(TAG, "failed to clear stalled UFI data endpoint %02x: %s",
-                                 halted_ep, esp_err_to_name(clear_err));
-                    }
-                }
-                return data_err;
-            }
-        }
-
-        uint8_t completion[2];
-        MSC_RETURN_ON_ERROR(msc_interrupt_transfer(device, completion, sizeof(completion)));
-        if (completion[0] != 0x00) {
-            ESP_LOGW(TAG, "unexpected UFI/CBI completion: ASC=0x%02x ASCQ=0x%02x", completion[0], completion[1]);
-            return ESP_FAIL;
-        }
-        if (completion[1] != 0x00) {
-            ESP_LOGD(TAG, "UFI command reported ASC=0x%02x ASCQ=0x%02x", completion[0], completion[1]);
-            return ESP_FAIL;
+        MSC_RETURN_ON_ERROR(msc_interrupt_transfer(device, status, sizeof(status)));
+        if (status[0] != 0 || (status[1] & 0x03) != 0) {
+            ESP_LOGW(TAG, "CBI command 0x%02x completion status %02x:%02x",
+                     cdb[0], status[0], status[1]);
+            return (status[1] & 0x03) == 1 ? ESP_ERR_MSC_INTERNAL : ESP_ERR_INVALID_RESPONSE;
         }
         return ESP_OK;
     }
@@ -386,7 +399,7 @@ esp_err_t scsi_cmd_read10(msc_host_device_handle_t dev,
 
     msc_device_t *device = (msc_device_t *)dev;
     cbw_read10_t cbw = {
-        CBW_BASE_INIT(IN_DIR, CBW_CMD_SIZE(cbw_read10_t), num_sectors * sector_size),
+        CBW_BASE_INIT(IN_DIR, device->config.subclass == UFI_COMMAND_SET ? 12 : 10, num_sectors * sector_size),
         .opcode = SCSI_CMD_READ10,
         .flags = 0, // lun
         .address = __builtin_bswap32(sector_address),
@@ -414,7 +427,7 @@ esp_err_t scsi_cmd_write10(msc_host_device_handle_t dev,
 
     msc_device_t *device = (msc_device_t *)dev;
     cbw_write10_t cbw = {
-        CBW_BASE_INIT(OUT_DIR, CBW_CMD_SIZE(cbw_write10_t), num_sectors * sector_size),
+        CBW_BASE_INIT(OUT_DIR, device->config.subclass == UFI_COMMAND_SET ? 12 : 10, num_sectors * sector_size),
         .opcode = SCSI_CMD_WRITE10,
         .address = __builtin_bswap32(sector_address),
         .length = __builtin_bswap16(num_sectors),
@@ -432,6 +445,32 @@ esp_err_t scsi_cmd_write10(msc_host_device_handle_t dev,
 esp_err_t scsi_cmd_read_capacity(msc_host_device_handle_t dev, uint32_t *block_size, uint32_t *block_count)
 {
     msc_device_t *device = (msc_device_t *)dev;
+    if (device->config.subclass == UFI_COMMAND_SET) {
+        read_format_capacities_response_t response = { 0 };
+        cbw_read_format_capacities_t cbw = {
+            CBW_BASE_INIT(IN_DIR, 12, sizeof(response)),
+            .opcode = SCSI_CMD_READ_FORMAT_CAPACITIES,
+            .allocation_length = __builtin_bswap16(sizeof(response)),
+        };
+        esp_err_t ret = bot_execute_command(device, &cbw.base, &response, sizeof(response));
+        if (unlikely(ret != ESP_OK)) {
+            MSC_RETURN_ON_ERROR(scsi_cmd_sense(device, NULL));
+        }
+        const uint32_t list_length = ((uint32_t)response.capacity_list_length[0] << 16) |
+                                     ((uint32_t)response.capacity_list_length[1] << 8) |
+                                     response.capacity_list_length[2];
+        if (list_length < 8 || response.descriptor_code == 0x03) {
+            return ESP_ERR_NOT_FOUND; /* No media present */
+        }
+        *block_count = ((uint32_t)response.block_count[0] << 24) |
+                       ((uint32_t)response.block_count[1] << 16) |
+                       ((uint32_t)response.block_count[2] << 8) |
+                       response.block_count[3];
+        *block_size = ((uint32_t)response.block_length[0] << 16) |
+                      ((uint32_t)response.block_length[1] << 8) |
+                      response.block_length[2];
+        return (*block_count && *block_size) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    }
     cbw_read_capacity_response_t response;
 
     cbw_read_capacity_t cbw = {
@@ -459,53 +498,6 @@ esp_err_t scsi_cmd_read_capacity(msc_host_device_handle_t dev, uint32_t *block_s
     *block_size = __builtin_bswap32(response.block_size);
 
     return ret;
-}
-
-esp_err_t scsi_cmd_read_format_capacities(msc_host_device_handle_t dev,
-                                          uint32_t *block_size,
-                                          uint32_t *block_count)
-{
-    msc_device_t *device = (msc_device_t *)dev;
-    struct __attribute__((packed)) {
-        msc_cbw_t base;
-        uint8_t cdb[12];
-    } cbw = {
-        .base = {
-            .signature = 0x43425355,
-            .tag = ++cbw_tag,
-            .data_length = 12,
-            .flags = IN_DIR,
-            .lun = 0,
-            .cbw_length = 12,
-        },
-        .cdb = { [0] = SCSI_CMD_READ_FORMAT_CAPACITIES, [8] = 12 },
-    };
-    uint8_t response[12] = { 0 };
-
-    esp_err_t ret = bot_execute_command(device, &cbw.base, response, sizeof(response));
-    if (ret != ESP_OK) {
-        MSC_RETURN_ON_ERROR(scsi_cmd_sense(device, NULL));
-        return ret;
-    }
-
-    const uint8_t descriptor_length = response[3];
-    const uint8_t descriptor_code = response[8] & 0x03;
-    if (descriptor_length < 8 || descriptor_code != 0x02) {
-        ESP_LOGE(TAG, "UFI medium unavailable or unformatted (descriptor length=%u code=%u)",
-                 descriptor_length, descriptor_code);
-        return ESP_ERR_NOT_FOUND;
-    }
-
-    *block_count = ((uint32_t)response[4] << 24) |
-                   ((uint32_t)response[5] << 16) |
-                   ((uint32_t)response[6] << 8) |
-                   response[7];
-    *block_size = ((uint32_t)(response[9] & 0x0F) << 16) |
-                  ((uint32_t)response[10] << 8) |
-                  response[11];
-    ESP_LOGI(TAG, "UFI formatted medium: %" PRIu32 " blocks x %" PRIu32 " bytes",
-             *block_count, *block_size);
-    return ESP_OK;
 }
 
 esp_err_t scsi_cmd_unit_ready(msc_host_device_handle_t dev)

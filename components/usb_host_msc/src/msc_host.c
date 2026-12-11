@@ -92,9 +92,9 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(msc_lock);
 #define DEFAULT_XFER_SIZE   (64) // Transfer size used for all transfers apart from SCSI read/write
 #define WAIT_FOR_READY_TIMEOUT_MS 5000
 #define SCSI_COMMAND_SET    0x06
-#define BULK_ONLY_TRANSFER  0x50
 #define UFI_COMMAND_SET     0x04
-#define CBI_WITH_INTERRUPT  0x00
+#define BULK_ONLY_TRANSFER  0x50
+#define CBI_TRANSFER        0x00
 #define MSC_NO_SENSE        0x00
 #define MSC_NOT_READY       0x02
 #define MSC_UNIT_ATTENTION  0x06
@@ -139,11 +139,18 @@ static const usb_intf_desc_t *find_msc_interface(const usb_config_desc_t *config
 
         const usb_intf_desc_t *ifc_desc = (const usb_intf_desc_t *)next_desc;
 
-        if (ifc_desc->bInterfaceClass == USB_CLASS_MASS_STORAGE &&
-            ((ifc_desc->bInterfaceSubClass == SCSI_COMMAND_SET &&
-              ifc_desc->bInterfaceProtocol == BULK_ONLY_TRANSFER) ||
-             (ifc_desc->bInterfaceSubClass == UFI_COMMAND_SET &&
-              ifc_desc->bInterfaceProtocol == CBI_WITH_INTERRUPT))) {
+        if (ifc_desc->bInterfaceClass == USB_CLASS_MASS_STORAGE) {
+            ESP_LOGI(TAG, "MSC candidate iface=%u subclass=0x%02x protocol=0x%02x endpoints=%u",
+                     ifc_desc->bInterfaceNumber, ifc_desc->bInterfaceSubClass,
+                     ifc_desc->bInterfaceProtocol, ifc_desc->bNumEndpoints);
+        }
+
+        if ( ifc_desc->bInterfaceClass == USB_CLASS_MASS_STORAGE &&
+                (ifc_desc->bInterfaceSubClass == SCSI_COMMAND_SET ||
+                 ifc_desc->bInterfaceSubClass == UFI_COMMAND_SET) &&
+                (ifc_desc->bInterfaceProtocol == BULK_ONLY_TRANSFER ||
+                 (ifc_desc->bInterfaceSubClass == UFI_COMMAND_SET &&
+                  ifc_desc->bInterfaceProtocol == CBI_TRANSFER)) ) {
             return ifc_desc;
         }
 
@@ -243,37 +250,41 @@ static esp_err_t extract_config_from_descriptor(const usb_config_desc_t *cfg_des
     size_t total_len = cfg_desc->wTotalLength;
     const usb_intf_desc_t *ifc_desc = find_msc_interface(cfg_desc, &offset);
     assert(ifc_desc);
+    const usb_standard_desc_t *next_desc = (const usb_standard_desc_t *)ifc_desc;
+    const usb_ep_desc_t *ep_desc = NULL;
+
     cfg->iface_num = ifc_desc->bInterfaceNumber;
     cfg->subclass = ifc_desc->bInterfaceSubClass;
     cfg->protocol = ifc_desc->bInterfaceProtocol;
 
-    const usb_standard_desc_t *next_desc = (const usb_standard_desc_t *)ifc_desc;
-    for (uint8_t i = 0; i < ifc_desc->bNumEndpoints; i++) {
-        next_desc = next_endpoint_desc(next_desc, total_len, &offset);
-        MSC_RETURN_ON_FALSE(next_desc, ESP_ERR_NOT_SUPPORTED);
-        const usb_ep_desc_t *ep_desc = (const usb_ep_desc_t *)next_desc;
-        const usb_transfer_type_t type = USB_EP_DESC_GET_XFERTYPE(ep_desc);
-        if (type == USB_TRANSFER_TYPE_BULK) {
+    while ((next_desc = next_endpoint_desc(next_desc, total_len, &offset)) != NULL) {
+        ep_desc = (const usb_ep_desc_t *)next_desc;
+        switch (USB_EP_DESC_GET_XFERTYPE(ep_desc)) {
+        case USB_TRANSFER_TYPE_BULK:
             if (is_in_endpoint(ep_desc->bEndpointAddress)) {
                 cfg->bulk_in_ep = ep_desc->bEndpointAddress;
-                cfg->bulk_in_mps = ep_desc->wMaxPacketSize;
+                cfg->bulk_in_mps = USB_EP_DESC_GET_MPS(ep_desc);
             } else {
                 cfg->bulk_out_ep = ep_desc->bEndpointAddress;
             }
-        } else if (type == USB_TRANSFER_TYPE_INTR && is_in_endpoint(ep_desc->bEndpointAddress)) {
-            cfg->intr_in_ep = ep_desc->bEndpointAddress;
-            cfg->intr_in_mps = ep_desc->wMaxPacketSize;
+            break;
+        case USB_TRANSFER_TYPE_INTR:
+            if (is_in_endpoint(ep_desc->bEndpointAddress)) {
+                cfg->interrupt_in_ep = ep_desc->bEndpointAddress;
+                cfg->interrupt_in_mps = USB_EP_DESC_GET_MPS(ep_desc);
+            }
+            break;
+        default:
+            break;
         }
     }
 
-    MSC_RETURN_ON_FALSE(cfg->bulk_in_ep && cfg->bulk_out_ep, ESP_ERR_NOT_SUPPORTED);
-    if (cfg->subclass == UFI_COMMAND_SET)
-        MSC_RETURN_ON_FALSE(cfg->intr_in_ep && cfg->intr_in_mps >= 2, ESP_ERR_NOT_SUPPORTED);
-
-    ESP_LOGI(TAG, "MSC interface %u class=%02x subclass=%02x protocol=%02x bulk IN=%02x/%u OUT=%02x interrupt IN=%02x/%u",
-             cfg->iface_num, ifc_desc->bInterfaceClass, cfg->subclass, cfg->protocol,
-             cfg->bulk_in_ep, (unsigned)cfg->bulk_in_mps, cfg->bulk_out_ep,
-             cfg->intr_in_ep, (unsigned)cfg->intr_in_mps);
+    MSC_RETURN_ON_FALSE(cfg->bulk_in_ep && cfg->bulk_out_ep && cfg->bulk_in_mps,
+                        ESP_ERR_NOT_SUPPORTED);
+    if (cfg->protocol == CBI_TRANSFER) {
+        MSC_RETURN_ON_FALSE(cfg->interrupt_in_ep && cfg->interrupt_in_mps >= 2,
+                            ESP_ERR_NOT_SUPPORTED);
+    }
 
     return ESP_OK;
 }
@@ -343,6 +354,8 @@ static bool is_mass_storage_device(uint8_t dev_addr)
     bool is_msc_device = false;
     usb_device_handle_t device;
     const usb_config_desc_t *config_desc;
+
+    ESP_LOGI(TAG, "checking USB device %u for mass storage", dev_addr);
 
     if ( usb_host_device_open(s_msc_driver->client_handle, dev_addr, &device) == ESP_OK) {
         if ( usb_host_get_active_config_descriptor(device, &config_desc) == ESP_OK ) {
@@ -593,14 +606,7 @@ esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle
 
     MSC_GOTO_ON_ERROR( scsi_cmd_inquiry(msc_device) );
     MSC_GOTO_ON_ERROR( msc_wait_for_ready_state(msc_device, WAIT_FOR_READY_TIMEOUT_MS) );
-    if (msc_device->config.subclass == UFI_COMMAND_SET) {
-        /* UFI floppy devices expose media state through READ FORMAT CAPACITIES.
-         * READ CAPACITY may fail for removable media before the drive has
-         * reported the current format. */
-        MSC_GOTO_ON_ERROR(scsi_cmd_read_format_capacities(msc_device, &block_size, &block_count));
-    } else {
-        MSC_GOTO_ON_ERROR(scsi_cmd_read_capacity(msc_device, &block_size, &block_count));
-    }
+    MSC_GOTO_ON_ERROR( scsi_cmd_read_capacity(msc_device, &block_size, &block_count) );
 
     // Validate peer-controlled block size before FatFS sizes fs->win from a
     // truncated WORD while reads use the full uint32_t length (BBP 574).
@@ -787,37 +793,30 @@ esp_err_t msc_control_transfer(msc_device_t *device, size_t len)
     xfer->context = device;
 
     MSC_RETURN_ON_ERROR( usb_host_transfer_submit_control(s_msc_driver->client_handle, xfer));
-    const usb_transfer_status_t status = wait_for_transfer_done(xfer);
-    if (status != USB_TRANSFER_STATUS_COMPLETED) {
-        const usb_setup_packet_t *setup = (const usb_setup_packet_t *)xfer->data_buffer;
-        ESP_LOGE(TAG, "control request failed status=%d bmRequestType=%02x request=%02x value=%04x index=%04x length=%u",
-                 status, setup->bmRequestType, setup->bRequest, setup->wValue,
-                 setup->wIndex, setup->wLength);
-        return ESP_ERR_MSC_INTERNAL;
-    }
-    return ESP_OK;
+    return wait_for_transfer_done(xfer) == USB_TRANSFER_STATUS_COMPLETED ? ESP_OK : ESP_ERR_MSC_INTERNAL;
 }
 
-esp_err_t msc_interrupt_transfer(msc_device_t *device, uint8_t *data, size_t len)
+esp_err_t msc_interrupt_transfer(msc_device_t *device, uint8_t *data, size_t size)
 {
-    MSC_RETURN_ON_FALSE(device && data && len > 0 && device->config.intr_in_ep, ESP_ERR_INVALID_ARG);
+    MSC_RETURN_ON_INVALID_ARG(device);
+    MSC_RETURN_ON_INVALID_ARG(data);
+    MSC_RETURN_ON_FALSE(device->config.interrupt_in_ep != 0 && size != 0,
+                        ESP_ERR_INVALID_ARG);
+
     usb_transfer_t *xfer = device->xfer;
-    if (xfer->data_buffer_size < len) {
-        MSC_RETURN_ON_ERROR(usb_host_transfer_free(xfer));
-        MSC_RETURN_ON_ERROR(usb_host_transfer_alloc(len, 0, &device->xfer));
-        xfer = device->xfer;
-    }
+    xfer->bEndpointAddress = device->config.interrupt_in_ep;
+    xfer->num_bytes = size;
     xfer->device_handle = device->handle;
-    xfer->bEndpointAddress = device->config.intr_in_ep;
     xfer->callback = transfer_callback;
-    xfer->timeout_ms = 30000; /* floppy command completion can wait for motor spin-up */
-    xfer->num_bytes = len;
+    xfer->timeout_ms = 5000;
     xfer->context = device;
+
     MSC_RETURN_ON_ERROR(usb_host_transfer_submit(xfer));
-    const usb_transfer_status_t status = wait_for_transfer_done(xfer);
-    if (status != USB_TRANSFER_STATUS_COMPLETED) return ESP_ERR_MSC_INTERNAL;
-    if (xfer->actual_num_bytes < len) return ESP_ERR_INVALID_SIZE;
-    memcpy(data, xfer->data_buffer, len);
+    if (wait_for_transfer_done(xfer) != USB_TRANSFER_STATUS_COMPLETED ||
+        xfer->actual_num_bytes != size) {
+        return ESP_ERR_MSC_INTERNAL;
+    }
+    memcpy(data, xfer->data_buffer, xfer->actual_num_bytes);
     return ESP_OK;
 }
 
