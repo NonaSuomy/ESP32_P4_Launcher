@@ -89,7 +89,7 @@ static int s_napps;             /* entries in s_apps */
 static int s_apps_cap;          /* entries allocated; grows by APPS_STEP */
 static int s_ninstalled;        /* of them, apps */
 static char s_folder[MAX_NAME + 8];     /* folder on screen, "" = main page */
-static char s_files_app[160];   /* the Files app: opened by the SD card panel, not a tile */
+static char s_files_app[160];   /* also opened by the SD card panel */
 static char s_last[160];        /* last launched .papp */
 
 static lv_display_t *s_disp;
@@ -227,8 +227,6 @@ static bool scan_app(const char *dir, const char *parent)
             e->hidden = m.flags & PAPP_MF_HIDDEN;
             if (strcmp(m.id, "tool.files") == 0) {
                 snprintf(s_files_app, sizeof(s_files_app), "%s", e->path);
-                found = true;
-                break;
             }
         } else {
             snprintf(e->name, sizeof(e->name), "%.*s", (int)(n - 5), fe->d_name);
