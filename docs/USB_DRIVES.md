@@ -1,22 +1,24 @@
 # USB drives
 
-A USB stick or card reader on the board's USB host port is mounted at `/usb`. FAT12/16/32 and exFAT
-work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show "not FAT32 or exFAT".
-One drive at a time: the first one plugged in. Others wait until it is removed or ejected.
+A USB stick, floppy drive or card reader on the board's USB host port is mounted at `/usb`, `/usb1`,
+`/usb2` or `/usb3`. Up to four mass-storage devices can stay mounted at the same time. FAT12/16/32
+and exFAT work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show a mount error.
+ISO9660 CDs and DVDs are exposed as read-only trees at the corresponding USB root.
 
-Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and the 7" v3.2 (stick behind its hub).
+Status: Multi-device mounts are implemented in this PR. The three-device floppy/flash/optical test is still required on hardware.
 
 ## What uses it
 
 | Where | What |
 |---|---|
-| Apps | Nothing new: the FS service opens any path, so `/usb/roms/nes/game.nes` works in every app |
-| File browser (`papp_ui_pick_file`, the emulators, Files) | A **USB** button in the footer (touch, or F2 on a keyboard) while a drive is mounted and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. Saves stay on the SD card (`save_dir`) |
+| Apps | Nothing new: the FS service opens any path, e.g. `/usb/roms/nes/game.nes` or `/usb2/ATOMINST/DUKE3D.GRP` |
+| File browser (`papp_ui_pick_file`, the emulators) | A **USB / Disc** button in the footer (touch, or F2 on a keyboard) while media is available and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. Saves stay on the SD card (`save_dir`) |
+| Files app | Two independent panes with SD and per-device USB selectors. Each attached stick, floppy, CD or DVD appears separately, so the panes can browse/copy between different devices and SD. ISO9660 discs are read-only; writable FAT media allow copying in either direction. |
 | Home screen | The SD panel's third line shows `USB 12.3 GB free` (green), or why a drive isn't mounted (orange) |
-| Settings | An info line (label, free space, high or full speed) and an **Eject USB** button |
+| Settings | An info line (label, free space, high or full speed), device count, and an **Eject USB media** button |
 | Launcher update | `/usb/update/launcher.bin` is offered like `/sd/update/launcher.bin` (the SD card's wins), at boot and when the drive is plugged in on the home screen |
 | Wi-Fi file manager | **SD card** / **USB drive** buttons at the top |
-| DevLink | `info` has `usb_drive` {present, mounted, high_speed, total, free, label, product, error}; `ls /usb`, `get`, `put` work as on the card |
+| DevLink | `info.usb_drive` remains as the primary-drive compatibility field; `info.usb_drives` lists each mounted/present device and its root path. `ls /usb2`, `get`, and `put` work like SD paths |
 
 ## How it works
 
@@ -28,7 +30,9 @@ Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and th
 - Tasks: usb_host_msc's event task, and `lx_usbdisk`, which installs, mounts, unmounts and counts free space
   (FAT32 without a valid FSInfo sector reads the whole FAT for that: seconds at full speed; the screens show
   the last count meanwhile).
-- `CONFIG_FATFS_VOLUME_COUNT` 3 (SD card, USB drive, one spare), `CONFIG_FATFS_USE_LABEL` for the volume name.
+- `CONFIG_FATFS_VOLUME_COUNT` 5 (SD card plus four USB volumes), `CONFIG_FATFS_USE_LABEL` for volume names.
+- ISO9660 discs that do not mount as FAT are read through SCSI sectors without registering a writable VFS.
+  The PAPP file service provides bounded directory listings, file sizes, seeking and read-only file handles.
 
 ## Speed: high speed unless a hub is in use
 
@@ -74,3 +78,6 @@ on-board hub 214b:7260 with a low-speed keyboard + Xbox One pad).
 - [ ] Files written by the web file manager intact on a PC
 - [ ] `/usb/update/launcher.bin` offered and installed
 - [ ] `usb_full_speed.txt` gives the old behaviour
+- [ ] USB floppy drive with a FAT12 disk: Files lists the disk and copies files in both directions
+- [ ] USB CD/DVD drive with an ISO9660 disc: Files browses nested folders, shows details/previews text, and copies to SD; disc writes are rejected
+- [ ] USB floppy, flash drive and CD/DVD drive connected together: each mounts at a different `/usb*` path, the Files selectors show all three, and copies work between panes/SD

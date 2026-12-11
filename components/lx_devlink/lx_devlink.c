@@ -380,6 +380,30 @@ static void h_info(uint16_t seq)
     jcat(&j, ",\"error\":");
     jstr(&j, usb.error ? usb.error : "");
     jcat(&j, "}");
+    jcat(&j, ",\"usb_drives\":[");
+    bool first_usb = true;
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i) {
+        lx_usbdisk_info_t drive;
+        lx_usbdisk_info_at(i, &drive);
+        if (!drive.present) continue;
+        if (!first_usb) jcat(&j, ",");
+        first_usb = false;
+        char path[8];
+        if (i) snprintf(path, sizeof(path), "/usb%u", i);
+        else strlcpy(path, "/usb", sizeof(path));
+        jcat(&j, "{\"path\":");
+        jstr(&j, path);
+        jcat(&j, ",\"mounted\":%s,\"total\":%llu,\"free\":%llu,\"label\":",
+             drive.mounted ? "true" : "false",
+             (unsigned long long)drive.total_bytes, (unsigned long long)drive.free_bytes);
+        jstr(&j, drive.label);
+        jcat(&j, ",\"product\":");
+        jstr(&j, drive.product);
+        jcat(&j, ",\"error\":");
+        jstr(&j, drive.error ? drive.error : "");
+        jcat(&j, "}");
+    }
+    jcat(&j, "]");
     jcat(&j, ",\"time\":%lld,\"rtc\":%lld,\"reset_reason\":%d}", (long long)time(NULL), (long long)rtc,
          (int)esp_reset_reason());
     reply(DL_INFO, seq, j.buf, j.len);

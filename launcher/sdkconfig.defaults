@@ -23,8 +23,8 @@ CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
 # Seeks in big files (ROMs paged from the card) without walking the cluster chain
 CONFIG_FATFS_USE_FASTSEEK=y
-# Three FatFS drives: the SD card, a USB drive at /usb (components/lx_usbdisk), one spare
-CONFIG_FATFS_VOLUME_COUNT=3
+# SD card plus four independently mounted USB mass-storage devices.
+CONFIG_FATFS_VOLUME_COUNT=5
 # Volume labels (the USB drive's name on the home screen)
 CONFIG_FATFS_USE_LABEL=y
 

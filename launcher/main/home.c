@@ -1893,7 +1893,7 @@ static void build_settings(void)
     lv_obj_set_style_outline_width(s_eject_btn, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_eject_btn, C_ACCENT, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(s_eject_btn, 3, LV_STATE_FOCUSED);
-    lv_obj_center(label(s_eject_btn, &lv_font_montserrat_16, C_TEXT, LV_SYMBOL_EJECT " Eject USB"));
+    lv_obj_center(label(s_eject_btn, &lv_font_montserrat_16, C_TEXT, LV_SYMBOL_EJECT " Eject USB media"));
     lv_obj_add_event_cb(s_eject_btn, on_eject_click, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
     apply_settings();
@@ -1939,9 +1939,15 @@ static void refresh_info(void)
     else if (usb.present)
         snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s: %s", usb.product[0] ? usb.product : "drive",
                  usb.error ? usb.error : "mounting");
+    unsigned usb_count = lx_usbdisk_count();
+    if (usb_count > 1) {
+        n = strlen(buf);
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB media     %u devices connected; browse in Files", usb_count);
+    }
     lv_label_set_text(s_info, buf);
-    if (usb.mounted == lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) {
-        if (usb.mounted) lv_obj_remove_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
+    bool eject_hidden = usb_count == 0;
+    if (eject_hidden == lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) {
+        if (!eject_hidden) lv_obj_remove_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
         if (lv_screen_active() == s_settings && !upd_box_open() && !s_sd_box) settings_focus_list();   /* not under a dialog */
     }
@@ -1951,8 +1957,8 @@ static void on_eject_click(lv_event_t *ev)
 {
     esp_err_t e = lx_usbdisk_eject();
     refresh_info();
-    upd_message(LV_SYMBOL_EJECT "  USB drive",
-                e == ESP_OK ? "The USB drive can be removed now." : "The USB drive did not answer; it may still be busy.");
+    upd_message(LV_SYMBOL_EJECT "  USB media",
+                e == ESP_OK ? "USB media can be removed now." : "A USB drive did not answer; it may still be busy.");
 }
 
 /* ── SD card: unmount / mount, and Shut down (Settings, top right) ─────────
