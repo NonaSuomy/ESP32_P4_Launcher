@@ -17,7 +17,11 @@ in C1, which has no printable meaning in this format anyway:
 
 ui_utf8_map() in the kit performs that translation; nothing outside the kit needs to know.
 
-    python papp-sdk/tools/make_ui_font_latin1.py [path/to/Montserrat-SemiBold.ttf]
+    python papp-sdk/tools/make_ui_font_latin1.py [path/to/lvgl__lvgl]
+
+The argument is the LVGL component directory, not a single .ttf: the two faces use different
+weights (Medium at 18 px to match ui_small, SemiBold at 26 px to match ui_med), and passing
+one file silently gives both the same weight.
 """
 import os
 import sys
@@ -92,8 +96,9 @@ def main():
            "#pragma once",
            '#include "papp/fonts/font_types.h"',
            '#include "papp/ui.h"', ""]
+    root = sys.argv[1] if len(sys.argv) > 1 else LVGL
     for name, rel, size in FONTS:
-        path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(LVGL, rel)
+        path = os.path.join(root, rel)
         ascent, descent, glyphs, data = render(path, size)
         low = name.lower()
         out.append(f"static const uint8_t {low}_px[{len(data)}] = {{")
