@@ -198,6 +198,8 @@ struct pipe_obj {
     // HAL related
     usb_dwc_hal_chan_t *chan_obj;
     usb_dwc_hal_ep_char_t ep_char;
+    uint32_t saved_pid;                    // Preserve bulk/interrupt data toggle while channel is loaned
+    bool channel_allocated;                // DWC channels are scarce; idle pipes do not retain one
     // Port related
     port_t *port;                           // The port to which this pipe is routed through
     TAILQ_ENTRY(pipe_obj) tailq_entry;      // TailQ entry for port's list of pipes
@@ -258,6 +260,30 @@ struct port_obj {
     void *context;
     intr_handle_t isr_hdl;       // Interrupt handle for this root port (USB-OTG peripheral)
 };
+
+/* Allocate DWC hardware channels only while a pipe has queued URBs.  The USB
+ * host can retain many logical endpoint pipes, but the controller has only a
+ * small fixed number of channels shared by hubs, HID and MSC devices. */
+static bool pipe_channel_alloc(pipe_t *pipe)
+{
+    if (pipe->channel_allocated) return true;
+    if (!usb_dwc_hal_chan_alloc(pipe->port->hal, pipe->chan_obj, (void *)pipe)) return false;
+    usb_dwc_hal_chan_set_ep_char(pipe->port->hal, pipe->chan_obj, &pipe->ep_char);
+    usb_dwc_hal_chan_set_pid(pipe->chan_obj, pipe->saved_pid);
+    pipe->channel_allocated = true;
+    return true;
+}
+
+static void pipe_channel_free(pipe_t *pipe)
+{
+    if (!pipe->channel_allocated) return;
+    /* Channels are released only after all URBs/buffers drain or during pipe
+     * teardown, so the controller has stopped using the channel. */
+    assert(!pipe->chan_obj->flags.active);
+    pipe->saved_pid = usb_dwc_hal_chan_get_pid(pipe->chan_obj);
+    usb_dwc_hal_chan_free(pipe->port->hal, pipe->chan_obj);
+    pipe->channel_allocated = false;
+}
 
 /**
  * @brief Object representing the HCD
@@ -1301,7 +1327,9 @@ bailout:
     (void) 0;  // clang doesn't allow variable declarations after labels
     pipe_t *pipe;
     TAILQ_FOREACH(pipe, &port->pipes_idle_tailq, tailq_entry) {
-        usb_dwc_hal_chan_set_ep_char(port->hal, pipe->chan_obj, &pipe->ep_char);
+        if (pipe->channel_allocated) {
+            usb_dwc_hal_chan_set_ep_char(port->hal, pipe->chan_obj, &pipe->ep_char);
+        }
     }
     CACHE_SYNC_FRAME_LIST(port->frame_list);
 exit:
@@ -1778,7 +1806,7 @@ static esp_err_t _pipe_cmd_halt(pipe_t *pipe)
         goto exit;
     }
     // If the pipe's port is invalid, we just mark the pipe as halted without needing to halt the underlying channel
-    if (pipe->port->flags.conn_dev_ena // Skip halting the underlying channel if the port is invalid
+    if (pipe->channel_allocated && pipe->port->flags.conn_dev_ena // Skip halting if no channel is loaned or port is invalid
             && !usb_dwc_hal_chan_request_halt(pipe->chan_obj)) {   // Check if the channel is already halted
         // Channel is not halted, we need to request and wait for a haltWe need to wait for channel to be halted.
         pipe->cs_flags.waiting_halt = 1;
@@ -1787,7 +1815,9 @@ static esp_err_t _pipe_cmd_halt(pipe_t *pipe)
         assert(pipe->state == HCD_PIPE_STATE_HALTED);
     } else {
         // We are already halted, just need to update the state
-        usb_dwc_hal_chan_mark_halted(pipe->chan_obj);
+        if (pipe->channel_allocated) {
+            usb_dwc_hal_chan_mark_halted(pipe->chan_obj);
+        }
         pipe->state = HCD_PIPE_STATE_HALTED;
     }
     ret = ESP_OK;
@@ -1934,22 +1964,14 @@ esp_err_t hcd_pipe_alloc(hcd_port_handle_t port_hdl, const hcd_pipe_config_t *pi
     pipe->callback_arg = pipe_config->callback_arg;
     pipe->context = pipe_config->context;
 
-    // Allocate channel
+    // Logical pipes outnumber the controller's hardware channels. Defer the
+    // channel allocation until an URB is submitted.
     HCD_ENTER_CRITICAL();
     if (!port->initialized || !port->flags.conn_dev_ena) {
         HCD_EXIT_CRITICAL();
         ret = ESP_ERR_INVALID_STATE;
         goto err;
     }
-    bool chan_allocated = usb_dwc_hal_chan_alloc(port->hal, pipe->chan_obj, (void *) pipe);
-    if (!chan_allocated) {
-        HCD_EXIT_CRITICAL();
-        // The only reason why alloc channel could return false is no more free channels
-        ESP_LOGE(HCD_DWC_TAG, "No more HCD channels available");
-        ret = ESP_ERR_NOT_SUPPORTED;
-        goto err;
-    }
-    usb_dwc_hal_chan_set_ep_char(port->hal, pipe->chan_obj, &pipe->ep_char);
     CACHE_SYNC_FRAME_LIST(port->frame_list);
     // Add the pipe to the list of idle pipes in the port object
     TAILQ_INSERT_TAIL(&port->pipes_idle_tailq, pipe, tailq_entry);
@@ -1989,7 +2011,7 @@ esp_err_t hcd_pipe_free(hcd_pipe_handle_t pipe_hdl)
     // Remove pipe from the list of idle pipes (it must be in the idle list because it should have no queued URBs)
     TAILQ_REMOVE(&pipe->port->pipes_idle_tailq, pipe, tailq_entry);
     pipe->port->num_pipes_idle--;
-    usb_dwc_hal_chan_free(pipe->port->hal, pipe->chan_obj);
+    pipe_channel_free(pipe);
     HCD_EXIT_CRITICAL();
 
     // Free pipe resources
@@ -2011,7 +2033,9 @@ esp_err_t hcd_pipe_update_mps(hcd_pipe_handle_t pipe_hdl, int mps)
                         ESP_ERR_INVALID_STATE);
     pipe->ep_char.mps = mps;
     // Update the underlying channel's registers
-    usb_dwc_hal_chan_set_ep_char(pipe->port->hal, pipe->chan_obj, &pipe->ep_char);
+    if (pipe->channel_allocated) {
+        usb_dwc_hal_chan_set_ep_char(pipe->port->hal, pipe->chan_obj, &pipe->ep_char);
+    }
     HCD_EXIT_CRITICAL();
     return ESP_OK;
 }
@@ -2026,7 +2050,9 @@ esp_err_t hcd_pipe_update_dev_addr(hcd_pipe_handle_t pipe_hdl, uint8_t dev_addr)
                         ESP_ERR_INVALID_STATE);
     pipe->ep_char.dev_addr = dev_addr;
     // Update the underlying channel's registers
-    usb_dwc_hal_chan_set_ep_char(pipe->port->hal, pipe->chan_obj, &pipe->ep_char);
+    if (pipe->channel_allocated) {
+        usb_dwc_hal_chan_set_ep_char(pipe->port->hal, pipe->chan_obj, &pipe->ep_char);
+    }
     HCD_EXIT_CRITICAL();
     return ESP_OK;
 }
@@ -2622,6 +2648,10 @@ esp_err_t hcd_urb_enqueue(hcd_pipe_handle_t pipe_hdl, urb_t *urb)
                         && pipe->state == HCD_PIPE_STATE_ACTIVE             // The pipe must be in the correct state
                         && !pipe->cs_flags.pipe_cmd_processing,             // Pipe cannot currently be processing a pipe command
                         ESP_ERR_INVALID_STATE);
+    if (!pipe_channel_alloc(pipe)) {
+        HCD_EXIT_CRITICAL();
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     // Use the URB's reserved_ptr to store the pipe's
     urb->hcd_ptr = (void *)pipe;
     // Add the URB to the pipe's pending tailq
@@ -2670,6 +2700,7 @@ urb_t *hcd_urb_dequeue(hcd_pipe_handle_t pipe_hdl)
             pipe->port->num_pipes_idle++;
             pipe->port->num_pipes_queued--;
             pipe->cs_flags.has_urb = 0;
+            pipe_channel_free(pipe);
         }
         // Sync user's data in memory to cache. For IN and CTRL transfers
         CACHE_SYNC_DATA_BUFFER_M2C(pipe, urb);
