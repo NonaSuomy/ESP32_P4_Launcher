@@ -40,6 +40,7 @@ static const char *TAG = "lx_usbdisk";
 #define ISO_SECTOR_BYTES 2048U
 #define ISO_PATH_BYTES 256U
 #define ISO_NO_DISC_US (10 * 1000 * 1000)   /* a drive without an ISO 9660 disc: probe again after this */
+#define MEDIA_POLL_MS 3000
 
 typedef enum { EV_CONNECTED, EV_DISCONNECTED, EV_EJECT, EV_FREE } ev_type_t;
 typedef struct {
@@ -51,7 +52,9 @@ typedef struct {
 } ev_t;
 
 static QueueHandle_t s_q;
-static SemaphoreHandle_t s_mx;      /* the state below */
+static SemaphoreHandle_t s_mx;      /* the state below: held briefly (screens read it every frame) */
+static SemaphoreHandle_t s_io;      /* SCSI commands outside FatFS (disc reads, the media poll) and
+                                     * uninstalling a device: taken before s_mx, never inside it */
 typedef struct {
     msc_host_device_handle_t dev;
     uint8_t addr;
@@ -230,7 +233,7 @@ static usb_disk_t *disk_for_pdrv(BYTE pdrv)
     return NULL;
 }
 
-esp_err_t lx_usbdisk_iso_list(const char *path, lx_usbdisk_iso_entry_t *entries,
+static esp_err_t lx_usbdisk_iso_list_unlocked(const char *path, lx_usbdisk_iso_entry_t *entries,
                               size_t capacity, size_t *count)
 {
     if (!path || !entries || !capacity || !count) return ESP_ERR_INVALID_ARG;
@@ -286,7 +289,7 @@ esp_err_t lx_usbdisk_iso_list(const char *path, lx_usbdisk_iso_entry_t *entries,
     return err;
 }
 
-esp_err_t lx_usbdisk_iso_open(const char *path, lx_usbdisk_iso_file_t *file)
+static esp_err_t lx_usbdisk_iso_open_unlocked(const char *path, lx_usbdisk_iso_file_t *file)
 {
     if (!file) return ESP_ERR_INVALID_ARG;
     memset(file, 0, sizeof(*file));
@@ -312,7 +315,7 @@ esp_err_t lx_usbdisk_iso_open(const char *path, lx_usbdisk_iso_file_t *file)
     return err;
 }
 
-esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint32_t offset,
+static esp_err_t lx_usbdisk_iso_read_at_unlocked(const lx_usbdisk_iso_file_t *file, uint32_t offset,
                                  void *buffer, size_t length, size_t *read_bytes)
 {
     if (!file || (!buffer && length) || !read_bytes || offset > file->size) return ESP_ERR_INVALID_ARG;
@@ -347,6 +350,37 @@ esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint32_t off
     }
     xSemaphoreGive(s_mx);
     return ESP_OK;
+}
+
+/* The ISO 9660 entry points: s_io keeps their SCSI reads apart from the media poll and from a
+ * device being uninstalled */
+esp_err_t lx_usbdisk_iso_list(const char *path, lx_usbdisk_iso_entry_t *entries,
+                              size_t capacity, size_t *count)
+{
+    if (!s_io) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_io, portMAX_DELAY);
+    esp_err_t r = lx_usbdisk_iso_list_unlocked(path, entries, capacity, count);
+    xSemaphoreGive(s_io);
+    return r;
+}
+
+esp_err_t lx_usbdisk_iso_open(const char *path, lx_usbdisk_iso_file_t *file)
+{
+    if (!s_io) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_io, portMAX_DELAY);
+    esp_err_t r = lx_usbdisk_iso_open_unlocked(path, file);
+    xSemaphoreGive(s_io);
+    return r;
+}
+
+esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint32_t offset,
+                                 void *buffer, size_t length, size_t *read_bytes)
+{
+    if (!s_io) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_io, portMAX_DELAY);
+    esp_err_t r = lx_usbdisk_iso_read_at_unlocked(file, offset, buffer, length, read_bytes);
+    xSemaphoreGive(s_io);
+    return r;
 }
 
 /* ── FatFS disk ─────────────────────────────────────────────────────────────── */
@@ -464,7 +498,11 @@ static void drop_device(unsigned index)
         }
         ff_diskio_unregister(u->pdrv);
     }
-    if (u->dev) msc_host_uninstall_device(u->dev);
+    if (u->dev) {
+        xSemaphoreTake(s_io, portMAX_DELAY);         /* no disc read is using the handle */
+        msc_host_uninstall_device(u->dev);
+        xSemaphoreGive(s_io);
+    }
     xSemaphoreTake(s_mx, portMAX_DELAY);
     memset(u, 0, sizeof(*u));
     u->pdrv = 0xFF;
@@ -530,7 +568,13 @@ static bool take_device(uint8_t addr)
             err = "VFS register failed";
             fs = NULL;
         } else if ((fr = f_mount(fs, drv, 1)) != FR_OK) {
-            err = fr == FR_NO_FILESYSTEM ? "not FAT12/16/32 or exFAT" : "mount failed";
+            if (fr == FR_NO_FILESYSTEM) {
+                if (u->block == 2048) err = "optical disc (read-only)";
+                else if ((uint64_t)u->block * u->blocks <= 3500000ULL) err = "unformatted floppy/media";
+                else err = "not FAT12/16/32 or exFAT";
+            } else {
+                err = "mount failed";
+            }
             f_mount(NULL, drv, 0);
             esp_vfs_fat_unregister_path(u->root);
             fs = NULL;
@@ -580,11 +624,58 @@ static void wait_for_turn(uint8_t addr)
         }
 }
 
+/* An optical or floppy drive keeps its USB MSC handle when the disc is swapped: every
+ * MEDIA_POLL_MS the disk task asks the unmounted ones for their capacity, so the status follows
+ * the disc in the drive. The SCSI commands run under s_io only, so screens reading the state
+ * (s_mx) don't wait for a slow drive. Runs on the disk task, which alone uninstalls devices. */
+static bool is_removable_media(const usb_disk_t *u)
+{
+    return u->block == 2048 || (uint64_t)u->block * u->blocks <= 3500000ULL;
+}
+
+static void refresh_removable_media(void)
+{
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i) {
+        usb_disk_t *u = &s_disks[i];
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        msc_host_device_handle_t dev = u->dev;
+        const uint32_t old_block = u->block, old_count = u->blocks;
+        const bool want = dev && !u->gone && !u->mounted && is_removable_media(u);
+        xSemaphoreGive(s_mx);
+        if (!want) continue;
+
+        uint32_t block_size = 0, block_count = 0;
+        xSemaphoreTake(s_io, portMAX_DELAY);
+        esp_err_t err = scsi_cmd_unit_ready(dev);       /* quick "no disc" answer */
+        if (err == ESP_OK) err = scsi_cmd_read_capacity(dev, &block_size, &block_count);
+        xSemaphoreGive(s_io);
+        if (err != ESP_OK || block_size < 512 || block_size > 4096 ||
+            (block_size & (block_size - 1)) || !block_count ||
+            (block_size == old_block && block_count == old_count))
+            continue;
+
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        if (u->dev == dev) {
+            u->block = block_size;
+            u->blocks = block_count;
+            u->generation = ++s_gen;         /* files open on the old disc fail */
+            u->no_disc_until = 0;            /* look for an ISO 9660 disc again now */
+        }
+        xSemaphoreGive(s_mx);
+        ESP_LOGI(TAG, "%s: media changed, %lu x %lu bytes -> %lu x %lu bytes", u->root,
+                 (unsigned long)old_count, (unsigned long)old_block,
+                 (unsigned long)block_count, (unsigned long)block_size);
+    }
+}
+
 static void disk_task(void *arg)
 {
     ev_t ev;
     for (;;) {
-        if (!xQueueReceive(s_q, &ev, portMAX_DELAY)) continue;
+        if (!xQueueReceive(s_q, &ev, pdMS_TO_TICKS(MEDIA_POLL_MS))) {
+            refresh_removable_media();
+            continue;
+        }
         switch (ev.type) {
         case EV_CONNECTED:
             if (free_slot() >= 0) take_device(ev.addr);
@@ -663,7 +754,8 @@ esp_err_t lx_usbdisk_start(void)
     }
     s_q = xQueueCreate(8, sizeof(ev_t));
     s_mx = xSemaphoreCreateMutex();
-    if (!s_q || !s_mx) return ESP_ERR_NO_MEM;
+    s_io = xSemaphoreCreateMutex();
+    if (!s_q || !s_mx || !s_io) return ESP_ERR_NO_MEM;
     if (xTaskCreatePinnedToCore(disk_task, "lx_usbdisk", 4096, NULL, 6, NULL, 0) != pdPASS) return ESP_ERR_NO_MEM;
     const msc_host_driver_config_t cfg = {
         .create_backround_task = true,
@@ -715,6 +807,13 @@ void lx_usbdisk_info_at(unsigned index, lx_usbdisk_info_t *out)
     }
     out->total_bytes = u->total;
     out->free_bytes = u->free_bytes;
+    if (out->present) {
+        out->device_bytes = (uint64_t)u->block * u->blocks;
+        if (u->block == 2048)
+            out->media_type = out->device_bytes <= 900000000ULL ? LX_USBDISK_MEDIA_CDROM : LX_USBDISK_MEDIA_DVDROM;
+        else if (u->block == 512 && out->device_bytes >= 700000ULL && out->device_bytes <= 3500000ULL)
+            out->media_type = LX_USBDISK_MEDIA_FLOPPY;
+    }
     strlcpy(out->label, u->label, sizeof(out->label));
     strlcpy(out->product, u->product, sizeof(out->product));
     out->error = out->present ? u->error : NULL;
