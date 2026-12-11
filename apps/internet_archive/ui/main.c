@@ -79,7 +79,6 @@
 #define LIST_LABEL_BYTES (NAME_BYTES + 120)
 #define DETAIL_ACTION_COUNT 5
 #define DETAIL_ACTIONS_DEFAULT 4
-#define RECIPE_APP_PAPP "/sd/apps/Tools/recipe/recipe.papp"
 #define RECIPE_APP_ID "tool.recipe"
 #define VGE_EDITOR_PAPP "/sd/apps/Tools/vgedit/vgedit.papp"
 #define MEDIA_PLAYER_APP_ID "tool.player"
@@ -13062,27 +13061,16 @@ int app_entry(const internet_archive_services_t *svc)
   svc->log_printf("launcher_ui I/O: %u jobs, %u cancelled\n",g_io_jobs,g_io_cancelled);
   if (launch_recipe_app) {
 #ifdef INTERNET_ARCHIVE_STANDALONE
-    pax_file_stat_t recipe_app_stat = {0};
-    const bool recipe_app_installed = svc->file_stat != NULL &&
-        svc->file_stat(RECIPE_APP_PAPP, &recipe_app_stat) == 0 &&
-        !recipe_app_stat.is_dir && recipe_app_stat.size > 0;
-    if (!recipe_app_installed) {
-      svc->log_printf("Internet Archive: Recipe app missing; opening Store listing\n");
+    svc->log_printf("Internet Archive: opening Recipe app id=%s with %s\n",
+                    RECIPE_APP_ID, g_detail_recipe_path);
+    const int result = papp_ui_open_app(RECIPE_APP_ID, g_detail_recipe_path);
+    if (result == PAPP_E_NOT_FOUND) {
       if (papp_ui_open_store(RECIPE_APP_ID) != PAPP_E_OK)
         papp_ui_message("Recipe app required",
                         "Install Recipe from the Store, then choose Get Game Data again.");
-    } else {
-      svc->log_printf("Internet Archive: opening Recipe app %s with %s\n",
-                      RECIPE_APP_PAPP, g_detail_recipe_path);
-      const int result = papp_ui_open_app(RECIPE_APP_PAPP, g_detail_recipe_path);
-      if (result == PAPP_E_NOT_FOUND) {
-        if (papp_ui_open_store(RECIPE_APP_ID) != PAPP_E_OK)
-          papp_ui_message("Recipe app required",
-                          "Install Recipe from the Store, then choose Get Game Data again.");
-      } else if (result != PAPP_E_OK) {
-        papp_ui_message("Could not open Recipe",
-                         "Update P4 Launcher and try opening Recipe again.");
-      }
+    } else if (result != PAPP_E_OK) {
+      papp_ui_message("Could not open Recipe",
+                       "Update P4 Launcher and try opening Recipe again.");
     }
 #else
     svc->log_printf("Internet Archive: Recipe PAPP2 hand-off is unavailable in this build\n");
