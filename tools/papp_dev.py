@@ -338,7 +338,9 @@ class DevLink:
         out = bytearray()
         while True:
             resp = self.request(GET, struct.pack("<II", len(out), CHUNK) + remote.encode() + b"\0",
-                                timeout=10.0)
+                                # Removable media such as USB floppy drives can
+                                # take several seconds to seek/read each chunk.
+                                timeout=60.0)
             (size,) = struct.unpack_from("<I", resp)
             out += resp[4:]
             if len(resp) <= 4 or len(out) >= size:
