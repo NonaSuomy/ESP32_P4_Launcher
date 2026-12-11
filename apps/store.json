@@ -42,7 +42,7 @@
  "tool.camera":     {"category": "tools", "description": "Camera: live preview, photos and videos into /sd/DCIM (launcher 0.39+, Guition 7\" camera)"},
  "tool.clock":      {"category": "tools", "description": "Clock, alarms, stopwatch, timer and world clock; touch or pad"},
  "tool.controller_test": {"category": "tools", "description": "Shows every axis, hat and button of a gamepad, flight stick, throttle or wheel; motion and rumble"},
- "tool.files":      {"category": "tools", "description": "File manager for the SD card and USB drives: open a file with its app, details, text preview, delete"},
+ "tool.files":      {"category": "tools", "description": "Two-pane file manager for SD cards, USB drives, FAT floppies, and read-only ISO discs; copy files and folders, preview text, and open files with apps"},
  "tool.player":     {"category": "tools", "description": "Media Player: videos, music and photos from the SD card (MP4, MOV, M4A, MP3, AAC, JPEG; launcher 0.40+)", "needs": ["h264"]},
  "tool.speedtest": {"category": "tools", "description": "Internet speed test with PSRAM, SRAM, SD card and USB drive targets"}
 }
