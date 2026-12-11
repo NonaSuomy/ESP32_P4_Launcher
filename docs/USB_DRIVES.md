@@ -1,7 +1,8 @@
 # USB drives
 
-A USB stick or card reader on the board's USB host port is mounted at `/usb`. FAT12/16/32 and exFAT
-work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show "not FAT32 or exFAT".
+A USB stick, floppy drive or card reader on the board's USB host port is mounted at `/usb`. FAT12/16/32
+and exFAT work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show "not FAT32 or exFAT".
+If the device contains an ISO9660 CD or DVD, it is exposed as a read-only `/usb` tree instead.
 One drive at a time: the first one plugged in. Others wait until it is removed or ejected.
 
 Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and the 7" v3.2 (stick behind its hub).
@@ -11,7 +12,8 @@ Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and th
 | Where | What |
 |---|---|
 | Apps | Nothing new: the FS service opens any path, so `/usb/roms/nes/game.nes` works in every app |
-| File browser (`papp_ui_pick_file`, the emulators, Files) | A **USB** button in the footer (touch, or F2 on a keyboard) while a drive is mounted and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. Saves stay on the SD card (`save_dir`) |
+| File browser (`papp_ui_pick_file`, the emulators) | A **USB / Disc** button in the footer (touch, or F2 on a keyboard) while media is available and the app's root is on the SD card: `/sd/roms/nes` becomes `/usb/roms/nes`, or `/usb` if the drive has no such folder. **SD card** goes back. Saves stay on the SD card (`save_dir`) |
+| Files app | Two independent panes with SD/USB-disc selectors; copy files and folders in either direction. ISO9660 discs are read-only; FAT12 floppy disks and FAT USB drives are writable. Files on discs can be opened and previewed. |
 | Home screen | The SD panel's third line shows `USB 12.3 GB free` (green), or why a drive isn't mounted (orange) |
 | Settings | An info line (label, free space, high or full speed) and an **Eject USB** button |
 | Launcher update | `/usb/update/launcher.bin` is offered like `/sd/update/launcher.bin` (the SD card's wins), at boot and when the drive is plugged in on the home screen |
@@ -29,6 +31,8 @@ Status: **in launcher 0.42.0**; tested on the 7" v1.x (stick on the port) and th
   (FAT32 without a valid FSInfo sector reads the whole FAT for that: seconds at full speed; the screens show
   the last count meanwhile).
 - `CONFIG_FATFS_VOLUME_COUNT` 3 (SD card, USB drive, one spare), `CONFIG_FATFS_USE_LABEL` for the volume name.
+- ISO9660 discs that do not mount as FAT are read through SCSI sectors without registering a writable VFS.
+  The PAPP file service provides bounded directory listings, file sizes, seeking and read-only file handles.
 
 ## Speed: high speed unless a hub is in use
 
@@ -74,3 +78,5 @@ on-board hub 214b:7260 with a low-speed keyboard + Xbox One pad).
 - [ ] Files written by the web file manager intact on a PC
 - [ ] `/usb/update/launcher.bin` offered and installed
 - [ ] `usb_full_speed.txt` gives the old behaviour
+- [ ] USB floppy drive with a FAT12 disk: Files lists the disk and copies files in both directions
+- [ ] USB CD/DVD drive with an ISO9660 disc: Files browses nested folders, shows details/previews text, and copies to SD; disc writes are rejected

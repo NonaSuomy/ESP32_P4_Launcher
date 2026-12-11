@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -26,6 +27,20 @@ typedef struct {
     const char *error;          /* why a present device is not mounted, else NULL */
 } lx_usbdisk_info_t;
 
+/* Read-only ISO9660 entries from an unmounted USB optical disc. Names are
+ * exposed without ISO version suffixes (for example, FILE.TXT;1 -> FILE.TXT). */
+typedef struct {
+    char name[96];
+    uint32_t size;
+    bool is_dir;
+} lx_usbdisk_iso_entry_t;
+
+/* Location of a regular file on an ISO9660 disc. */
+typedef struct {
+    uint32_t extent;
+    uint32_t size;
+} lx_usbdisk_iso_file_t;
+
 /* After the USB host library is installed (lx_input_init). ESP_ERR_NOT_SUPPORTED without one. */
 esp_err_t lx_usbdisk_start(void);
 
@@ -41,6 +56,17 @@ esp_err_t lx_usbdisk_eject(void);
 
 /* true if path is on the USB drive ("/usb" or "/usb/...") */
 bool lx_usbdisk_is_path(const char *path);
+
+/* List an ISO9660 directory on the unmounted USB drive. Directories are
+ * addressed with the existing /usb path, e.g. /usb/ATOMINST. Returns
+ * ESP_ERR_NO_MEM when the directory has more entries than capacity. */
+esp_err_t lx_usbdisk_iso_list(const char *path, lx_usbdisk_iso_entry_t *entries,
+                              size_t capacity, size_t *count);
+
+/* Resolve and read a regular ISO9660 file without mounting or writing to the disc. */
+esp_err_t lx_usbdisk_iso_open(const char *path, lx_usbdisk_iso_file_t *file);
+esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint32_t offset,
+                                 void *buffer, size_t length, size_t *read_bytes);
 
 #ifdef __cplusplus
 }

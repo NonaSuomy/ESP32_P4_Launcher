@@ -15,6 +15,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <wchar.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -35,6 +36,8 @@ static const char *TAG = "lx_usbdisk";
 #define CHUNK_BYTES   (16 * 1024)   /* largest USB transfer: its buffer is internal DMA RAM */
 #define MAX_FILES     16
 #define FREE_CACHE_US (10 * 1000 * 1000)
+#define ISO_SECTOR_BYTES 2048U
+#define ISO_PATH_BYTES 256U
 
 typedef enum { EV_CONNECTED, EV_DISCONNECTED, EV_EJECT, EV_FREE } ev_type_t;
 typedef struct {
@@ -60,6 +63,237 @@ static uint64_t s_total, s_free;
 static int64_t s_free_at;
 static bool s_free_asked;          /* EV_FREE queued */
 static volatile uint32_t s_gen;
+
+/* ISO parsing is serialized with other USB MSC requests by s_mx. Keeping one
+ * sector buffer here avoids putting a 2 KiB buffer on an HTTP task's stack. */
+static uint8_t s_iso_sector[ISO_SECTOR_BYTES];
+
+typedef struct {
+    uint32_t extent;
+    uint32_t size;
+    bool is_dir;
+} iso_node_t;
+
+static uint32_t iso_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Read one 2048-byte ISO logical block, including on drives with 512-byte
+ * physical sectors. The caller must hold s_mx. */
+static bool iso_read_sector(uint32_t lba)
+{
+    if (!s_dev || s_gone || !s_block || ISO_SECTOR_BYTES % s_block) return false;
+    const uint32_t sectors_per_block = ISO_SECTOR_BYTES / s_block;
+    const uint64_t sector = (uint64_t)lba * sectors_per_block;
+    if (sector + sectors_per_block > s_blocks || sector > UINT32_MAX) return false;
+    return scsi_cmd_read10(s_dev, s_iso_sector, (uint32_t)sector,
+                           sectors_per_block, s_block) == ESP_OK;
+}
+
+static bool iso_root(iso_node_t *root)
+{
+    for (uint32_t lba = 16; lba < 80; ++lba) {
+        if (!iso_read_sector(lba)) return false;
+        if (memcmp(s_iso_sector + 1, "CD001", 5) != 0 || s_iso_sector[6] != 1) continue;
+        if (s_iso_sector[0] == 255) break;
+        if (s_iso_sector[0] != 1) continue;
+
+        const uint8_t *record = s_iso_sector + 156;
+        if (record[0] < 34 || record[32] > record[0] - 33 || !(record[25] & 0x02)) return false;
+        root->extent = iso_le32(record + 2) + record[1];
+        root->size = iso_le32(record + 10);
+        root->is_dir = true;
+        const uint64_t total_iso_sectors = (uint64_t)s_blocks * s_block / ISO_SECTOR_BYTES;
+        return root->extent < total_iso_sectors &&
+               ((uint64_t)root->size + ISO_SECTOR_BYTES - 1) / ISO_SECTOR_BYTES <=
+                   total_iso_sectors - root->extent;
+    }
+    return false;
+}
+
+static void iso_record_name(const uint8_t *record, char *name, size_t capacity)
+{
+    const size_t name_length = record[32];
+    size_t length = name_length;
+    for (size_t i = 0; i < name_length; ++i) {
+        if (record[33 + i] == ';') { length = i; break; }
+    }
+    while (length && record[33 + length - 1] == '.') --length;
+    if (length >= capacity) length = capacity - 1;
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char c = record[33 + i];
+        name[i] = c >= 0x20 && c < 0x7f ? (char)c : '?';
+    }
+    name[length] = 0;
+}
+
+static bool iso_name_equal(const uint8_t *record, const char *wanted)
+{
+    char name[96];
+    iso_record_name(record, name, sizeof(name));
+    return strcasecmp(name, wanted) == 0;
+}
+
+static bool iso_find_child(const iso_node_t *directory, const char *wanted, iso_node_t *child)
+{
+    uint32_t offset = 0;
+    while (offset < directory->size) {
+        const uint32_t within = offset % ISO_SECTOR_BYTES;
+        if (!iso_read_sector(directory->extent + offset / ISO_SECTOR_BYTES)) return false;
+        const uint8_t record_length = s_iso_sector[within];
+        if (!record_length) {
+            offset = ((offset / ISO_SECTOR_BYTES) + 1) * ISO_SECTOR_BYTES;
+            continue;
+        }
+        if (record_length < 34 || record_length > ISO_SECTOR_BYTES - within ||
+            record_length > directory->size - offset) return false;
+        const uint8_t *record = s_iso_sector + within;
+        if (record[32] > record_length - 33) return false;
+        if (record[32] > 1 && !(record[25] & 0x80) && iso_name_equal(record, wanted)) {
+            child->extent = iso_le32(record + 2) + record[1];
+            child->size = iso_le32(record + 10);
+            child->is_dir = (record[25] & 0x02) != 0;
+            const uint64_t total_iso_sectors = (uint64_t)s_blocks * s_block / ISO_SECTOR_BYTES;
+            return child->extent < total_iso_sectors &&
+                   ((uint64_t)child->size + ISO_SECTOR_BYTES - 1) / ISO_SECTOR_BYTES <=
+                       total_iso_sectors - child->extent;
+        }
+        offset += record_length;
+    }
+    return false;
+}
+
+static esp_err_t iso_resolve(const char *path, iso_node_t *node)
+{
+    if (!path || !node || !lx_usbdisk_is_path(path)) return ESP_ERR_INVALID_ARG;
+    if (!iso_root(node)) return ESP_ERR_NOT_SUPPORTED;
+
+    const char *relative = path + strlen(LX_USBDISK_PATH);
+    while (*relative == '/') ++relative;
+    char copy[ISO_PATH_BYTES];
+    if (strlcpy(copy, relative, sizeof(copy)) >= sizeof(copy)) return ESP_ERR_INVALID_SIZE;
+    char *save = NULL;
+    for (char *part = strtok_r(copy, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+        if (!part[0] || !strcmp(part, ".") || !strcmp(part, "..") || !node->is_dir)
+            return ESP_ERR_INVALID_ARG;
+        iso_node_t child;
+        if (!iso_find_child(node, part, &child)) return ESP_ERR_NOT_FOUND;
+        *node = child;
+    }
+    return ESP_OK;
+}
+
+esp_err_t lx_usbdisk_iso_list(const char *path, lx_usbdisk_iso_entry_t *entries,
+                              size_t capacity, size_t *count)
+{
+    if (!path || !entries || !capacity || !count) return ESP_ERR_INVALID_ARG;
+    *count = 0;
+    if (!lx_usbdisk_is_path(path)) return ESP_ERR_INVALID_ARG;
+    if (!s_mx) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (!s_dev || s_gone || s_mounted) {
+        xSemaphoreGive(s_mx);
+        return ESP_ERR_INVALID_STATE;
+    }
+    iso_node_t directory;
+    esp_err_t err = iso_resolve(path, &directory);
+    if (err != ESP_OK || !directory.is_dir) {
+        xSemaphoreGive(s_mx);
+        return err == ESP_OK ? ESP_ERR_INVALID_STATE : err;
+    }
+
+    uint32_t offset = 0;
+    while (offset < directory.size) {
+        const uint32_t within = offset % ISO_SECTOR_BYTES;
+        if (!iso_read_sector(directory.extent + offset / ISO_SECTOR_BYTES)) {
+            err = ESP_FAIL;
+            break;
+        }
+        const uint8_t record_length = s_iso_sector[within];
+        if (!record_length) {
+            offset = ((offset / ISO_SECTOR_BYTES) + 1) * ISO_SECTOR_BYTES;
+            continue;
+        }
+        if (record_length < 34 || record_length > ISO_SECTOR_BYTES - within ||
+            record_length > directory.size - offset) {
+            err = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        const uint8_t *record = s_iso_sector + within;
+        if (record[32] > record_length - 33) {
+            err = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        if (record[32] > 1 && !(record[25] & 0x80)) { /* skip dot records and unsupported multi-extent files */
+            if (*count == capacity) { err = ESP_ERR_NO_MEM; break; }
+            lx_usbdisk_iso_entry_t *entry = &entries[(*count)++];
+            iso_record_name(record, entry->name, sizeof(entry->name));
+            entry->size = iso_le32(record + 10);
+            entry->is_dir = (record[25] & 0x02) != 0;
+        }
+        offset += record_length;
+    }
+    xSemaphoreGive(s_mx);
+    return err;
+}
+
+esp_err_t lx_usbdisk_iso_open(const char *path, lx_usbdisk_iso_file_t *file)
+{
+    if (!file) return ESP_ERR_INVALID_ARG;
+    memset(file, 0, sizeof(*file));
+    if (!path || !lx_usbdisk_is_path(path)) return ESP_ERR_INVALID_ARG;
+    if (!s_mx) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (!s_dev || s_gone || s_mounted) {
+        xSemaphoreGive(s_mx);
+        return ESP_ERR_INVALID_STATE;
+    }
+    iso_node_t node;
+    esp_err_t err = iso_resolve(path, &node);
+    if (err == ESP_OK && node.is_dir) err = ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) {
+        file->extent = node.extent;
+        file->size = node.size;
+    }
+    xSemaphoreGive(s_mx);
+    return err;
+}
+
+esp_err_t lx_usbdisk_iso_read_at(const lx_usbdisk_iso_file_t *file, uint32_t offset,
+                                 void *buffer, size_t length, size_t *read_bytes)
+{
+    if (!file || (!buffer && length) || !read_bytes || offset > file->size) return ESP_ERR_INVALID_ARG;
+    *read_bytes = 0;
+    if (offset == file->size || !length) return ESP_OK;
+    if (length > (size_t)(file->size - offset)) length = file->size - offset;
+    if (!s_mx) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const uint64_t total_iso_sectors = (uint64_t)s_blocks * s_block / ISO_SECTOR_BYTES;
+    if (!s_dev || s_gone || s_mounted || file->extent >= total_iso_sectors ||
+        ((uint64_t)file->size + ISO_SECTOR_BYTES - 1) / ISO_SECTOR_BYTES >
+            total_iso_sectors - file->extent) {
+        xSemaphoreGive(s_mx);
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint8_t *out = buffer;
+    uint32_t position = offset;
+    while (*read_bytes < length) {
+        const uint32_t within = position % ISO_SECTOR_BYTES;
+        size_t chunk = ISO_SECTOR_BYTES - within;
+        if (chunk > length - *read_bytes) chunk = length - *read_bytes;
+        if (!iso_read_sector(file->extent + position / ISO_SECTOR_BYTES)) {
+            xSemaphoreGive(s_mx);
+            return ESP_FAIL;
+        }
+        memcpy(out + *read_bytes, s_iso_sector + within, chunk);
+        position += (uint32_t)chunk;
+        *read_bytes += chunk;
+    }
+    xSemaphoreGive(s_mx);
+    return ESP_OK;
+}
 
 /* ── FatFS disk ─────────────────────────────────────────────────────────────── */
 
