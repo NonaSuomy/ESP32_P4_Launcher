@@ -18,6 +18,7 @@
 #include "papp/papp.h"
 #include "edu_ui.h"                  /* built with UI_W=1024 UI_H=600 (build.py) */
 #include "cd_audio.h"
+#include "cd_data.h"
 #include "musicbrainz.h"
 
 #include <stddef.h>
@@ -1503,15 +1504,44 @@ static void browse_audio_cd(void)
         else if (r == CD_AUDIO_ERR_TOC)
             message = "A USB CD/DVD drive was found, but it could not read the disc track list. Insert an audio CD or check drive compatibility.";
         else if (r == CD_AUDIO_ERR_NO_TRACKS)
-            message = "A CD/DVD drive was found, but this disc has no audio tracks.";
+            message = "A CD/DVD drive was found, but this disc has no audio or data tracks.";
         papp_ui_message("Audio CD", message);
         return;
     }
-    identify_audio_cd(cd);
-    for (;;) {
-        int choice = cd_playlist(cd);
-        if (choice < 0) break;
-        play_cd_track(cd, choice, 0, false);
+    int tracks = cd_audio_track_count(cd);
+    bool has_data = cd_audio_has_data(cd);
+    if (tracks) identify_audio_cd(cd);
+    while (!papp_exit_requested()) {
+        if (!has_data) {
+            int choice = cd_playlist(cd);
+            if (choice < 0) break;
+            play_cd_track(cd, choice, 0, false);
+            continue;
+        }
+        const char *both[] = {"Play Audio CD", "Copy Data Disc to SD", "Back"};
+        const char *data_only[] = {"Copy Data Disc to SD", "Back"};
+        int choice = papp_ui_menu("CD / DVD", tracks ? both : data_only, tracks ? 3 : 2, 0);
+        if (choice < 0 || choice == (tracks ? 2 : 1)) break;
+        if (tracks && choice == 0) {
+            int selected = cd_playlist(cd);
+            if (selected >= 0) play_cd_track(cd, selected, 0, false);
+            continue;
+        }
+        papp_ui_message("Copy Data Disc", "Copy all files to /sd/CD Data. Matching files already there will be overwritten.");
+        const char *confirm[] = {"Cancel", "Extract to SD"};
+        if (papp_ui_menu("Copy Data Disc", confirm, 2, 0) != 1)
+            continue;
+        uint32_t files = 0;
+        uint64_t bytes = 0;
+        papp_log("player: extracting ISO9660 data track to /sd/CD Data\n");
+        r = cd_data_extract(cd, "/sd/CD Data", &files, &bytes);
+        char result[180];
+        if (r == PAPP_E_OK)
+            snprintf(result, sizeof(result), "Copied %lu files (%.1f MB) to /sd/CD Data. Open Files to browse them.",
+                     (unsigned long)files, (double)bytes / (1024.0 * 1024.0));
+        else
+            snprintf(result, sizeof(result), "Could not finish extracting the data disc (error %d). Check the player log.", r);
+        papp_ui_message("CD Data Copy", result);
     }
     cd_audio_close(cd);
 }
@@ -1539,6 +1569,12 @@ int main(int argc, char **argv)
             papp_free(s_top); papp_free(s_bot);
             return 10;
         }
+        if (cd_audio_track_count(cd) == 0) {
+            papp_log("player: CD test disc has no audio tracks\n");
+            cd_audio_close(cd);
+            papp_free(s_top); papp_free(s_bot);
+            return 10;
+        }
         papp_log("player: CD test found %d audio tracks; starting track %02u\n",
                  cd_audio_track_count(cd), cd_audio_track(cd, 0)->number);
         identify_audio_cd(cd);
@@ -1562,7 +1598,7 @@ int main(int argc, char **argv)
     papp_pick_cfg_t cfg = { .title = "Media Player", .root = "/sd", .extensions = EXTS };
     while (!papp_exit_requested()) {
         bool optical_drive_present = cd_audio_present();
-        const char *choices_with_cd[] = {"Browse media files", "Play Audio CD", "Exit"};
+        const char *choices_with_cd[] = {"Browse media files", "Open Audio/Data CD", "Exit"};
         const char *choices_without_cd[] = {"Browse media files", "Exit"};
         int choice = optical_drive_present ? papp_ui_menu("Media Player", choices_with_cd, 3, 0) :
                                              papp_ui_menu("Media Player", choices_without_cd, 2, 0);

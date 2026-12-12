@@ -288,7 +288,7 @@ int musicbrainz_lookup(const cd_audio_toc_t *toc, musicbrainz_metadata_t *out)
     if (r != PAPP_E_OK) return r;
     papp_http_req_t req = {
         .url = url,
-        .headers = "User-Agent: P4Launcher-MediaPlayer/0.1.22 (https://github.com/giltal/ESP32_P4_Launcher)\r\nAccept: application/json\r\n",
+        .headers = "User-Agent: P4Launcher-MediaPlayer/0.1.23 (https://github.com/giltal/ESP32_P4_Launcher)\r\nAccept: application/json\r\n",
         .timeout_ms = 12000,
         .max_redirects = 3,
     };
