@@ -1,0 +1,7 @@
+{
+  "author": "michaelblostein",
+  "description": "Anti-gravity racing on the e3d engine: six hover ships on raised neon tracks high above a city",
+  "category": "games",
+  "license": "MIT",
+  "source": "https://github.com/giltal/ESP32_P4_3D_Engine/tree/main/game/skyrift"
+}
