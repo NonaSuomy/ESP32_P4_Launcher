@@ -43,6 +43,8 @@ FIRST = "guition_p4_43"
 # Retired boards (docs/BOARD_SUPPORT.md) and their last release; later releases leave them out, and
 # Settings > Update on them says there is no release for the board
 RETIRED = {"waveshare_p4_rpi_dsi": "0.30.0"}
+# Boards whose C6 keeps its maker's firmware: no C6 image offered by Settings > Update (ours is untested on them)
+C6_MAKER_FW = {"waveshare_p4_35", "waveshare_p4_7b"}
 # Launchers before 0.38 have 3 MB update slots (old partition table); 0.38+ moves a board to 6.5 MB slots
 # on its first start (components/lx_update/lx_layout.c). A bigger image can't reach a board still on the
 # old table, so for it "boards" names a bridge release (--bridge) and "boards_big" the image itself.
@@ -116,6 +118,8 @@ def main():
                or "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SPI=y" in cfg)       # 3.x
         if spi:
             print(f"note: {board}: C6 over SPI, no C6 firmware in the release for it")
+        elif board in C6_MAKER_FW:
+            print(f"note: {board}: its C6 keeps the maker's firmware, none in the release for it")
         elif c6 and os.path.isfile(c6):
             c6_name = os.path.basename(c6)
             if c6_name not in files:
