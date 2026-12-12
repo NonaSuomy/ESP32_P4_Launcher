@@ -1112,9 +1112,12 @@ static int play_cd_track(cd_audio_t *cd, int track_index, int max_seconds, bool 
     if (!track) return PAPP_E_ARG;
     const char *track_title = s_cd_metadata.found && s_cd_metadata.track[track->number][0] ?
                               s_cd_metadata.track[track->number] : NULL;
+    /* The release credit includes composers as well as performers (for example
+     * "Bach; Arthur Grumiaux"). Prefer it over a recording credit that may only
+     * name the performer, so classical CDs retain the composer on the playback screen. */
     const char *artist = s_cd_metadata.found ?
-                         (s_cd_metadata.track_artist[track->number][0] ? s_cd_metadata.track_artist[track->number] :
-                          s_cd_metadata.artist) : "";
+                         (s_cd_metadata.artist[0] ? s_cd_metadata.artist :
+                          s_cd_metadata.track_artist[track->number]) : "";
     if (s_cd_metadata.found && s_cd_metadata.album[0] && track_title)
         snprintf(s_cd_title, sizeof(s_cd_title), "%s - %s", s_cd_metadata.album, track_title);
     else if (s_cd_metadata.found && s_cd_metadata.album[0])
