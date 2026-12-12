@@ -184,14 +184,36 @@ static void token_string(const char *src, const json_token_t *t, char *out, size
     out[used] = 0;
 }
 
+static void append_text(char *out, size_t cap, const char *text)
+{
+    size_t used = strlen(out), n = strlen(text);
+    if (used < cap && n < cap - used) memcpy(out + used, text, n + 1);
+}
+
 static int find_artist(const char *src, const json_token_t *tokens, int id, char *out, size_t cap)
 {
+    if (!out || !cap) return 0;
     out[0] = 0;
     if (id < 0 || tokens[id].type != JT_ARRAY) return 0;
-    int first = array_at(tokens, id, 0);
-    int artist = object_get(src, tokens, first, "artist");
-    int name = object_get(src, tokens, artist, "name");
-    token_string(src, name >= 0 ? &tokens[name] : NULL, out, cap);
+    for (int item = array_at(tokens, id, 0); item >= 0 && item < tokens[id].next; item = tokens[item].next) {
+        if (tokens[item].type == JT_OBJECT) {
+            char name_buf[MB_TEXT_MAX], join_buf[16];
+            int name = object_get(src, tokens, item, "name");
+            if (name < 0) {
+                int artist = object_get(src, tokens, item, "artist");
+                name = object_get(src, tokens, artist, "name");
+            }
+            int join = object_get(src, tokens, item, "joinphrase");
+            token_string(src, name >= 0 ? &tokens[name] : NULL, name_buf, sizeof(name_buf));
+            token_string(src, join >= 0 ? &tokens[join] : NULL, join_buf, sizeof(join_buf));
+            append_text(out, cap, name_buf);
+            append_text(out, cap, join_buf);
+        } else if (tokens[item].type == JT_STRING) {
+            char join_buf[16];
+            token_string(src, &tokens[item], join_buf, sizeof(join_buf));
+            append_text(out, cap, join_buf);
+        }
+    }
     return out[0] != 0;
 }
 
@@ -257,7 +279,7 @@ int musicbrainz_lookup(const cd_audio_toc_t *toc, musicbrainz_metadata_t *out)
         n += snprintf(url + n, sizeof(url) - (size_t)n, "+%lu", (unsigned long)(toc->track_lba[tr] + 150));
     }
     if (n <= 0 || (size_t)n >= sizeof(url)) return PAPP_E_LIMIT;
-    n += snprintf(url + n, sizeof(url) - (size_t)n, "&inc=recordings&fmt=json&cdstubs=no");
+    n += snprintf(url + n, sizeof(url) - (size_t)n, "&inc=artist-credits+recordings&fmt=json&cdstubs=no");
     if (n <= 0 || (size_t)n >= sizeof(url)) return PAPP_E_LIMIT;
 
     const papp_if_net_t *net = papp_net();
@@ -266,7 +288,7 @@ int musicbrainz_lookup(const cd_audio_toc_t *toc, musicbrainz_metadata_t *out)
     if (r != PAPP_E_OK) return r;
     papp_http_req_t req = {
         .url = url,
-        .headers = "User-Agent: P4Launcher-MediaPlayer/0.1.20 (https://github.com/giltal/ESP32_P4_Launcher)\r\nAccept: application/json\r\n",
+        .headers = "User-Agent: P4Launcher-MediaPlayer/0.1.21 (https://github.com/giltal/ESP32_P4_Launcher)\r\nAccept: application/json\r\n",
         .timeout_ms = 12000,
         .max_redirects = 3,
     };
