@@ -10,6 +10,8 @@
 #include "lx_services.h"
 #include "lx_app.h"
 #include <string.h>
+#include <stdio.h>
+#include <unistd.h>
 #include "bsp.h"
 #include "esp_heap_caps.h"
 #include "lx_audio.h"
@@ -104,11 +106,26 @@ static volatile bool s_ovl_req, s_ovl_open;
 static int s_shot_in;                   /* presents until the screenshot */
 static volatile bool s_touch_ours;      /* a touch was made on a launcher screen */
 
+/* "Show FPS" is kept as a file (a flash write isn't allowed here: this runs on the app's thread) */
+#define FPS_FILE "/sd/config/show_fps.txt"
+
+static void lx_overlay_fps_save(bool on)
+{
+    lx_comp_set_fps(on);
+    if (on) {
+        FILE *f = fopen(FPS_FILE, "w");
+        if (f) { fputs("1\n", f); fclose(f); }
+    } else {
+        unlink(FPS_FILE);
+    }
+}
+
 void lx_overlay_reset(void)
 {
     s_ovl_req = s_ovl_open = false;
     s_shot_in = 0;
     s_touch_ours = false;
+    lx_comp_set_fps(access(FPS_FILE, F_OK) == 0);
 }
 
 /* A launcher screen over the app (the pause menu, a UI call) holds only the
@@ -162,11 +179,18 @@ void lx_overlay_poll(void)
     size_t bytes = (size_t)b->display_w * b->display_h * 2;
     uint16_t *game = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM);
     if (game) lx_comp_copy_visible(game);
-    static const char *const items[] = { "Resume", "Volume", "Screenshot", "Quit to home" };
+    const char *items[] = { "Resume", "Volume", "Screenshot", "Show FPS", "Quit to home" };
+    enum { I_RESUME, I_VOLUME, I_SHOT, I_FPS, I_QUIT };
     int pick = 0;
     for (;;) {
-        pick = lx_ui_menu("Paused", items, 4, pick, &lx_svc_exit_flag);
-        if (pick != 1 || lx_svc_exit_flag) break;
+        items[I_FPS] = lx_comp_fps() ? "Hide FPS" : "Show FPS";
+        pick = lx_ui_menu("Paused", items, 5, pick, &lx_svc_exit_flag);
+        if (pick == I_FPS && !lx_svc_exit_flag) {
+            lx_overlay_fps_save(!lx_comp_fps());
+            pick = I_RESUME;
+            break;
+        }
+        if (pick != I_VOLUME || lx_svc_exit_flag) break;
         lx_ui_volume(&lx_svc_exit_flag);    /* then back to the menu */
         SVC_ENTER();
         uint16_t *fb = game ? lx_comp_takeover_begin() : NULL;
@@ -177,9 +201,9 @@ void lx_overlay_poll(void)
         SVC_LEAVE();
     }
     heap_caps_free(game);
-    if (pick == 2) s_shot_in = 2;       /* without the menu in it */
+    if (pick == I_SHOT) s_shot_in = 2;  /* without the menu in it */
     bool hold_audio_until_exit = false;
-    if (pick == 3)
+    if (pick == I_QUIT)
         hold_audio_until_exit = lx_app_stop(2000) == ESP_OK;
     /* An external HOME/STOP can also dismiss this menu. In either case the
      * app may still be writing audio while its tasks and streams are torn

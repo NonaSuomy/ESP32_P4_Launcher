@@ -43,7 +43,8 @@ typedef struct {
     uint16_t    display_rot;   /* how landscape content maps onto the panel:
                                   0 = as is, 90 / 270 = panel is portrait; a landscape
                                   pixel (x, y) lands at panel (y, W-1-x) for 90 and
-                                  (H-1-y, x) for 270, W x H = landscape size */
+                                  (H-1-y, x) for 270, W x H = landscape size;
+                                  180 = landscape panel mounted upside down: (W-1-x, H-1-y) */
 } bsp_info_t;
 
 /* Early board init (power rails, shared buses). Call once at boot. */

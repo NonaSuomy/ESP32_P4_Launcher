@@ -106,6 +106,10 @@ void      lx_comp_copy_visible(uint16_t *dst);
 /* The visible picture, landscape, as /sd/screenshots/shot_NNN.bmp; path (may be NULL) gets its name. */
 esp_err_t lx_comp_screenshot(char *path, size_t len);
 
+/* Frame rate of the app's presents, top left of the screen (HOME menu "Show FPS") */
+void lx_comp_set_fps(bool on);
+bool lx_comp_fps(void);
+
 #ifdef __cplusplus
 }
 #endif
