@@ -89,7 +89,8 @@ int I_GetTimeMS(void)
 
 int I_GetTime(void)
 {
-    return I_GetTimeMS() * TICRATE * realtic_clock_rate / 100000;
+    /* 64-bit: in int, ms * 35 * 100 wraps after ~10 minutes of uptime */
+    return (int)((int64_t)I_GetTimeMS() * TICRATE * realtic_clock_rate / 100000);
 }
 
 void I_uSleep(unsigned long usecs)
