@@ -45,6 +45,8 @@ static const doom_keymap_t keymap[] = {
     {PAPP_INPUT_Y,      &key_map},
     {PAPP_INPUT_START,  &key_use},
     {PAPP_INPUT_SELECT, &key_weapontoggle},
+    {PAPP_INPUT_L,      &key_strafeleft},      /* the shoulder buttons step sideways, as they do in Quake */
+    {PAPP_INPUT_R,      &key_straferight},
 };
 
 #define NUM_KEYS (sizeof(keymap) / sizeof(keymap[0]))
