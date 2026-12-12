@@ -45,6 +45,9 @@ FIRST = "guition_p4_43"
 RETIRED = {"waveshare_p4_rpi_dsi": "0.30.0"}
 # Boards whose C6 keeps its maker's firmware: no C6 image offered by Settings > Update (ours is untested on them)
 C6_MAKER_FW = {"waveshare_p4_35", "waveshare_p4_7b"}
+# Over 4095 bytes, these boards' "c6" entries go, in this order: such a board's Wi-Fi chip firmware waits for
+# a later release (or /sd/update/c6.bin); its launcher update is unaffected
+C6_TRIM_ORDER = ["guition_p4_43_v3", "guition_p4_43"]
 # Launchers before 0.38 have 3 MB update slots (old partition table); 0.38+ moves a board to 6.5 MB slots
 # on its first start (components/lx_update/lx_layout.c). A bigger image can't reach a board still on the
 # old table, so for it "boards" names a bridge release (--bridge) and "boards_big" the image itself.
@@ -167,6 +170,13 @@ def main():
     # Launchers up to 0.38 read at most 4096 bytes of it (MANIFEST_MAX): a longer file is cut and the board
     # says "The release information is not valid." Compact, and checked.
     text = json.dumps(manifest, separators=(",", ":"))
+    for board in C6_TRIM_ORDER:
+        if len(text) <= 4095:
+            break
+        if "c6" in manifest["boards"].get(board, {}):
+            del manifest["boards"][board]["c6"]
+            text = json.dumps(manifest, separators=(",", ":"))
+            print(f"note: {board}: no C6 firmware offered in this release (latest.json over 4095 bytes with it)")
     if len(text) > 4095:
         raise SystemExit(f"latest.json is {len(text)} bytes: launchers up to 0.38 read only 4095")
     with open(os.path.join(args.out, "latest.json"), "w") as f:
