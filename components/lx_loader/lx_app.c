@@ -86,7 +86,7 @@ static char                      s_handoff_error[192]; /* a hand-off target that
 static portMUX_TYPE              s_handoff_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Survives a panic reboot so the next boot can say which app crashed and where. */
-#define CRASH_MAGIC 0xC0DEDEADu
+#define CRASH_MAGIC 0xC0DEDEAEu   /* changed with the record's layout */
 typedef struct { uint32_t magic; lx_app_crash_ctx_t ctx; } crash_rec_t;
 static __NOINIT_ATTR crash_rec_t s_crash_rec;
 static lx_app_crash_ctx_t s_last_crash;
@@ -526,12 +526,16 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
     s_app = a;
     s_state = LX_APP_RUNNING;
 
-    s_crash_rec.magic = CRASH_MAGIC;
+    s_crash_rec.magic = 0;      /* valid again once complete */
     strlcpy(s_crash_rec.ctx.path, a->path, sizeof(s_crash_rec.ctx.path));
     s_crash_rec.ctx.exec_base = (uint32_t)(uintptr_t)a->exec;
     s_crash_rec.ctx.image_size = a->hdr.image_size + a->hdr.bss_size;
     s_crash_rec.ctx.fast_base = (uint32_t)(uintptr_t)a->fast_exec;
     s_crash_rec.ctx.fast_size = a->hdr.fast_image_size + a->hdr.fast_bss_size;
+    s_crash_rec.ctx.launch_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    s_crash_rec.ctx.launch_dma = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    s_crash_rec.ctx.launch_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    s_crash_rec.magic = CRASH_MAGIC;
 
     watch_idle(false);
     a->task = xTaskCreateStaticPinnedToCore(app_task, "papp_main", stack / sizeof(StackType_t),
