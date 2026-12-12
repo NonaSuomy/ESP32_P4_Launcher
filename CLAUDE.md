@@ -17,7 +17,9 @@ launcher/                 ESP-IDF project (factory app; main.c + home.c = LVGL h
                           kept for the C6 + card power off; then Wait for a card (seen out, then in) or Back to launcher: the button says
                           Mount SD) and Shut down (USB ejected, SD unmounted, bsp_power_off: Tab5 = IOX2 P4 off pulse on battery; else
                           "Safe to switch off" + Restart, the 4.3" = hold its power button ~10 s);
-                          first home tile: categories, app pages, install/update/remove; home_ui.h = what it uses from home.c). Board: -DLX_BOARD=<id> (default guition_p4_43)
+                          first home tile: categories, app pages, install/update/remove; home_ui.h = what it uses from home.c). crash_report.c = after an app's panic or watchdog reset, the next
+                          boot writes /sd/crash_reports/<app>_crash_NNN.txt (free memory at launch, core dump PC/RA as app ELF
+                          addresses, addr2line hint). Board: -DLX_BOARD=<id> (default guition_p4_43)
 boards/<id>/board/        BSP implementation (component "board", pins esp_hosted for its C6); boards/<id>/sdkconfig.board.
                           guition_p4_43 (4.3" 480x800, image "launcher"; guition_p4_43_v3 = same sources built for
                           rev v3.x chips, BOARD_CHIP_V3 picks the id), guition_p4_7 (7" 1024x600; guition_p4_7_v3 = v3.x chip, which comes with
@@ -40,7 +42,10 @@ boards/<id>/board/        BSP implementation (component "board", pins esp_hosted
                           7" 1024x600 EK79007, scan direction on GPIO 32/33 = rotation 0, I2S amp without codec (software
                           volume), 1-bit SD, ADC button ladder, C6 over SPI full duplex (no release C6 image: that one is SDIO); SC2336 camera
                           1024x600 RAW8 on its own I2C (port 1, SDA 45 / SCL 46, not app pins), board_camera.c; untested,
-                          docs/PORT_ELECROW_AIO.md)
+                          docs/PORT_ELECROW_AIO.md), waveshare_p4_7b (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B, Mallow's (youkorr)
+                          port, untested by us: EK79007 1024x600 mounted upside down = display_rot 180 (lx_comp, lx_gfx and
+                          papp_dev shot handle 180), GT911 points used as they come, SD/audio/C6 wired as the Waveshare 3.5",
+                          v1.x chip; docs/PORT_WAVESHARE_7B.md)
 components/bsp/           BSP contract (bsp.h) — the core only talks to hardware through it
 components/papp_abi/      papp_abi.h — .papp v2 format + interfaces (shared with apps; no IDF includes)
 components/lx_loader/     App Manager: loader, relocation, imports, services (SYS/MEM/FS/DISP/AUDI/INPT/THRD/UI/NET/BLE), teardown;
@@ -62,8 +67,9 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           answers "LXBT" (other serial gadgets left alone); speaker + DualShock 4 together work; a dongle without LE (Bluetooth 1.x-3.0) gets LE answered by the transport
                           (Classic only; an old genuine CSR also gets its unknown start-up commands answered), answers features page 1
                           for counterfeit CSR8510s (0A12:0001, last page 0), board = master of every accepted link; the counterfeit
-                          CSR8510 can't run a speaker + Classic pad together (an old genuine CSR does); Realtek dongles need a firmware
-                          download that isn't done. lx_bt_pads.c = Bluetooth gamepads on the dongle: Classic HID host +
+                          CSR8510 can't run a speaker + Classic pad together (an old genuine CSR does); Realtek RTL8761B(U) dongles get
+                          their patch sent at every start (rtl_load: linux-firmware's file in third_party/rtl_bt, embedded on
+                          Bluedroid boards; epatch parsed on the board, 0xFC20 pieces, RAM only), other Realtek chips don't. lx_bt_pads.c = Bluetooth gamepads on the dongle: Classic HID host +
                           own HID-over-GATT client for BLE pads (/sd/config/bt_pads.txt; same Settings screen); lx_bt.c fans
                           Bluedroid's single GAP BLE / GATTC callbacks out to slots. DevLink `bt` (papp_dev.py bt status|scan|
                           pair|speaker..) = test aid; -DLX_BT_TESTPAD=1 build = board poses as a BLE pad (lx_bt_testpad.c).
@@ -113,7 +119,9 @@ components/lx_common/     crc32, launcher version; lx_zip = zipped ROMs (central
 components/lx_gfx/        software drawing + 8x16 font for launcher screens (rotation-aware)
 components/lx_comp/       compositor: app surfaces → PPA scale/rotate → panel; launcher screens draw via it;
                           present is async with 2 buffers (task "lx_present" scales + flips while the app runs;
-                          present_ext copies the app's frame into the spare buffer first), synchronous with 1 buffer
+                          present_ext copies the app's frame into the spare buffer first), synchronous with 1 buffer;
+                          HOME menu "Show FPS" (/sd/config/show_fps.txt) = the app's presents per second drawn into the panel
+                          framebuffer after the PPA (lx_gfx, cache lines of those rows dropped first), nothing when off
 components/lx_audio/      audio engine: per-stream rings → resample → mix → BSP codec (fixed rate)
 components/lx_ui/         launcher-drawn screens for apps: content browser (pick_file; PAPP_PICK_FILES_F = file manager mode: reopens on its last pick until reboot (apps/files: Files, "Open with <app>" = UI v5 open_app by extension or ROM folder); <root>/gamenames.txt "mslug=Metal Slug" = the
                           names shown, sorted and searched: the Neo Geo set, SDcard/roms/neogeo, downloaded by the Store) + message box; UI v4 wifi() = Wi-Fi picker
