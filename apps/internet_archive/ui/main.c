@@ -1,8 +1,5 @@
 #include "pax_wifi_settings.h"
 #include "pax_wifi_scan.h"
-#include "pax_bluetooth_panel.h"
-#include "pax_c6_update.h"
-#include "pax_firmware_update.h"
 #include "rom_profiles.h"
 /*
  * launcher_ui — phase 2 LVGL PAX.
@@ -55,8 +52,8 @@
 #define LIST_BYTES     8192
 #define REMOTE_BYTES   524288 /* larger IA folder indexes can contain thousands of rows */
 #define DETAIL_TEXT_BYTES 1024
-#define FAVORITES_FILE "/sd/roms/pax/.launcher_ui_favorites"
-#define BACKGROUND_PREF_FILE "/sd/roms/pax/.launcher_ui_background"
+#define FAVORITES_FILE "/sd/config/internet_archive_favorites.txt"
+#define BACKGROUND_PREF_FILE "/sd/config/internet_archive_background.txt"
 #define ARCHIVE_COLLECTION_FILE "/sd/config/internet_archive_collection.txt"
 #define ARCHIVE_COLLECTION_LEGACY_FILE "/sd/roms/pax/.launcher_ui_archive_collection"
 #define ARCHIVE_QUEUE_FILE "/sd/config/internet_archive_download_queue.txt"
@@ -65,19 +62,19 @@
 #define ARCHIVE_LOGIN_LEGACY_FILE "/sd/roms/pax/.launcher_ui_archive_login"
 #define ARCHIVE_S3_KEYS_FILE "/sd/config/internet_archive_s3.txt"
 #define ARCHIVE_S3_KEYS_LEGACY_FILE "/sd/roms/pax/.launcher_ui_archive_s3"
-#define APP_DETAILS_PREF_FILE "/sd/roms/pax/.launcher_ui_app_details"
-#define DETAIL_COVER_TEMP_SD "/sd/roms/pax/.launcher_ui_detail_cover.png"
-#define DETAIL_COVER_TEMP_USB "/usb0/roms/pax/.launcher_ui_detail_cover.png"
+#define APP_DETAILS_PREF_FILE "/sd/config/internet_archive_details.txt"
+#define DETAIL_COVER_TEMP_SD "/sd/launcher/internet_archive_cover.png"
+#define DETAIL_COVER_TEMP_USB "/usb/.internet_archive_cover.png"
 #define DEFAULT_ARCHIVE_COLLECTION "open_source_software"
 #define MAX_BACKGROUNDS 32
 #define SETTINGS_FOCUS_COUNT 41
-#define TOOLTIPS_PREF_FILE "/sd/roms/pax/.launcher_ui_tooltips"
-#define LIST_PREF_FILE "/sd/roms/pax/.launcher_ui_list_view"
+#define TOOLTIPS_PREF_FILE "/sd/config/internet_archive_tooltips.txt"
+#define LIST_PREF_FILE "/sd/config/internet_archive_list_view.txt"
 #define LIST_LABEL_BYTES (NAME_BYTES + 120)
 #define DETAIL_ACTION_COUNT 5
 #define DETAIL_ACTIONS_DEFAULT 4
 #define RECIPE_APP_ID "tool.recipe"
-#define VGE_EDITOR_PAPP "/sd/apps/Tools/vgedit/vgedit.papp"
+#define TEXT_EDITOR_APP_ID "tool.muedit"
 #define MEDIA_PLAYER_APP_ID "tool.player"
 #define MAX_ROM_CHOICES 128
 #define ROM_PICKER_VISIBLE_ROWS 6
@@ -292,18 +289,6 @@ static int update_wifi_picker_on_host(void *unused);
 static lv_obj_t *g_network_extra_labels[4];
 static char g_search_before_settings_edit[sizeof(g_search_text)];
 static char g_settings_message[128];
-static char g_c6_source[512] = "board-recommended";
-static char g_c6_checked_source[512];
-static pax_c6_status_t g_c6_status;
-static bool g_c6_available;
-static lv_obj_t *g_c6_labels[4];
-static pax_firmware_status_t g_firmware_status;
-static bool g_firmware_available, g_firmware_confirm;
-static uint64_t g_firmware_confirm_build;
-static uint32_t g_firmware_last_state = UINT32_MAX;
-static lv_obj_t *g_firmware_labels[3];
-static lv_obj_t *g_c6_progress;
-static uint32_t g_c6_last_state;
 static int g_keyboard_focus;
 static int g_toolbar_focus = -1;
 static int g_pending_key;
@@ -1904,7 +1889,7 @@ static bool archive_extension_supported(const char *name)
     ".a26", ".a78", ".lnx", ".ws", ".wsc", ".ngp", ".ngc", ".rom", ".iso",
     ".cue", ".chd", ".adf", ".dsk", ".woz", ".wad", ".pak", ".grp", ".mix",
     /* Keep these aligned with archive_content_app_for_path() so ordinary
-     * Archive.org folders can expose files that open in VGE or Media Player. */
+     * Archive.org folders can expose files that open in muEdit or Media Player. */
     ".txt", ".text", ".md", ".markdown", ".rst", ".csv", ".json", ".xml", ".html", ".htm",
     ".css", ".js", ".log", ".ini", ".cfg", ".yaml", ".yml", ".nfo",
     ".mp4", ".mov", ".m4v", ".m4a", ".mp3", ".aac"
@@ -2398,7 +2383,7 @@ static bool detail_file_exists(const char *path)
         append_text(primary, sizeof(primary), profile->id);
         append_text(primary, sizeof(primary), "/");
         if (strcmp(folder, primary) != 0) continue;
-        const char *roots[] = {"/sd/roms/", "/usb0/roms/"};
+        const char *roots[] = {"/sd/roms/", "/usb/roms/"};
         for (size_t root = 0; root < sizeof(roots) / sizeof(roots[0]); ++root) {
           copy_text(primary, sizeof(primary), roots[root]);
           append_text(primary, sizeof(primary), profile->id);
@@ -2532,7 +2517,7 @@ static bool extract_relative_path_valid(const char *path)
 static bool extract_target_path_valid(const char *path)
 {
   if (path == NULL ||
-      !(has_prefix(path, "/sd/roms/") || has_prefix(path, "/usb0/roms/")))
+      !(has_prefix(path, "/sd/roms/") || has_prefix(path, "/usb/roms/")))
     return false;
   for (const char *p = path; *p; ++p) {
     if (*p == '\\') return false;
@@ -2546,7 +2531,7 @@ static bool extract_target_path_valid(const char *path)
 static bool extract_archive_dir_valid(const char *path)
 {
   if (path == NULL ||
-      !(has_prefix(path, "/sd/roms/") || has_prefix(path, "/usb0/roms/")))
+      !(has_prefix(path, "/sd/roms/") || has_prefix(path, "/usb/roms/")))
     return false;
   for (const char *p = path; *p; ++p) {
     if (*p == '\\') return false;
@@ -3710,7 +3695,7 @@ static const pax_rom_profile_t *archive_profile_for_record(int index)
 }
 
 /* Map downloaded documents and media to installed PAPP2 viewers. Keep this
- * extension list aligned with VGE Editor and Media Player support. */
+ * extension list aligned with muEdit and Media Player support. */
 static bool archive_content_app_for_path(const char *path, char *app, size_t app_capacity)
 {
   if (path == NULL || app == NULL || app_capacity == 0) return false;
@@ -3731,7 +3716,7 @@ static bool archive_content_app_for_path(const char *path, char *app, size_t app
   };
   for (size_t i = 0; i < sizeof(text_extensions) / sizeof(text_extensions[0]); ++i) {
     if (strcmp(normalized, text_extensions[i]) == 0) {
-      copy_text(app, app_capacity, VGE_EDITOR_PAPP);
+      copy_text(app, app_capacity, TEXT_EDITOR_APP_ID);
       return true;
     }
   }
@@ -4613,7 +4598,7 @@ static bool detail_package_present(const char *name, char *path, size_t capacity
   }
   safe_name[used] = '\0';
   if (used == 0) return false;
-  const char *roots[] = {"/sd/roms/pax/", "/usb0/roms/pax/"};
+  const char *roots[] = {"/sd/roms/pax/", "/usb/roms/pax/"};
   for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
     char candidate[PATH_BYTES];
     copy_text(candidate, sizeof(candidate), roots[i]);
@@ -4771,7 +4756,7 @@ static int cover_job(void *argument)
 {
   CoverJob *job=argument;
   const char *temporary_paths[2] = {DETAIL_COVER_TEMP_SD, DETAIL_COVER_TEMP_USB};
-  if (job->path != NULL && has_prefix(job->path, "/usb0/")) {
+  if (job->path != NULL && has_prefix(job->path, "/usb/")) {
     temporary_paths[0] = DETAIL_COVER_TEMP_USB;
     temporary_paths[1] = DETAIL_COVER_TEMP_SD;
   }
@@ -5394,7 +5379,7 @@ static void load_network_url(void)
 {
   char value[PATH_BYTES],mode[16];
   if(read_small_file(PAX_SUPPLY_AUTO_FILE,mode,sizeof(mode)))g_network_auto=strncmp(mode,"manual",6)!=0;
-  if(read_small_file("/sd/roms/pax/.launcher_ui_network_url.txt",value,sizeof(value)))
+  if(read_small_file("/sd/config/internet_archive_network_url.txt",value,sizeof(value)))
     (void)normalize_network_url(value,g_network_url,sizeof(g_network_url));
 }
 static bool save_network_url(const char *value)
@@ -5402,7 +5387,7 @@ static bool save_network_url(const char *value)
   char normalized[PATH_BYTES];
   if(!normalize_network_url(value,normalized,sizeof(normalized)))return false;
   if(!g_svc->file_open || !g_svc->file_write || !g_svc->file_close)return false;
-  void *f=g_svc->file_open("/sd/roms/pax/.launcher_ui_network_url.txt","wb");if(!f)return false;
+  void *f=g_svc->file_open("/sd/config/internet_archive_network_url.txt","wb");if(!f)return false;
   size_t n=strlen(normalized);bool saved=g_svc->file_write(normalized,1,n,f)==n;
   saved=g_svc->file_close(f)==0 && saved;
   if(saved)copy_text(g_network_url,sizeof(g_network_url),normalized);
@@ -5428,71 +5413,6 @@ static void discover_supply_server(void)
       (void)save_network_url(result.url);copy_text(g_network_url,sizeof(g_network_url),result.url);
     }
   }
-}
-static void refresh_c6_status(void) {
-  g_c6_available=false;
-  void *f=g_svc->file_open ? g_svc->file_open(PAX_C6_UPDATE_FILE,"rb") : NULL;
-  if(f){pax_c6_status_t state={0};size_t n=g_svc->file_read(&state,1,sizeof(state),f);g_svc->file_close(f);
-    if(n==sizeof(state) && state.magic==PAX_C6_UPDATE_MAGIC){state.message[sizeof(state.message)-1]=0;g_c6_status=state;g_c6_available=true;}
-  }
-}
-static void request_c6_update(uint32_t command) {
-  if(mutations_busy()){copy_text(g_settings_message,sizeof(g_settings_message),"Wait for the active transfer before updating C6");return;}
-  pax_c6_request_t request={0};request.magic=PAX_C6_UPDATE_MAGIC;request.command=command;
-  memcpy(request.source,g_c6_source,sizeof(request.source));
-  void *f=g_svc->file_open ? g_svc->file_open(PAX_C6_UPDATE_FILE,"wb") : NULL;
-  bool ok=false;
-  if(f){ok=g_svc->file_write(&request,1,sizeof(request),f)==sizeof(request);ok=g_svc->file_close(f)==0 && ok;}
-  if(!ok)copy_text(g_settings_message,sizeof(g_settings_message),"C6 request rejected; check firmware first, or update P4 firmware");
-  if(ok && command==PAX_C6_PREPARE)copy_text(g_c6_checked_source,sizeof(g_c6_checked_source),g_c6_source);
-  refresh_c6_status();
-}
-
-static bool consume_c6_action(void)
-{
-  if(g_open_index!=-71 && g_open_index!=-72)return false;
-  uint32_t command=g_open_index==-71 ? PAX_C6_PREPARE : PAX_C6_INSTALL;
-  g_open_index=-1;
-  request_c6_update(command);
-  return true;
-}
-
-static void refresh_firmware_status(void)
-{
-  g_firmware_available=false;
-  void *f=g_svc->file_open ? g_svc->file_open(PAX_FIRMWARE_FILE,"rb") : NULL;
-  if(f){pax_firmware_status_t state={0};size_t n=g_svc->file_read(&state,1,sizeof(state),f);g_svc->file_close(f);
-    if(n==sizeof(state) && state.magic==PAX_FIRMWARE_MAGIC){
-      state.message[sizeof(state.message)-1]=0;state.profile[sizeof(state.profile)-1]=0;
-      g_firmware_status=state;g_firmware_available=true;
-    }
-  }
-  if(!g_firmware_available || g_firmware_status.state!=PAX_FIRMWARE_AVAILABLE ||
-     g_firmware_confirm_build!=g_firmware_status.latest_build)g_firmware_confirm=false;
-}
-static bool consume_firmware_action(void)
-{
-  if(g_open_index!=-73 && g_open_index!=-74)return false;
-  uint32_t command=g_open_index==-73 ? PAX_FIRMWARE_CHECK : PAX_FIRMWARE_INSTALL;
-  g_open_index=-1;
-  refresh_firmware_status();
-  if(mutations_busy() || (g_c6_available && (g_c6_status.state==PAX_C6_BUSY || g_c6_status.state==PAX_C6_REBOOTING))){
-    copy_text(g_settings_message,sizeof(g_settings_message),"Wait for the active transfer before updating firmware");return true;
-  }
-  if(command==PAX_FIRMWARE_INSTALL && !g_firmware_confirm){
-    g_firmware_confirm=g_firmware_available && g_firmware_status.state==PAX_FIRMWARE_AVAILABLE;
-    g_firmware_confirm_build=g_firmware_status.latest_build;
-    copy_text(g_settings_message,sizeof(g_settings_message),"Tap CONFIRM & RESTART to install. Settings and SD files are kept. Keep power connected.");
-    return true;
-  }
-  pax_firmware_request_t request={0};request.magic=PAX_FIRMWARE_MAGIC;request.command=command;
-  request.expected_build=g_firmware_confirm_build;
-  void *f=g_svc->file_open ? g_svc->file_open(PAX_FIRMWARE_FILE,"wb") : NULL;
-  bool ok=false;
-  if(f){ok=g_svc->file_write(&request,1,sizeof(request),f)==sizeof(request);ok=g_svc->file_close(f)==0 && ok;}
-  g_firmware_confirm=false;
-  if(!ok)copy_text(g_settings_message,sizeof(g_settings_message),"Firmware request rejected. Check for updates first; older firmware needs a one-time upgrade.");
-  refresh_firmware_status();return true;
 }
 
 static void refresh_wifi_settings(bool load)
@@ -5563,19 +5483,6 @@ static void poll_controller_setup(void){
  ControllerRead read={0};read.result=io_run(controller_read_job,&read);
  (void)g_svc->ui_call_sync(controller_tick_on_host,&read,1000);
 }
-static int bluetooth_read(pax_bluetooth_status_t *out) {
- void *file=g_svc->file_open(PAX_BLUETOOTH_FILE,"rb");if(!file)return -1;
- size_t n=g_svc->file_read(out,1,sizeof(*out),file);g_svc->file_close(file);return n==sizeof(*out)?0:-1;
-}
-static int bluetooth_write(const pax_bluetooth_request_t *request) {
- void *file=g_svc->file_open(PAX_BLUETOOTH_FILE,"wb");if(!file)return -1;
- size_t n=g_svc->file_write(request,1,sizeof(*request),file);int result=g_svc->file_close(file);return n==sizeof(*request) && result==0 ? 0:-1;
-}
-static int bluetooth_key_on_host(void *key){pax_bt_panel_key((int)(intptr_t)key);return 0;}
-static int bluetooth_open_on_host(void *unused) {
- (void)unused;lv_display_t *saved=lv_display_get_default();lv_display_set_default(g_display);
- pax_bluetooth_panel_backend_t backend={bluetooth_read,bluetooth_write};pax_bt_panel_open(backend);lv_display_set_default(saved);return 0;
-}
 static void request_wifi_scan(void)
 {
   if(mutations_busy() || g_wifi_scan.state==1)return;
@@ -5621,7 +5528,7 @@ static void load_themes(void)
 {
   g_theme_count=PAX_THEME_PRESETS;g_theme=pax_theme_presets[0];g_theme_index=0;
   memcpy(g_themes,pax_theme_presets,sizeof(pax_theme_presets));
-  if(g_svc->file_mkdir)(void)g_svc->file_mkdir(PAX_THEME_FOLDER);
+
   if(g_svc->file_list_dir){
     int entries=g_svc->file_list_dir(PAX_THEME_FOLDER,g_listing,sizeof(g_listing));
     char *entry=g_listing;
@@ -5719,7 +5626,7 @@ static void load_backgrounds(void)
   g_background_index = -1;
   for (int i = 0; i < MAX_BACKGROUNDS; i++) g_background_paths[i][0] = '\0';
   add_background_folder("/sd/backgrounds/");
-  add_background_folder("/usb0/backgrounds/");
+  add_background_folder("/usb/backgrounds/");
   char preferred[PATH_BYTES];
   bool preferred_none = false;
   if (read_small_file(BACKGROUND_PREF_FILE, preferred, sizeof(preferred))) {
@@ -5805,9 +5712,9 @@ static int storage_scan_job(void *argument)
   StorageSnapshot *job=argument;
   static char listing[LIST_BYTES]; /* private to the sole I/O worker */
   static const char *const app_dirs[PAX_STORAGE_COUNT] = {
-    "/sd/roms/pax/", "/usb0/roms/pax/"
+    "/sd/roms/pax/", "/usb/roms/pax/"
   };
-  static const char *const root_dirs[PAX_STORAGE_COUNT] = {"/sd/", "/usb0/"};
+  static const char *const root_dirs[PAX_STORAGE_COUNT] = {"/sd/", "/usb/"};
   for (int storage = 0; storage < PAX_STORAGE_COUNT; storage++) {
     if(__atomic_load_n(&g_io_cancel,__ATOMIC_ACQUIRE))return -2;
     job->count[storage] = 0;
@@ -5885,7 +5792,6 @@ static void poll_settings_connection(void)
   pax_wifi_status_t previous_wifi=g_wifi_status;bool previous_available=g_wifi_available;
   refresh_network_live(false);
   refresh_wifi_settings(false);
-  refresh_c6_status();
   bool changed=memcmp(&previous_live,&g_network_live,sizeof(g_network_live)) ||
     memcmp(&previous_config,&g_network_config,sizeof(g_network_config)) ||
     memcmp(&previous_wifi,&g_wifi_status,sizeof(g_wifi_status)) || previous_available!=g_wifi_available;
@@ -6120,7 +6026,7 @@ static void load_apps(void)
     load_favorites_as_catalog();
   } else if (g_source == SOURCE_STORAGE) {
     add_folder_entries("/sd/roms/pax/");
-    add_folder_entries("/usb0/roms/pax/");
+    add_folder_entries("/usb/roms/pax/");
   } else if (g_source == SOURCE_ARCHIVE) {
     archive_load_current();
   } else {
@@ -6344,7 +6250,7 @@ static void rom_picker_load_games(const char *app_path)
   append_text(folder, sizeof(folder), g_rom_picker_profile->id);
   append_text(folder, sizeof(folder), "/");
   rom_picker_add_folder(folder, "SD  ");
-  copy_text(folder, sizeof(folder), "/usb0/roms/");
+  copy_text(folder, sizeof(folder), "/usb/roms/");
   append_text(folder, sizeof(folder), g_rom_picker_profile->id);
   append_text(folder, sizeof(folder), "/");
   rom_picker_add_folder(folder, "USB ");
@@ -6355,7 +6261,7 @@ static void rom_picker_load_games(const char *app_path)
     append_text(folder, sizeof(folder), pax_rom_aliases[i].folder);
     append_text(folder, sizeof(folder), "/");
     rom_picker_add_folder(folder, "SD  ");
-    copy_text(folder, sizeof(folder), "/usb0/roms/");
+    copy_text(folder, sizeof(folder), "/usb/roms/");
     append_text(folder, sizeof(folder), pax_rom_aliases[i].folder);
     append_text(folder, sizeof(folder), "/");
     rom_picker_add_folder(folder, "USB ");
@@ -6700,86 +6606,8 @@ static int usb_text_on_host(void *unused)
   return 0;
 }
 
-static uint32_t c6_progress_percent(const pax_c6_status_t *status)
-{
-  uint64_t percent=status->total ? (uint64_t)status->done*100U/status->total : 0;
-  return percent>100 ? 100 : (uint32_t)percent;
-}
-
 /* Refresh independently of focus changes so a long verification keeps
  * updating the bar without rebuilding or closing the Settings page. */
-static int update_c6_progress_on_host(void *unused)
-{
-  (void)unused;
-  if(!g_settings_mode || !g_c6_progress)return 0;
-  refresh_c6_status();
-  for(int i=0;i<3;i++)if(g_settings_focus_widgets[31+i]){
-    bool enabled=!mutations_busy() && g_c6_available && g_c6_status.state!=PAX_C6_BUSY && g_c6_status.state!=PAX_C6_REBOOTING;
-    if(i==2)enabled=enabled && g_c6_status.state==PAX_C6_READY && strcmp(g_c6_source,g_c6_checked_source)==0;
-    if(enabled)lv_obj_clear_state(g_settings_focus_widgets[31+i],LV_STATE_DISABLED);else lv_obj_add_state(g_settings_focus_widgets[31+i],LV_STATE_DISABLED);
-  }
-  if(g_c6_labels[0])lv_label_set_text(g_c6_labels[0],g_c6_source);
-  if(g_c6_labels[1])lv_label_set_text(g_c6_labels[1],g_c6_available && g_c6_status.state==PAX_C6_BUSY ? "WORKING..." : "CHECK FIRMWARE");
-  if(g_c6_progress){
-    uint32_t percent=c6_progress_percent(&g_c6_status);
-    lv_bar_set_value(g_c6_progress,(int)percent,LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(g_c6_progress,lv_color_hex(g_c6_status.state==PAX_C6_ERROR ? COL_ERROR : COL_ACCENT),LV_PART_INDICATOR);
-  }
-  if(g_c6_labels[3]){
-    char text[220];copy_text(text,sizeof(text),g_c6_available ? g_c6_status.message : "Requires P4 ESP-Hosted firmware");
-    append_text(text,sizeof(text)," | ");
-    if(g_c6_status.total){append_uint(text,sizeof(text),c6_progress_percent(&g_c6_status));append_text(text,sizeof(text),"% | ");}
-    append_uint(text,sizeof(text),g_c6_status.done);append_text(text,sizeof(text)," / ");append_uint(text,sizeof(text),g_c6_status.total);append_text(text,sizeof(text)," bytes");
-    lv_label_set_text(g_c6_labels[3],text);
-  }
-  if(g_c6_available && g_c6_status.state==PAX_C6_BUSY && g_c6_last_state!=PAX_C6_BUSY && g_c6_labels[3])
-    lv_obj_scroll_to_view(g_c6_labels[3],LV_ANIM_OFF);
-  g_c6_last_state=g_c6_status.state;
-  return 0;
-}
-
-static int update_firmware_on_host(void *unused)
-{
-  (void)unused;
-  if(!g_settings_mode || !g_firmware_labels[2])return 0;
-  refresh_firmware_status();
-  bool idle=g_firmware_available && g_firmware_status.profile[0] &&
-    g_firmware_status.state!=PAX_FIRMWARE_CHECKING &&
-    !(g_firmware_status.state>=PAX_FIRMWARE_WAITING && g_firmware_status.state<=PAX_FIRMWARE_REBOOTING);
-  for(int i=0;i<2;i++)if(g_settings_focus_widgets[34+i]){
-    bool enabled=idle && !mutations_busy() && (i==0 || g_firmware_status.state==PAX_FIRMWARE_AVAILABLE);
-    if(enabled)lv_obj_clear_state(g_settings_focus_widgets[34+i],LV_STATE_DISABLED);
-    else lv_obj_add_state(g_settings_focus_widgets[34+i],LV_STATE_DISABLED);
-  }
-  if(g_firmware_labels[0])lv_label_set_text(g_firmware_labels[0],g_firmware_status.state==PAX_FIRMWARE_CHECKING ? "CHECKING..." : "CHECK FOR UPDATES");
-  if(g_firmware_labels[1])lv_label_set_text(g_firmware_labels[1],g_firmware_confirm ? "CONFIRM & RESTART" : "INSTALL UPDATE");
-  char text[512];
-  if(g_firmware_available){
-    copy_text(text,sizeof(text),g_firmware_status.profile);append_text(text,sizeof(text)," | Installed version: ");
-    for(int i=0;i<2;i++){
-      uint64_t build=i ? g_firmware_status.latest_build : g_firmware_status.installed_build;
-      if(i){if(!build)break;append_text(text,sizeof(text),"\nLatest published version: ");}
-      if(!build)append_text(text,sizeof(text),"local build (unversioned)");
-      else {
-        append_text(text,sizeof(text),"build ");
-        char digits[21];size_t count=0;
-        do{digits[count++]=(char)('0'+build%10);build/=10;}while(build && count<20);
-        while(count){char digit[2]={digits[--count],0};append_text(text,sizeof(text),digit);}
-      }
-    }
-    append_text(text,sizeof(text),"\n");
-    if(g_firmware_status.state==PAX_FIRMWARE_CURRENT)append_text(text,sizeof(text),
-      g_firmware_status.installed_build==g_firmware_status.latest_build ? "You are on the latest version. " : "No newer version available. ");
-    append_text(text,sizeof(text),g_firmware_confirm ?
-      "Tap CONFIRM & RESTART to install. Settings and SD files are kept. Keep power connected." : g_firmware_status.message);
-  }else copy_text(text,sizeof(text),"Requires a one-time P4 firmware upgrade to enable GitHub updates");
-  lv_label_set_text(g_firmware_labels[2],text);
-  if(g_firmware_status.state!=g_firmware_last_state &&
-     (g_firmware_status.state==PAX_FIRMWARE_CHECKING || g_firmware_last_state==PAX_FIRMWARE_CHECKING))
-    lv_obj_scroll_to_view(g_firmware_labels[2],LV_ANIM_OFF);
-  g_firmware_last_state=g_firmware_status.state;
-  return 0;
-}
 
 static void update_clock_label(void)
 {
@@ -7181,7 +7009,7 @@ static void begin_network_edit(int field)
                    field == 1 ? g_network_config.netmask :
                    field == 2 ? g_network_config.gateway : g_network_config.dns;
   if(field<4)ipv4_to_text(value,g_search_text,sizeof(g_search_text));
-  else copy_text(g_search_text,sizeof(g_search_text),field==4 ? (g_network_auto ? "auto" : g_network_url) : field==5 ? g_wifi_ssid : field==6 ? g_wifi_password : g_c6_source);
+  else copy_text(g_search_text,sizeof(g_search_text),field==4 ? (g_network_auto ? "auto" : g_network_url) : field==5 ? g_wifi_ssid : g_wifi_password);
   g_network_edit_field = field;
   g_keyboard_focus = 0;
   g_keyboard_open = true;
@@ -7190,7 +7018,7 @@ static void begin_network_edit(int field)
 
 static bool commit_network_edit(void)
 {
-  if (g_network_edit_field < 0 || g_network_edit_field > 7) return false;
+  if (g_network_edit_field < 0 || g_network_edit_field > 6) return false;
   uint32_t address = 0;
   const int field = g_network_edit_field;
   bool valid=false;
@@ -7200,7 +7028,6 @@ static bool commit_network_edit(void)
     copy_text(g_settings_message,sizeof(g_settings_message),valid ? (g_network_auto ? "Automatic PAX Supply discovery enabled; open LAN" : "Manual PAX Supply URL saved on SD") : "Enter auto for discovery or an HTTP(S) URL; SD is required to save");
   }
   else if(field==5){g_wifi_needs_password=false;valid=strlen(g_search_text)>0 && strlen(g_search_text)<sizeof(g_wifi_ssid);if(valid)copy_text(g_wifi_ssid,sizeof(g_wifi_ssid),g_search_text);copy_text(g_settings_message,sizeof(g_settings_message),valid ? "Wi-Fi name staged; choose APPLY WI-FI" : "Wi-Fi name must be 1-32 bytes");}
-  else if(field==7){valid=strlen(g_search_text)>0 && strlen(g_search_text)<sizeof(g_c6_source);if(valid)copy_text(g_c6_source,sizeof(g_c6_source),g_search_text);copy_text(g_settings_message,sizeof(g_settings_message),valid ? "C6 source staged; only the board-approved image hash is accepted" : "Firmware path or URL required");}
   else if(field==6){valid=strlen(g_search_text)<sizeof(g_wifi_password);if(valid){copy_text(g_wifi_password,sizeof(g_wifi_password),g_search_text);g_wifi_password_changed=true;}copy_text(g_settings_message,sizeof(g_settings_message),valid ? "Password staged; choose APPLY WI-FI (blank means open network)" : "Password is too long");}
   else valid=ipv4_from_text(g_search_text,&address);
   if (field<4 && valid) {
@@ -7723,7 +7550,7 @@ static void sync_search_context(void)
     copy_text(search_placeholder, sizeof(search_placeholder), "Archive S3 secret key");
   else if (g_settings_mode && g_archive_startup_edit_active)
     copy_text(search_placeholder, sizeof(search_placeholder), "Archive.org folder URL; blank disables");
-  if(g_settings_mode && g_network_edit_field>=4)copy_text(search_placeholder,sizeof(search_placeholder),g_network_edit_field==4 ? "auto or http://computer-ip:8000/" : g_network_edit_field==5 ? "Wi-Fi network name" : g_network_edit_field==6 ? "New Wi-Fi password; blank for open" : "C6 .bin: /sd/firmware/... or https://...");
+  if(g_settings_mode && g_network_edit_field>=4)copy_text(search_placeholder,sizeof(search_placeholder),g_network_edit_field==4 ? "auto or http://computer-ip:8000/" : g_network_edit_field==5 ? "Wi-Fi network name" : "New Wi-Fi password; blank for open");
   lv_textarea_set_max_length(g_search_area,g_network_edit_field==5 ? 32 : g_network_edit_field==6 ? 64 : sizeof(g_search_text)-1);
   if(!lv_textarea_get_placeholder_text(g_search_area) || strcmp(lv_textarea_get_placeholder_text(g_search_area),search_placeholder))lv_textarea_set_placeholder_text(g_search_area, search_placeholder);
   if(strcmp(lv_textarea_get_text(g_search_area),g_search_text))lv_textarea_set_text(g_search_area, g_search_text);
@@ -8152,8 +7979,6 @@ static int update_selection_on_host(void *arg)
     const char *value=i==0 ? supply_value : i==1 ? g_wifi_ssid : i==2 ? (g_wifi_password_changed ? (g_wifi_password[0] ? "******** (staged)" : "Open network (staged)") : (g_wifi_available ? (g_wifi_status.password_set ? "******** (unchanged)" : "Open network") : "Firmware update needed")) : (!g_wifi_available ? "FIRMWARE UPDATE NEEDED" : g_wifi_status.status==1 ? "CONNECTING..." : g_wifi_status.status==-1 ? "FAILED; RESTORING WORKING WI-FI" : g_wifi_status.status==-2 ? "NOT CONNECTED; CHECK NAME/PASSWORD, THEN RETRY" : "APPLY WI-FI");
     label_text_changed(g_network_extra_labels[i],value);
   }
-  (void)update_c6_progress_on_host(NULL);
-  (void)update_firmware_on_host(NULL);
   if (g_network_dhcp_label != NULL)
     label_text_changed(g_network_dhcp_label, g_network_config.dhcp_enabled ? "ON" : "OFF");
   if (g_network_status_label != NULL) {
@@ -8212,7 +8037,7 @@ static int update_selection_on_host(void *arg)
   }
   if (g_settings_message_label != NULL)
     label_text_changed(g_settings_message_label, g_settings_message);
-  if (g_settings_mode && !(g_c6_available && g_c6_status.state==PAX_C6_BUSY)) {
+  if (g_settings_mode) {
     lv_obj_t *focused = g_settings_focus >= 0 && g_settings_focus < SETTINGS_FOCUS_COUNT ?
                         g_settings_focus_widgets[g_settings_focus] : NULL;
     if (focused != NULL && g_last_settings_focus!=g_settings_focus){lv_obj_scroll_to_view(focused, LV_ANIM_OFF);g_last_settings_focus=g_settings_focus;}
@@ -8724,11 +8549,7 @@ static int build_ui_on_host(void *arg)
   g_network_dhcp_button = NULL;
   g_network_dhcp_label = NULL;
   g_network_apply_button = NULL;
-  for(int i=0;i<4;i++){g_network_extra_labels[i]=NULL;g_c6_labels[i]=NULL;}
-  for(int i=0;i<3;i++)g_firmware_labels[i]=NULL;
-  g_firmware_confirm=false;
-  g_firmware_last_state=UINT32_MAX;
-  g_c6_progress=NULL;
+  for(int i=0;i<4;i++){g_network_extra_labels[i]=NULL;}
   g_settings_message_label = NULL;
   for (int i = 0; i < SETTINGS_FOCUS_COUNT; i++) g_settings_focus_widgets[i] = NULL;
   g_archive_auth_status_label = NULL;
@@ -10248,7 +10069,6 @@ static int teardown_ui_on_host(void *arg)
 {
   controller_close();
   (void)arg;
-  pax_bt_panel_close();
   tooltip_reset();g_tooltips_value=NULL;
   if (g_indev != NULL) {
     lv_indev_delete(g_indev);
@@ -10295,11 +10115,7 @@ static int teardown_ui_on_host(void *arg)
   g_network_dhcp_button = NULL;
   g_network_dhcp_label = NULL;
   g_network_apply_button = NULL;
-  for(int i=0;i<4;i++){g_network_extra_labels[i]=NULL;g_c6_labels[i]=NULL;}
-  for(int i=0;i<3;i++)g_firmware_labels[i]=NULL;
-  g_firmware_confirm=false;
-  g_firmware_last_state=UINT32_MAX;
-  g_c6_progress=NULL;
+  for(int i=0;i<4;i++){g_network_extra_labels[i]=NULL;}
   g_settings_message_label = NULL;
   for (int i = 0; i < SETTINGS_FOCUS_COUNT; i++) g_settings_focus_widgets[i] = NULL;
   for (int i = 0; i < 4; i++) g_network_value_labels[i] = NULL;
@@ -10378,13 +10194,6 @@ static bool poll_controller(void)
   const bool toolbar_was_active = g_toolbar_focus >= 0;
   if(controller_root){
     for(int i=0;i<PAX_INPUT_MAX;i++)g_pad_last[i]=pad.values[i]!=0;
-    return false;
-  }
-  if(pax_bt_panel_root){
-    int key=up_pressed ? 153 : down_pressed ? 155 : left_pressed ? 156 : right_pressed ? 154 : (a && !g_pad_last[PAX_INPUT_A]) ? 13 : (b && !g_pad_last[PAX_INPUT_B]) ? 27 : 0;
-    if(key)(void)g_svc->ui_call_sync(bluetooth_key_on_host,(void *)(intptr_t)key,1000);
-    for(int i=0;i<PAX_INPUT_MAX;i++)g_pad_last[i]=pad.values[i]!=0;
-    g_pad_last[PAX_INPUT_A]=a;g_pad_last[PAX_INPUT_B]=b;
     return false;
   }
   if (g_archive_queue_open) {
@@ -10685,9 +10494,6 @@ static bool poll_controller(void)
       else g_list_file_details=!g_list_file_details;
       g_open_index=-48;
     }
-    if(a && !g_pad_last[PAX_INPUT_A] && g_settings_focus>=34 && g_settings_focus<=35)g_open_index=-73-(g_settings_focus-34);
-    if(a && !g_pad_last[PAX_INPUT_A] && g_settings_focus>=31 && g_settings_focus<=33)g_open_index=-70-(g_settings_focus-31);
-    if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 38) g_open_index=-82;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 37) g_open_index=-75;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 21) g_open_index = -9;
     if ((b && !g_pad_last[PAX_INPUT_B]) || (x && !g_pad_last[PAX_INPUT_X]) || l3) {
@@ -11173,8 +10979,6 @@ int app_entry(const internet_archive_services_t *svc)
       if(g_open_index!=-1)break;
       const bool keyboard_changed = poll_usb_keyboard();
       const bool selection_changed = poll_controller();
-      if(consume_c6_action())(void)svc->ui_call_sync(update_c6_progress_on_host,NULL,1000);
-      if(consume_firmware_action())(void)svc->ui_call_sync(update_firmware_on_host,NULL,1000);
       const int wheel = __atomic_exchange_n(&g_mouse_wheel_pending, 0, __ATOMIC_ACQ_REL);
       if (wheel != 0)
         (void)svc->ui_call_sync(mouse_scroll_on_host, (void *)(intptr_t)wheel, 1000);
@@ -11204,8 +11008,6 @@ int app_entry(const internet_archive_services_t *svc)
       }
       if ((uint32_t)(now_ms - last_status_update_ms) >= 1000) {
         (void)svc->ui_call_sync(update_device_status_on_host, NULL, 1000);
-        (void)svc->ui_call_sync(update_c6_progress_on_host,NULL,1000);
-        (void)svc->ui_call_sync(update_firmware_on_host,NULL,1000);
         last_status_update_ms = now_ms;
       }
       refresh_pending_settings_scan();
@@ -11241,10 +11043,6 @@ int app_entry(const internet_archive_services_t *svc)
         svc->log_printf("launcher_ui: UI pump failed: %d\n",pump_result);
         break;
       }
-      /* C6 jobs are asynchronous. Consume their actions here rather than
-       * tearing down and recreating every LVGL object during verification. */
-      if(consume_c6_action())(void)svc->ui_call_sync(update_c6_progress_on_host,NULL,1000);
-      if(consume_firmware_action())(void)svc->ui_call_sync(update_firmware_on_host,NULL,1000);
       svc->delay_ms((int)g_next_handler_ms);
     }
 
@@ -11603,9 +11401,6 @@ int app_entry(const internet_archive_services_t *svc)
     if(!detail_mode && chosen==-83){
       (void)svc->ui_call_sync(controller_open_on_host,NULL,1000);wait_for_input_release();continue;
     }
-    if(!detail_mode && chosen==-82){
-      (void)svc->ui_call_sync(bluetooth_open_on_host,NULL,1000);wait_for_input_release();continue;
-    }
     if(!detail_mode && chosen==-80){
       request_wifi_scan();
       if(g_discard_io){chosen=g_open_index;g_open_index=-1;g_discard_io=false;goto dispatch_action;}
@@ -11621,9 +11416,6 @@ int app_entry(const internet_archive_services_t *svc)
       wait_for_input_release();continue;
     }
     if(!detail_mode && chosen<=-62 && chosen>=-64){begin_network_edit(4+(-62-chosen));wait_for_input_release();continue;}
-    if(!detail_mode && chosen==-70){begin_network_edit(7);wait_for_input_release();continue;}
-    if(!detail_mode && chosen==-71){request_c6_update(PAX_C6_PREPARE);wait_for_input_release();continue;}
-    if(!detail_mode && chosen==-72){request_c6_update(PAX_C6_INSTALL);wait_for_input_release();continue;}
     if(!detail_mode && chosen==-65){apply_wifi_settings();if(g_discard_io){chosen=g_open_index;g_open_index=-1;g_discard_io=false;goto dispatch_action;}wait_for_input_release();continue;}
     if (!detail_mode && chosen == -34) {
       g_network_config.dhcp_enabled = !g_network_config.dhcp_enabled;g_network_config_dirty=true;
@@ -11848,8 +11640,9 @@ int app_entry(const internet_archive_services_t *svc)
           papp_ui_message("Media Player required", "Install Media Player from the Store, then open this download again.");
       } else if (strncmp(g_archive_play_app, "emu.", 4) == 0) {
         (void)archive_offer_emulator_store(g_archive_play_app);
-      } else {
-        papp_ui_message("VGE Editor required", "Install VGE Editor at /sd/apps/Tools/vgedit/vgedit.papp, then open this download again.");
+      } else if (strcmp(g_archive_play_app, TEXT_EDITOR_APP_ID) == 0) {
+        if (papp_ui_open_store(TEXT_EDITOR_APP_ID) != PAPP_E_OK)
+          papp_ui_message("muEdit required", "Install muEdit from the Store, then open this download again.");
       }
     } else if (result != PAPP_E_OK) {
       papp_ui_message("Could not open download", "The selected app could not open this file. Check that the file format is supported.");

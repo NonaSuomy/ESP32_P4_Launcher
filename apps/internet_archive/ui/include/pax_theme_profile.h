@@ -6,8 +6,8 @@
 
 enum { PAX_THEME_BACKGROUND,PAX_THEME_PANEL,PAX_THEME_SELECTED,PAX_THEME_ACCENT,PAX_THEME_TEXT,PAX_THEME_MUTED,PAX_THEME_OK,PAX_THEME_WARN,PAX_THEME_ERROR,PAX_THEME_COLORS };
 typedef struct { char name[32];uint32_t colors[PAX_THEME_COLORS]; } pax_theme_profile_t;
-#define PAX_THEME_FILE "/sd/roms/pax/.launcher_ui_theme.json"
-#define PAX_THEME_FOLDER "/sd/roms/pax/themes"
+#define PAX_THEME_FILE "/sd/config/internet_archive_theme.json"
+#define PAX_THEME_FOLDER "/sd/config/internet_archive_themes"
 #define PAX_THEME_PRESETS 5
 static const char *const pax_theme_keys[PAX_THEME_COLORS]={"background","panel","selected","accent","text","muted","ok","warn","error"};
 static const pax_theme_profile_t pax_theme_presets[PAX_THEME_PRESETS]={

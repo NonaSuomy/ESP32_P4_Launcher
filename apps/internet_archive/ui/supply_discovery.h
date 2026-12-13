@@ -1,7 +1,7 @@
 #pragma once
 /* ABI-1 UDP discovery; all waits run on the cancellable catalog I/O worker. */
 #define PAX_SUPPLY_PORT 18732
-#define PAX_SUPPLY_AUTO_FILE "/sd/roms/pax/.launcher_ui_network_mode.txt"
+#define PAX_SUPPLY_AUTO_FILE "/sd/config/internet_archive_network_mode.txt"
 typedef struct {char url[256];} PaxSupplyResult;
 static bool pax_supply_reply(const unsigned char *packet,int length,uint32_t nonce,
                              uint32_t ip,char *url,size_t capacity)
