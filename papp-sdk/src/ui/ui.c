@@ -266,11 +266,11 @@ int ui_slider_value(int x, int w, int max, int tx)
 
 void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id)
 {
-    ui_progress(x, y, w, 8, value, max, col, C_BORDER);
+    ui_progress(x, y, w, 8, value, max, col, UI_C_BORDER);
     int kx = x + (max > 0 ? (int)((long)w * value / max) : 0);
     if (kx < x) kx = x;
     if (kx > x + w) kx = x + w;
-    ui_disc((float)kx, (float)y + 4, 14.0f, C_TEXT, 255);
+    ui_disc((float)kx, (float)y + 4, 14.0f, UI_C_TEXT, 255);
     ui_hit(x, y - 16, w, 40, id, UI_DRAG);
 }
 
@@ -282,10 +282,10 @@ void ui_list_draw(ui_list_t *l, const char *const *rows)
     int y = l->y - (l->scroll % l->row_h);
     for (int i = first; i < l->count && y < l->y + l->h; i++, y += l->row_h) {
         if (y + l->row_h > l->y) {
-            uint16_t bg = (i == l->selected) ? C_RAISED : C_PANEL;
+            uint16_t bg = (i == l->selected) ? UI_C_RAISED : UI_C_PANEL;
             ui_rrect(l->x, y + 2, l->w, l->row_h - 4, 6, bg);
             ui_text_l(ui_med, l->x + 16, y + l->row_h / 2, rows[i],
-                      (i == l->selected) ? C_TEXT : C_DIM);
+                      (i == l->selected) ? UI_C_TEXT : UI_C_DIM);
             ui_hit(l->x, y, l->w, l->row_h, l->base_id + i, UI_TAP);
         }
     }
@@ -325,9 +325,9 @@ bool ui_toast_draw(void)
     int w = ui_text_w(ui_med, s_toast) + 48;
     if (w > W - 40) w = W - 40;
     int x = (W - w) / 2, y = H - 72;
-    ui_rrect(x, y, w, 48, 12, C_PANEL);
+    ui_rrect(x, y, w, 48, 12, UI_C_PANEL);
     ui_clip_push(x + 12, y, w - 24, 48);
-    ui_text_c(ui_med, W / 2, y + 24, s_toast, C_TEXT);
+    ui_text_c(ui_med, W / 2, y + 24, s_toast, UI_C_TEXT);
     ui_clip_pop();
     return true;
 }
