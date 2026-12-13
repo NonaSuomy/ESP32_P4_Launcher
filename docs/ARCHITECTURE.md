@@ -301,7 +301,7 @@ function-pointer-table speed and no symbol strings on the device. `SYS.abi_versi
 | `SYS ` | 5 | System | ABI version, log, `time_us`, `delay_ms`, `exit_requested`, `board_id`; v2 `local_time`, v3 `utc_time`, v4 `chip_rev`, v5 `random` (hardware RNG) | always present |
 | `MEM ` | 3 | Memory | `alloc(size, caps, align)`, `realloc`, `free`, `free_size(caps)` | caps are **abstract**: `FAST` (internal), `DMA`, `LARGE` (PSRAM); v2 (launcher 0.29.1) `code_alloc` / `code_free` / `code_sync`: executable PSRAM for JITs (64 KB-aligned block mapped a second time with EXEC; the app writes code through the data address and runs it at the returned one after `code_sync` = cache write-back + I-cache invalidate + `fence.i`); since 0.29.2 `code_sync` also takes executable internal SRAM (the app's FAST region, e.g. a JIT's hot code buffer; older launchers return `PAPP_E_ARG`); leftover blocks are freed at exit |
 | `THRD` | 1 | Threads & sync | thread create/join/exit/self (stack size + location, `PAPP_PRIO_LOW/NORMAL/HIGH`, core), yield, TLS slot, `app_exit`, mutex (recursive or not), semaphore, queue | all tracked; at most 16 threads besides main; no event flags or timers (IRQ has hardware timers) |
-| `FS  ` | 2 | Files | open/close/read/write/seek/tell/size/remove/mkdir; v2 `stat`, `rename`, `rmdir`, `opendir`/`readdir`/`closedir` (8 open) | plain paths on the card, not sandboxed (§7.6); a missing `X.nes` opens from `X.zip`; handles closed at teardown |
+| `FS  ` | 3 | Files | open/close/read/write/seek/tell/size/remove/mkdir; v2 `stat`, `rename`, `rmdir`, `opendir`/`readdir`/`closedir` (8 open); v3 `space` | plain mount paths (`/sd`, `/usb`), not sandboxed (§7.6); a missing `X.nes` opens from `X.zip`; handles closed at teardown |
 | `DISP` | 5 | Display / compositor | `info()`, surface create/destroy (RGB565, scale mode, 1 or 2 buffers), `lock`, `present` (vsync), `touch_read`; v3 `present_ext` (app's own buffer; since launcher 0.29.1 copied into the surface's spare buffer); since 0.29.1 a present on a 2-buffer surface returns at once and a launcher task scales and flips while the app draws its next frame (1-buffer surfaces stay synchronous); v4 `blit` (PPA into the surface: RGB565 / ARGB8888 / A8 pictures, scaled in 1/16 steps, quarter turns, mirrors via an SRM pass into a launcher buffer, then blended with colour key and alpha) and `fill` (PPA fill); v5 (launcher 0.37) `blit_yuv` (planar YUV 4:2:0 video frame -> RGB565, scaled, by the PPA; §7.11) | §7.3 |
 | `CODC` | 2 | Codecs | Decoders: open / send / receive / flush / close on a container's packets, out comes YUV 4:2:0 (for `blit_yuv`) or 16-bit PCM; MP3 + AAC built in (esp_audio_codec 2.5.0), H.264 = codec module from the SD card (`/sd/launcher/codecs/h264.papp`, FFmpeg), cores 1 or 2; JPEG info / decode / encode in RGB565 on the P4's JPEG engine | v1 (launcher 0.37); §7.11; H.264 hardware encode later |
 | `AUDI` | 1 | Audio | `output_rate`, stream `open` (rate, channels, format), `write` (blocks while the ring is full), `pause`, `set_gain`, `clear`, `stats` | push only; the launcher mixes + resamples (§7.4) |
@@ -641,8 +641,12 @@ role on every link it accepts (Accept Connection Request, role 0): Bluedroid acc
 as slave, and a second one then put the board in two piconets. Counterfeit CSR8510 dongles (0A12:0001, HCI revision = LMP subversion 0x1d86) say
 their last features page is 0 while setting the extended-features bit; Bluedroid reads LE host support from
 page 1, so the transport reports page 1 and answers it itself (SSP, LE, LE + BR/EDR host bits). An unplugged
-dongle gets every further command refused at once, so the stack shuts down without timeouts. Realtek dongles
-need a firmware download, not done yet.
+dongle gets every further command refused at once, so the stack shuts down without timeouts. A Realtek
+RTL8761B(U) dongle starts from an incomplete ROM controller: after HCI Reset, `rtl_load` reads its version
+(Realtek, LMP subversion 0x8761, HCI revision 0x000B = still on ROM), its ROM version (0xFC6D), picks that ROM's
+patch from linux-firmware's `rtl8761bu_fw.bin` (epatch v1, as Linux's btrtl.c), appends `rtl8761bu_config.bin`
+and sends it with 0xFC20 in 252-byte pieces, into the controller's RAM (every power-up). Other Realtek chips
+need other files, not included.
 
 **Speaker** (`lx_bt_speaker.c`, Settings → Speaker on the home screen). Scan (general inquiry, ~13 s; audio
 devices by class of device first), pick, pair (SSP "just works", legacy PIN 0000), A2DP source with

@@ -8,5 +8,16 @@ string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" hosted_ver "${hosted_line}")
 string(REGEX MATCHALL "[0-9]+" hosted_parts "${hosted_ver}")
 list(GET hosted_parts 0 hosted_major)
 list(GET hosted_parts 1 hosted_minor)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_HOSTED_VERSION="${hosted_ver}"
+# The C6 firmware it installs: the same version, but a 3.x launcher keeps the 2.12 C6 firmware for now
+# (3.x speaks to 2.x co-processors; the launcher's "-lx1" ESP-NOW extension is built on 2.12.13)
+if(hosted_major GREATER_EQUAL 3)
+    set(c6_fw "2.12.13")
+else()
+    set(c6_fw "${hosted_ver}")
+endif()
+# Test builds: -DLX_C6_FW_OVERRIDE=3.1.0 makes the launcher install that C6 firmware instead
+if(DEFINED LX_C6_FW_OVERRIDE)
+    set(c6_fw "${LX_C6_FW_OVERRIDE}")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_HOSTED_VERSION="${hosted_ver}" LX_C6_FW_VERSION="${c6_fw}"
                            LX_HOSTED_MAJOR=${hosted_major} LX_HOSTED_MINOR=${hosted_minor})

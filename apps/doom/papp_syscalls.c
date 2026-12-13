@@ -61,17 +61,17 @@ void papp_cleanup_heap(void)
 /* ── Heap wrappers (intercepted via --wrap) ──────────────────────────── */
 
 /*
- * Route allocations ≥ 1 KB to PSRAM to preserve scarce internal RAM
- * for DMA buffers (SD card, LCD, etc.).  Small allocations stay in
- * internal RAM for speed.
+ * Everything goes to PSRAM, and to internal RAM only if PSRAM has none left.
+ * Doom makes thousands of small allocations (every zone block is a malloc),
+ * and with the small ones in internal RAM a level's precache used all of it:
+ * on a Tab5 free internal RAM went from 215 KB to under 3 KB in the attract
+ * demo, the SD driver could then not get its DMA buffer ("allocate_dma_buf:
+ * not enough mem"), the WAD read failed and the game drew from garbage.
  */
-#define SPIRAM_THRESHOLD 1024
-
 static void *alloc_smart(size_t size)
 {
-    if (size >= SPIRAM_THRESHOLD)
-        return _papp_svc->mem_caps_alloc(size, PAPP_MEM_CAP_SPIRAM);
-    return _papp_svc->mem_alloc(size);
+    void *p = _papp_svc->mem_caps_alloc(size, PAPP_MEM_CAP_SPIRAM);
+    return p ? p : _papp_svc->mem_alloc(size);
 }
 
 void *__wrap_malloc(size_t size)     { void *p = alloc_smart(size); track_add(p); return p; }
@@ -86,6 +86,7 @@ void *__wrap_calloc(size_t n, size_t s)
 }
 void *__wrap_realloc(void *p, size_t s)
 {
+    if (!p) { void *np = alloc_smart(s); track_add(np); return np; }    /* a new block: PSRAM, as malloc */
     track_remove(p);
     void *np = _papp_svc->mem_realloc(p, s);
     track_add(np);
@@ -105,6 +106,7 @@ void *__wrap__calloc_r(struct _reent *r, size_t n, size_t s)
 }
 void *__wrap__realloc_r(struct _reent *r, void *p, size_t s)
 {
+    if (!p) { void *np = alloc_smart(s); track_add(np); return np; }    /* a new block: PSRAM, as malloc */
     track_remove(p);
     void *np = _papp_svc->mem_realloc(p, s);
     track_add(np);

@@ -7,6 +7,7 @@
 #include "board_internal.h"
 #include "board_pins.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_check.h"
@@ -45,6 +46,15 @@ static esp_err_t gt_write8(uint16_t reg, uint8_t val)
 {
     uint8_t buf[3] = { reg >> 8, reg & 0xFF, val };
     return i2c_master_transmit(s_dev, buf, 3, 50);
+}
+
+static char s_desc[40];        /* bsp_touch_describe */
+
+bool bsp_touch_describe(char *buf, size_t len)
+{
+    if (!buf || !len) return false;
+    snprintf(buf, len, "%s", s_desc);
+    return s_desc[0] != 0;
 }
 
 esp_err_t bsp_touch_init(void)
@@ -98,6 +108,7 @@ esp_err_t bsp_touch_init(void)
     uint16_t w = cfg[1] | cfg[2] << 8, h = cfg[3] | cfg[4] << 8;
     if (w && h) { s_raw_w = w; s_raw_h = h; }
     ESP_LOGI(TAG, "GT%.4s at 0x%02X, config v%u, %ux%u", (char *)pid, addr, cfg[0], s_raw_w, s_raw_h);
+    snprintf(s_desc, sizeof(s_desc), "GT%.4s %ux%u, config v%u", (char *)pid, w, h, cfg[0]);   /* its own w x h, 0 = none */
 
     board_set_cap(BSP_CAP_TOUCH);
     return ESP_OK;

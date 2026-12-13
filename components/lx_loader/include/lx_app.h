@@ -37,6 +37,7 @@ typedef struct {
     uint32_t image_size;  /* image + bss                        */
     uint32_t fast_base;   /* runtime address of the FAST region */
     uint32_t fast_size;   /* FAST image + bss (0 = none)        */
+    uint32_t launch_internal, launch_dma, launch_psram; /* free heap when the app started (bytes) */
 } lx_app_crash_ctx_t;
 
 esp_err_t lx_app_init(lx_app_log_sink_t log_sink, lx_app_exit_cb_t exit_cb);

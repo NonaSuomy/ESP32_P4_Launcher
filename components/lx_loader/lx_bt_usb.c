@@ -8,8 +8,9 @@
  * byte first): the type byte is dropped on the way down and put back on the way up.
  *
  * Tested: a counterfeit CSR8510 A10 (0A12:0001, see fix_features) with an A2DP speaker. Broadcom BCM20702
- * should work as it comes; Realtek chips
- * (RTL8761B and others) want a firmware download that is not done here yet.
+ * should work as it comes. Realtek RTL8761B(U) runs an incomplete ROM controller until its patch is
+ * sent at every power-up: done here (rtl_load), with linux-firmware's file (third_party/rtl_bt).
+ * Other Realtek chips (RTL8723/8821/8852...) want other files, not included.
  *
  * Also the project's own ESP32 dongle (github.com/giltal/ESP32_BT_Dongle): a classic ESP32 dev board,
  * controller-only firmware with HCI H4 on UART0, reached through the board's USB-serial chip (CH34x or
@@ -20,13 +21,14 @@
  */
 #include "sdkconfig.h"
 
-#if CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID
+#if LX_BT_BLUEDROID
 
 #include <stdio.h>
 #include "esp_timer.h"
 #include <string.h>
 #include "lx_bt_priv.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "usb/usb_host.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -520,8 +522,9 @@ static bool probe_p(uint16_t op, const uint8_t *par, int n, int ms)
     xSemaphoreTake(s_probe_sem, 0);
     s_probe_op = op;
     s_probe = true;
-    uint8_t cmd[4 + 8] = { H4_CMD, op & 0xFF, op >> 8, (uint8_t)n };
-    memcpy(cmd + 4, par, n);
+    if (n < 0 || n > 255 || (n && !par)) { s_probe = false; return false; }
+    uint8_t cmd[4 + 255] = { H4_CMD, op & 0xFF, op >> 8, (uint8_t)n };
+    if (n) memcpy(cmd + 4, par, n);
     usb_send(cmd, 4 + n);
     bool got = xSemaphoreTake(s_probe_sem, pdMS_TO_TICKS(ms)) == pdTRUE;
     s_probe = false;
@@ -530,6 +533,106 @@ static bool probe_p(uint16_t op, const uint8_t *par, int n, int ms)
 }
 
 static bool probe(uint16_t op, int ms) { return probe_p(op, NULL, 0, ms); }
+
+/* A Command Complete for op with status 0 and at least len return bytes (status included) */
+static bool probe_ok(uint16_t op, const uint8_t *par, int n, int ms, int len)
+{
+    s_pev[1] = 0;
+    return probe_p(op, par, n, ms) && s_pev[1] == 0x0E && s_pev[2] >= 3 + len &&
+           (s_pev[4] | s_pev[5] << 8) == op && s_pev[6] == 0;
+}
+
+/* ── Realtek RTL8761B(U) patch (the steps of Linux's drivers/bluetooth/btrtl.c) ──
+ * The file is an "epatch" v1: "Realtech", firmware version (le32), patch count (le16), then the
+ * chip ids (= ROM version + 1), lengths and offsets of the patches; at the end a tag list read
+ * backwards from the 51 04 FD 77 signature (project id 14 = 8761B). The patch for the dongle's ROM
+ * gets the firmware version in its last 4 bytes and the config file appended, and goes out in
+ * 252-byte pieces with vendor command 0xFC20, into the controller's RAM only. */
+extern const uint8_t rtl_fw_start[] asm("_binary_rtl8761bu_fw_bin_start");
+extern const uint8_t rtl_fw_end[] asm("_binary_rtl8761bu_fw_bin_end");
+extern const uint8_t rtl_cfg_start[] asm("_binary_rtl8761bu_config_bin_start");
+extern const uint8_t rtl_cfg_end[] asm("_binary_rtl8761bu_config_bin_end");
+
+static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+/* The patch for ROM version rom (malloc'd, PSRAM), or NULL */
+static uint8_t *rtl_patch(unsigned rom, size_t *out_len)
+{
+    const uint8_t *d = rtl_fw_start;
+    size_t n = rtl_fw_end - rtl_fw_start, cfg = rtl_cfg_end - rtl_cfg_start;
+    static const uint8_t sig_end[4] = { 0x51, 0x04, 0xFD, 0x77 };
+    if (n < 14 + 4 || memcmp(d, "Realtech", 8) || memcmp(d + n - 4, sig_end, 4)) return NULL;
+    int project = -1;
+    for (const uint8_t *p = d + n - 4; p >= d + 14 + 3;) {
+        uint8_t op = *--p, len = *--p, val = *--p;
+        if (op == 0xFF) break;
+        if (len == 0) return NULL;
+        if (op == 0 && len == 1) { project = val; break; }
+        p -= len;
+    }
+    uint32_t count = le16(d + 12);
+    if (project != 14 || 14 + 8 * count > n) return NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        if (le16(d + 14 + 2 * i) != rom + 1) continue;
+        uint32_t len = le16(d + 14 + 2 * count + 2 * i), off = le32(d + 14 + 4 * count + 4 * i);
+        if (len < 4 || off > n || len > n - off) return NULL;
+        uint8_t *buf = heap_caps_malloc(len + cfg, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!buf) return NULL;
+        memcpy(buf, d + off, len);
+        memcpy(buf + len - 4, d + 8, 4);            /* firmware version */
+        memcpy(buf + len, rtl_cfg_start, cfg);
+        *out_len = len + cfg;
+        return buf;
+    }
+    return NULL;
+}
+
+/* After HCI Reset. false = a Realtek dongle that needs the patch and didn't take it (s_why says why) */
+static bool rtl_load(void)
+{
+    /* Read Local Version: [7] HCI version, [8..9] HCI revision, [11..12] maker, [13..14] LMP subversion */
+    if (!probe_ok(0x1001, NULL, 0, 2000, 9)) return true;
+    unsigned hci = s_pev[7], rev = le16(s_pev + 8), maker = le16(s_pev + 11), sub = le16(s_pev + 13);
+    if (maker != 93 || sub != 0x8761) return true;           /* not Realtek 8761 */
+    if (hci != 10 || rev != 0x000B) {
+        ESP_LOGI(TAG, "Realtek 8761 HCI %u revision %04X: patched already or not a 8761B", hci, rev);
+        return true;
+    }
+    if (!probe_ok(0xFC6D, NULL, 0, 2000, 2)) {               /* Read ROM Version */
+        s_why = "Realtek dongle: can't read its ROM version";
+        return false;
+    }
+    unsigned rom = s_pev[7];
+    size_t len = 0;
+    uint8_t *fw = rtl_patch(rom, &len);
+    if (!fw) {
+        ESP_LOGW(TAG, "RTL8761B ROM version %u: no patch for it in the firmware file", rom);
+        s_why = "Realtek dongle with an unknown ROM version";
+        return false;
+    }
+    int64_t t0 = esp_timer_get_time();
+    unsigned frags = len / 252 + 1;
+    bool ok = true;
+    for (unsigned i = 0; i < frags && ok; i++) {
+        uint8_t pkt[1 + 252];
+        unsigned n = i + 1 == frags ? len % 252 : 252;
+        pkt[0] = i > 0x7F ? (i & 0x7F) + 1 : i;
+        if (i + 1 == frags) pkt[0] |= 0x80;
+        memcpy(pkt + 1, fw + i * 252, n);
+        ok = probe_ok(0xFC20, pkt, 1 + n, 2000, 2);
+        if (!ok) ESP_LOGW(TAG, "RTL8761B patch: piece %u of %u refused", i + 1, frags);
+    }
+    free(fw);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    if (ok && probe_ok(0x1001, NULL, 0, 2000, 9) && le16(s_pev + 8) != 0x000B) {
+        ESP_LOGI(TAG, "RTL8761B: ROM %u patched (%u bytes, %d ms), revision now %04X", rom, (unsigned)len,
+                 (int)((esp_timer_get_time() - t0) / 1000), (unsigned)le16(s_pev + 8));
+        return true;
+    }
+    s_why = "Realtek dongle: firmware not taken (unplug it and plug it in again)";
+    return false;
+}
 
 static bool open_stream(void);
 
@@ -564,7 +667,9 @@ static bool open_stream(void)
     s_fake_p1 = s_fake_le = false;
     s_le_share = 0;
     s_why = "";
-    bool got = probe(0x0C03, 3000) && probe(0x1003, 2000);    /* HCI Reset first: a dongle can be slow to wake */
+    bool got = probe(0x0C03, 3000);                            /* HCI Reset first: a dongle can be slow to wake */
+    if (got && !s_d.serial && !rtl_load()) return false;      /* a Realtek 8761B gets its firmware */
+    got = got && probe(0x1003, 2000);
     if (!got || s_pev[1] != 0x0E || s_pev[2] < 12 || s_pev[4] != 0x03 || s_pev[5] != 0x10 || s_pev[6]) {
         ESP_LOGW(TAG, "%s: no answer to Read Local Supported Features", s_d.name);
         s_why = "The USB Bluetooth dongle does not answer";
@@ -896,8 +1001,6 @@ static void open_dongle(uint8_t addr)
     d = s_d;
     ESP_LOGI(TAG, "%04X:%04X %s: Bluetooth controller (events 0x%02X, ACL 0x%02X/0x%02X)",
              dd->idVendor, dd->idProduct, d.name, d.ep_evt, d.ep_in, d.ep_out);
-    if (dd->idVendor == 0x0BDA || dd->idVendor == 0x2357 || dd->idVendor == 0x0B05)
-        ESP_LOGW(TAG, "a Realtek chip, it may need a firmware download (not done yet): Classic may not work");
     lx_bt_speaker_dongle(true);
     lx_bt_pads_dongle(true);
 }

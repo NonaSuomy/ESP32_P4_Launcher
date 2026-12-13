@@ -116,8 +116,13 @@ esp_err_t lx_audio_init(void)
     if (s_rate <= 0) return ESP_ERR_INVALID_STATE;
     s_lock = xSemaphoreCreateMutex();
     s_wake = xSemaphoreCreateBinary();
-    if (xTaskCreatePinnedToCore(mixer_task, "lx_mixer", 3072, NULL, MIXER_PRIO, NULL, MIXER_CORE) != pdPASS)
+    if (!s_lock || !s_wake ||
+        xTaskCreatePinnedToCore(mixer_task, "lx_mixer", 3072, NULL, MIXER_PRIO, NULL, MIXER_CORE) != pdPASS) {
+        if (s_lock) vSemaphoreDelete(s_lock);
+        if (s_wake) vSemaphoreDelete(s_wake);
+        s_lock = s_wake = NULL;
         return ESP_ERR_NO_MEM;
+    }
     bsp_audio_volume(s_master);
     ESP_LOGI(TAG, "mixer up: %d Hz, %d-frame blocks, %d streams", s_rate, BLOCK_FRAMES, LX_AUDIO_MAX_STREAMS);
     return ESP_OK;

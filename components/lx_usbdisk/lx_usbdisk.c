@@ -309,6 +309,29 @@ static void on_msc_event(const msc_host_event_t *event, void *arg)
 
 /* ── API ────────────────────────────────────────────────────────────────────── */
 
+static void on_scan_event(const usb_host_client_event_msg_t *msg, void *arg) { (void)msg; (void)arg; }
+
+/* Whether the device at addr has the interface usb_host_msc drives: mass storage, SCSI, bulk-only */
+static bool is_drive(usb_host_client_handle_t client, uint8_t addr)
+{
+    usb_device_handle_t dev;
+    const usb_config_desc_t *cfg;
+    bool drive = false;
+    if (usb_host_device_open(client, addr, &dev) != ESP_OK) return false;
+    if (usb_host_get_active_config_descriptor(dev, &cfg) == ESP_OK) {
+        const usb_standard_desc_t *d = (const usb_standard_desc_t *)cfg;
+        int off = 0;
+        while (!drive && (d = usb_parse_next_descriptor_of_type(d, cfg->wTotalLength,
+                                                              USB_B_DESCRIPTOR_TYPE_INTERFACE, &off))) {
+            const usb_intf_desc_t *in = (const usb_intf_desc_t *)d;
+            drive = in->bInterfaceClass == USB_CLASS_MASS_STORAGE && in->bInterfaceSubClass == 0x06 &&
+                    in->bInterfaceProtocol == 0x50;
+        }
+    }
+    usb_host_device_close(client, dev);
+    return drive;
+}
+
 esp_err_t lx_usbdisk_start(void)
 {
     if (s_q) return ESP_OK;
@@ -326,14 +349,27 @@ esp_err_t lx_usbdisk_start(void)
     esp_err_t e = msc_host_install(&cfg);
     if (e != ESP_OK) { ESP_LOGE(TAG, "msc_host_install: %s", esp_err_to_name(e)); return e; }
 
-    /* A drive already enumerated before this client registered gets no NEW_DEV event */
+    /* A drive already enumerated before this client registered gets no NEW_DEV event. Only
+     * drives are queued: msc_host_install_device asserts on a device with no mass-storage
+     * interface (a pad, a programmer), which restarted the board on every start-up with
+     * such a device plugged in */
     uint8_t addrs[8];
     int n = 0;
-    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK)
+    usb_host_client_handle_t scan = NULL;
+    const usb_host_client_config_t ccfg = {
+        .is_synchronous = false,
+        .max_num_event_msg = 4,
+        .async = { .client_event_callback = on_scan_event },
+    };
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK && n > 0 &&
+        usb_host_client_register(&ccfg, &scan) == ESP_OK) {
         for (int i = 0; i < n; i++) {
+            if (!is_drive(scan, addrs[i])) continue;
             ev_t ev = { .type = EV_CONNECTED, .addr = addrs[i] };
-            xQueueSend(s_q, &ev, 0);        /* take_device skips what isn't mass storage */
+            xQueueSend(s_q, &ev, 0);
         }
+        usb_host_client_deregister(scan);
+    }
     return ESP_OK;
 }
 

@@ -22,7 +22,7 @@
 #define BOARD_I2S_DOUT      9
 /* NS4150 enable (high = on): GPIO 20 on the JC1060P470C_I_W, GPIO 11 on the newer JC1060P470C_I_W_Y
  * (Guition's _Y BSP: there GPIO 20 is USB D+ and the microphone input moved from 11 to 48). Every board
- * with the new panel is a _Y one (board_is_y). */
+ * with the new panel is a _Y one, and some with the V1 panel (#119): board_is_y = panel reset on GPIO 0. */
 #define BOARD_AUDIO_PA_I_W  20
 #define BOARD_AUDIO_PA_Y    11
 #define BOARD_AUDIO_MIC_I_W 11          /* I2S DIN = the ES8311's ADC */
@@ -47,3 +47,6 @@
 #define BOARD_ETH_RESET     51
 #define BOARD_ETH_CLOCK     50
 #define BOARD_ETH_PHY_ADDR  -1      /* found at start-up */
+
+/* Battery divider 68K / 100K into this ADC2 pin (board_buttons.c) */
+#define BOARD_BATTERY_ADC 53
