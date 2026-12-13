@@ -16,12 +16,21 @@ extern "C" {
 #define LX_USBDISK_PATH "/usb"
 #define LX_USBDISK_MAX_DEVICES 4
 
+typedef enum {
+    LX_USBDISK_MEDIA_DISK = 0,
+    LX_USBDISK_MEDIA_FLOPPY,
+    LX_USBDISK_MEDIA_CDROM,
+    LX_USBDISK_MEDIA_DVDROM,
+} lx_usbdisk_media_t;
+
 typedef struct {
     bool     present;           /* a mass-storage device is attached */
     bool     mounted;           /* its file system is mounted at its slot's /usb path */
     bool     high_speed;        /* the port runs at 480 Mbit/s (else 12: a hub is in use) */
     uint64_t total_bytes;       /* file system size (0 if not mounted) */
     uint64_t free_bytes;
+    uint64_t device_bytes;      /* raw media capacity, even when it has no mountable FS */
+    lx_usbdisk_media_t media_type;
     char     label[24];         /* volume label, "" if none */
     char     product[32];       /* the device's product string (ASCII) */
     const char *error;          /* why a present device is not mounted, else NULL */
@@ -57,6 +66,13 @@ uint32_t lx_usbdisk_generation(void);
 
 /* Writes everything out and unmounts all connected USB drives so they can be removed. */
 esp_err_t lx_usbdisk_eject(void);
+
+/* An app's raw USB access (USBH claim) asks for a drive this driver holds: an unmounted one (an
+ * optical drive, an unformatted medium) is let go so the app can claim its interface; a mounted
+ * FAT drive is not. True when the drive at addr was released. lx_usbdisk_return_lent() takes
+ * every lent drive back (end of the app's run). */
+bool lx_usbdisk_lend(uint8_t addr);
+void lx_usbdisk_return_lent(void);
 
 /* true if path is on the USB drive ("/usb" or "/usb/...") */
 bool lx_usbdisk_is_path(const char *path);
