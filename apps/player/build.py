@@ -9,5 +9,6 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "papp-sdk", "tools"))
 import papp_build  # noqa: E402
 
 UI = os.path.join(HERE, "..", "education", "common")
-papp_build.build("player", [os.path.join(HERE, "main.c"), os.path.join(UI, "edu_ui.c")], libc=True,
+UI_SRC = os.path.join(HERE, "..", "..", "papp-sdk", "src", "ui", "ui.c")
+papp_build.build("player", [os.path.join(HERE, "main.c"), UI_SRC], libc=True,
                  includes=[UI], extra_cflags=["-DUI_W=1024", "-DUI_H=600"])

@@ -9,9 +9,10 @@ sys.path.insert(0, os.path.join(ROOT, "papp-sdk", "tools"))
 import papp_build  # noqa: E402
 
 COMMON = os.path.join(ROOT, "apps", "education", "common")
+UI_SRC = os.path.join(ROOT, "papp-sdk", "src", "ui", "ui.c")
 papp_build.build(
     "speedtest",
-    [os.path.join(HERE, "main.c"), os.path.join(COMMON, "edu_ui.c")],
+    [os.path.join(HERE, "main.c"), UI_SRC],
     libc=True,
     includes=[COMMON],
     out_dir=os.path.join(ROOT, "build", "apps", "speedtest"),

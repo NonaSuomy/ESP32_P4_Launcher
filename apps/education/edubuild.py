@@ -5,8 +5,8 @@ Education apps are for students: they go into the Education folder of the home s
 into the Store catalogue. Their objects live in build/education/<dir>, which
 tools/make_apps_release.py doesn't look at.
 
-Every education app is linked with common/edu_ui.c (touch UI, log panel, the remotes' Control
-screen; see common/edu_ui.h). An app's build.py:
+Every education app is linked with the SDK's UI kit (papp-sdk/src/ui/ui.c, papp/ui.h: touch UI,
+log panel) and common/edu_kit.c (the remotes' Control screen, old colour names; see common/edu_kit.h). An app's build.py:
     import edubuild
     edubuild.build("ble_remote", ["main.c"], libc=True)      # sources relative to the app's folder
 An app with LVGL (its own copy, linked in; lv_conf.h beside main.c):
@@ -62,8 +62,9 @@ def lvgl(sources, kw):
 def build(name, sources, **kw):
     app_dir = os.path.dirname(os.path.abspath(inspect.stack()[1].filename))
     out = os.path.join(ROOT, "build", "education", name)
-    common = os.path.join(HERE, "common")                # edu_ui: every education app gets it
-    srcs = [os.path.join(app_dir, s) for s in sources] + [os.path.join(common, "edu_ui.c")]
+    common = os.path.join(HERE, "common")                # edu_ui.h forwarder: every education app gets it
+    ui_src = os.path.join(ROOT, "papp-sdk", "src", "ui", "ui.c")
+    srcs = [os.path.join(app_dir, s) for s in sources] + [ui_src, os.path.join(common, "edu_kit.c")]
     kw["includes"] = list(kw.get("includes", ())) + [common]
     papp_build.build(name, srcs, out_dir=out, **kw)
 

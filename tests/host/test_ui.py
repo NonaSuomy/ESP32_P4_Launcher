@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""papp/ui.h on the host: geometry, wrapping, blending, hit-testing and clipping.
+
+Renders into a private framebuffer through ui_target(), with the six papp_* calls stubbed
+(tests/host/ui_stub.c). No display, no board, no simulator.
+
+    python tests/host/test_ui.py            # assert
+    python tests/host/test_ui.py -v         # show every command and answer
+
+The widths are golden values captured from this implementation on 2026-12-10. A change in
+one of them is a visual change and should be reviewed, not silently accepted.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+VERBOSE = "-v" in sys.argv
+
+SOURCES = [
+    os.path.join(ROOT, "tests/host/ui_test_main.c"),
+    os.path.join(ROOT, "tests/host/ui_stub.c"),
+    os.path.join(ROOT, "papp-sdk/src/ui/ui.c"),
+]
+INCLUDES = [
+    os.path.join(ROOT, "papp-sdk/include"),
+    os.path.join(ROOT, "components/papp_abi/include"),
+]
+
+failures = []
+checks = 0
+
+
+def build():
+    out = os.path.join(tempfile.mkdtemp(), "ui_drv")
+    cmd = ["gcc", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-o", out, *SOURCES]
+    cmd += [f"-I{i}" for i in INCLUDES] + ["-lm"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        print("BUILD FAILED\n" + r.stdout + r.stderr)
+        sys.exit(1)
+    if r.stderr.strip():
+        print("build warnings:\n" + r.stderr.strip())
+    return out
+
+
+def run(drv, script):
+    r = subprocess.run([drv], input=script, capture_output=True, text=True)
+    if r.returncode:
+        print("DRIVER FAILED\n" + r.stdout + r.stderr)
+        sys.exit(1)
+    vals = {}
+    for line in r.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            vals.setdefault(k, []).append(v)
+    if VERBOSE:
+        print("--- script ---\n" + script.strip() + "\n--- output ---\n" + r.stdout.strip())
+    return vals
+
+
+def check(name, got, want):
+    global checks
+    checks += 1
+    if got != want:
+        failures.append(f"{name}: got {got!r}, want {want!r}")
+
+
+def main():
+    drv = build()
+
+    # ---- 1. line heights are what ui.h documents ----
+    v = run(drv, "font small\nlineh\nfont med\nlineh\nfont large\nlineh\n")
+    check("lineh small", v["lineh"][0], "23")
+    check("lineh med", v["lineh"][1], "33")
+    check("lineh large", v["lineh"][2], "55")
+
+    # ---- 2. width: empty, additive, golden ----
+    v = run(drv, "font small\nwidth \nwidth a\nwidth b\nwidth ab\n"
+                 "font med\nwidth Hello, world\n"
+                 "font large\nwidth Hello, world\n")
+    check("width empty", v["width"][0], "0")
+    check("width additive", int(v["width"][1]) + int(v["width"][2]), int(v["width"][3]))
+    check("width med 'Hello, world'", v["width"][4], "157")
+    check("width large 'Hello, world'", v["width"][5], "274")
+
+    # ---- 3. bytes outside ASCII are drawn as blank, never crash ----
+    # a trailing space is trimmed by the driver, so measure one between letters
+    v = run(drv, "font med\nwidth a b\nwidth ab\nwidth \u2019\n")   # utf-8 quote mark, 3 bytes
+    space_w = int(v["width"][0]) - int(v["width"][1])
+    check("space has width", space_w > 0, True)
+    check("non-ascii falls back to blanks", v["width"][2], str(space_w * 3))
+
+    # ---- 4. blending ----
+    v = run(drv, "mix 0 65535 0\nmix 0 65535 256\nmix 0 65535 128\nmix 65535 0 128\n")
+    check("mix t=0 returns a", v["mix"][0], "0")
+    check("mix t=256 returns b", v["mix"][1], "65535")
+    check("mix midpoint", v["mix"][2], "31727")
+    check("mix is symmetric", v["mix"][3], "31727")
+
+    # ---- 5. fill covers exactly w*h pixels, no bleed ----
+    v = run(drv, "reset\nfill 10 20 30 40 65535\ncount 65535\nrightmost 65535\nnonzero\n")
+    check("fill pixel count", v["count"][0], "1200")
+    check("fill right edge", v["rightmost"][0], "39")
+    check("fill writes nothing else", v["nonzero"][0], "1200")
+
+    # ---- 6. text respects x_max ----
+    v = run(drv, "reset\nfont med\ntextn 10 40 60 The quick brown fox jumps\nnonzero\nrightmost_nz\n")
+    check("clipped text draws something", int(v["nonzero"][0]) > 0, True)
+    check("clipped text stays inside x_max", int(v["rightmost_nz"][0]) < 60, True)
+
+    # ---- 7. hit-testing: inside, outside, and last-registered wins ----
+    v = run(drv, "begin\nhit 100 100 120 40 7\ntap 110 110\ntap 300 300\n")
+    check("tap inside target", v["act"][0], "7")
+    check("tap outside any target", v["act"][1], "-2")
+
+    v = run(drv, "begin\nhit 0 0 100 100 1\nhit 50 50 100 100 2\ntap 60 60\n"
+                 "tap 10 10\n")
+    check("overlap: last registered wins", v["act"][0], "2")
+    check("overlap: earlier target still live", v["act"][1], "1")
+
+    # ---- 8. wrapping: one line when wide, several when narrow, capped by max_lines ----
+    text = "The quick brown fox jumps over the lazy dog and keeps running far away"
+    v = run(drv, f"font med\nwrap 4000 5 {text}\nwrap 200 10 {text}\n"
+                 f"wrap 200 3 {text}\nwrap 200 10 {text}\n")
+    check("wrap wide -> 1 line", v["lines"][0], "1")
+    check("wrap 200px -> 7 lines", v["lines"][1], "7")
+    check("wrap honours max_lines", v["lines"][2], "3")
+    check("wrap is deterministic", v["lines"][3], v["lines"][1])
+
+    # ---- report ----
+    if failures:
+        print(f"{len(failures)} of {checks} checks FAILED")
+        for f in failures:
+            print("  - " + f)
+        return 1
+    print(f"ok: {checks} checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

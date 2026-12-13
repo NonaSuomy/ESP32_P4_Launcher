@@ -1,0 +1,156 @@
+/* Host-side driver for papp/ui.h: one command per line on stdin, key=value on stdout.
+ * Built and driven by tests/host/test_ui.py; never runs on the board.
+ *
+ * Drawing goes into a private 800x480 buffer through ui_target(), so the whole
+ * renderer is exercised without a display. Touch input is scripted through
+ * papp_disp_touch's stub (see ui_stub.c). */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "papp/ui.h"
+
+#define BW 800
+#define BH 480
+
+extern int64_t ui_test_now_us;
+extern int ui_test_touch_down, ui_test_touch_x, ui_test_touch_y;
+
+static uint16_t buf[BW * BH];
+static const ui_font_t *font = NULL;
+static int s_act = -2;
+
+static void on_act(int id, int x) { s_act = id; (void)x; }
+
+static char *trim(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = 0;
+    return s;
+}
+
+static int count_px(uint16_t c)
+{
+    int n = 0;
+    for (int i = 0; i < BW * BH; i++) n += (buf[i] == c);
+    return n;
+}
+
+static int rightmost_px(uint16_t c)
+{
+    int best = -1;
+    for (int y = 0; y < BH; y++)
+        for (int x = 0; x < BW; x++)
+            if (buf[y * BW + x] == c && x > best) best = x;
+    return best;
+}
+
+int main(void)
+{
+    char line[2048];
+    font = ui_med;
+    ui_target(buf, BW);
+    memset(buf, 0, sizeof buf);
+
+    while (fgets(line, sizeof line, stdin)) {
+        char cmd[32];
+        int off = 0;
+        if (sscanf(line, "%31s%n", cmd, &off) != 1) continue;
+        char *rest = trim(line + off);
+
+        if (!strcmp(cmd, "font")) {
+            if (!strcmp(rest, "small")) font = ui_small;
+            else if (!strcmp(rest, "med")) font = ui_med;
+            else if (!strcmp(rest, "large")) font = ui_large;
+            printf("font=%s\n", rest);
+
+        } else if (!strcmp(cmd, "lineh")) {
+            printf("lineh=%d\n", ui_line_h(font));
+
+        } else if (!strcmp(cmd, "width")) {
+            printf("width=%d\n", ui_text_w(font, rest));
+
+        } else if (!strcmp(cmd, "wrap")) {
+            int w = 0, maxl = 0, n = 0;
+            if (sscanf(rest, "%d %d%n", &w, &maxl, &n) != 2) { printf("err=wrap\n"); continue; }
+            printf("lines=%d\n", ui_text_wrap(font, 10, 40, w, rest + n, 0xFFFF, maxl));
+
+        } else if (!strcmp(cmd, "mix")) {
+            int a, b, t;
+            if (sscanf(rest, "%d %d %d", &a, &b, &t) != 3) { printf("err=mix\n"); continue; }
+            printf("mix=%d\n", ui_mix((uint16_t)a, (uint16_t)b, t));
+
+        } else if (!strcmp(cmd, "reset")) {
+            memset(buf, 0, sizeof buf);
+            printf("reset=1\n");
+
+        } else if (!strcmp(cmd, "begin")) {
+            papp_surface_t *s = ui_open();
+            ui_begin(s);
+            printf("begin=1\n");
+
+        } else if (!strcmp(cmd, "fill")) {
+            int x, y, w, h, c;
+            if (sscanf(rest, "%d %d %d %d %d", &x, &y, &w, &h, &c) != 5) { printf("err=fill\n"); continue; }
+            ui_fill(x, y, w, h, (uint16_t)c);
+            printf("fill=1\n");
+
+        } else if (!strcmp(cmd, "textn")) {
+            int x, top, xmax, n = 0;
+            if (sscanf(rest, "%d %d %d%n", &x, &top, &xmax, &n) != 3) { printf("err=textn\n"); continue; }
+            const char *s = rest + n;
+            ui_text_n(font, x, top, s, (int)strlen(s), 0xFFFF, xmax);
+            printf("textn=%d\n", (int)strlen(s));
+
+        } else if (!strcmp(cmd, "count")) {
+            int c = 0;
+            if (sscanf(rest, "%d", &c) != 1) { printf("err=count\n"); continue; }
+            printf("count=%d\n", count_px((uint16_t)c));
+
+        } else if (!strcmp(cmd, "nonzero")) {
+            int n = 0;
+            for (int i = 0; i < BW * BH; i++) n += (buf[i] != 0);
+            printf("nonzero=%d\n", n);
+
+        } else if (!strcmp(cmd, "rightmost_nz")) {
+            int best = -1;
+            for (int y = 0; y < BH; y++)
+                for (int x = 0; x < BW; x++)
+                    if (buf[y * BW + x] && x > best) best = x;
+            printf("rightmost_nz=%d\n", best);
+
+        } else if (!strcmp(cmd, "rightmost")) {
+            int c = 0;
+            if (sscanf(rest, "%d", &c) != 1) { printf("err=rightmost\n"); continue; }
+            printf("rightmost=%d\n", rightmost_px((uint16_t)c));
+
+        } else if (!strcmp(cmd, "hit")) {
+            int x, y, w, h, id;
+            if (sscanf(rest, "%d %d %d %d %d", &x, &y, &w, &h, &id) != 5) { printf("err=hit\n"); continue; }
+            ui_hit(x, y, w, h, id, UI_TAP);
+            printf("hit=%d\n", id);
+
+        } else if (!strcmp(cmd, "tap")) {
+            int x, y;
+            if (sscanf(rest, "%d %d", &x, &y) != 2) { printf("err=tap\n"); continue; }
+            papp_surface_t *s = ui_open();
+            s_act = -2;
+            ui_test_touch_x = x; ui_test_touch_y = y;
+            ui_test_touch_down = 1;  ui_touch(s, on_act);
+            ui_test_touch_down = 0;  ui_touch(s, on_act);
+            printf("act=%d\n", s_act);
+
+        } else if (!strcmp(cmd, "now")) {
+            if (sscanf(rest, "%lld", (long long *)&ui_test_now_us) != 1) { printf("err=now\n"); continue; }
+            printf("now=%lld\n", (long long)ui_test_now_us);
+
+        } else {
+            printf("err=unknown:%s\n", cmd);
+        }
+        fflush(stdout);
+    }
+    return 0;
+}

@@ -11,5 +11,6 @@ sys.path.insert(0, os.path.join(ROOT, "papp-sdk", "tools"))
 import papp_build  # noqa: E402
 
 COMMON = os.path.join(ROOT, "apps", "education", "common")
-papp_build.build("controller_test", [os.path.join(HERE, "main.c"), os.path.join(COMMON, "edu_ui.c")],
+UI_SRC = os.path.join(ROOT, "papp-sdk", "src", "ui", "ui.c")
+papp_build.build("controller_test", [os.path.join(HERE, "main.c"), UI_SRC],
                  includes=[COMMON], libc=True)

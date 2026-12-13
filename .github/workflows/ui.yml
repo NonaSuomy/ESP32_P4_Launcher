@@ -1,0 +1,42 @@
+name: UI kit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "papp-sdk/**"
+      - "apps/**"
+      - "tests/host/**"
+      - ".github/workflows/ui.yml"
+  pull_request:
+    paths:
+      - "papp-sdk/**"
+      - "apps/**"
+      - "tests/host/**"
+      - ".github/workflows/ui.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # papp/ui.h renders into a caller-supplied buffer (ui_target), and touches only six
+      # papp_* calls, so the whole drawing layer runs on the host with a stub. No toolchain.
+      - name: Unit tests for papp/ui.h
+        run: python tests/host/test_ui.py
+
+      # The old paths must stay forwarders, not second copies (see UI-SDK-MIGRATION.md R2).
+      - name: The deprecated headers are forwarders only
+        run: |
+          h=$(grep -cv '^\s*$' apps/education/common/edu_ui.h)
+          c=$(grep -cv '^\s*$' apps/education/common/edu_ui.c)
+          echo "edu_ui.h: $h non-blank lines, edu_ui.c: $c"
+          test "$h" -le 4
+          test "$c" -le 6
