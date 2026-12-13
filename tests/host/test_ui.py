@@ -129,6 +129,119 @@ def main():
     check("wrap honours max_lines", v["lines"][2], "3")
     check("wrap is deterministic", v["lines"][3], v["lines"][1])
 
+    # ---- 9. clipping gates both write paths, and nests as an intersection ----
+    v = run(drv, "reset\nclip 100 100 50 50\nfill 0 0 800 480 65535\ncount 65535\nrightmost 65535\n")
+    check("fill is clipped to the rect", v["count"][0], "2500")
+    check("clip right edge", v["rightmost"][0], "149")
+
+    v = run(drv, "reset\nclip 0 0 100 100\nclip 50 50 100 100\nfill 0 0 800 480 65535\ncount 65535\n")
+    check("nested clip is the intersection", v["count"][0], "2500")
+
+    v = run(drv, "reset\nclip 0 0 10 10\nunclip\nfill 0 0 20 20 65535\ncount 65535\n"
+                 "unclip\nunclip\nfill 100 100 10 10 65535\ncount 65535\n")
+    check("pop restores the whole frame", v["count"][0], "400")
+    check("extra pops are harmless", v["count"][1], "500")   # 400 + the new 10x10
+
+    # past 8 levels a push keeps the 8th clip, and its pop must not remove the 8th level
+    v = run(drv, "reset\n" + "clip 0 0 200 200\n" * 7 + "clip 0 0 100 100\nclip 0 0 10 10\n"
+                 "fill 0 0 800 480 65535\ncount 65535\nunclip\nfill 0 0 800 480 1234\ncount 1234\n")
+    check("9th clip keeps the 8th in force", v["count"][0], "10000")
+    check("its pop leaves the 8th level", v["count"][1], "10000")
+
+    v = run(drv, "reset\nclip 0 0 10 10\nbegin\nfill 0 0 20 20 65535\ncount 65535\n")
+    check("ui_begin resets the clip", v["count"][0], "400")
+
+    # text inside a clip stops at its edge (the toast uses exactly this)
+    v = run(drv, "reset\nfont med\nclip 0 0 50 400\ntextn 10 40 A long line of text that runs past the clip\n"
+                 "rightmost_nz\n")
+    check("clipped text stops at the edge", int(v["rightmost_nz"][0]) < 50, True)
+
+    # ---- 10. progress bar: the fill ends where the value says ----
+    v = run(drv, "reset\nprogress 0 100 200 20 0 100 65535 0\nrightmost 65535\n"
+                 "progress 0 100 200 20 50 100 65535 0\nrightmost 65535\n"
+                 "progress 0 100 200 20 100 100 65535 0\nrightmost 65535\n")
+    check("progress 0% has no fill", v["rightmost"][0], "-1")
+    check("progress 50% ends mid-bar", v["rightmost"][1], "98")   # rounded cap
+    check("progress 100% reaches the end", v["rightmost"][2], "198")
+
+    # ---- 11. slider value mapping is pure and clamps ----
+    v = run(drv, "sliderval 100 200 100 100\nsliderval 100 200 100 200\nsliderval 100 200 100 300\n"
+                 "sliderval 100 200 100 0\nsliderval 100 200 100 500\n")
+    check("slider left edge", v["sliderval"][0], "0")
+    check("slider midpoint", v["sliderval"][1], "50")
+    check("slider right edge", v["sliderval"][2], "100")
+    check("slider clamps below", v["sliderval"][3], "0")
+    check("slider clamps above", v["sliderval"][4], "100")
+
+    # ---- 12. toast: time is injected, so expiry is arithmetic ----
+    v = run(drv, "now 1000000\ntoast 1000 hello\ntoastdraw\nnow 1500000\ntoastdraw\n"
+                 "now 2500000\ntoastdraw\n")
+    check("toast visible during hold", v["drew"][0], "1")
+    check("toast visible mid-hold", v["drew"][1], "1")
+    check("toast gone after hold", v["drew"][2], "0")
+
+    # ---- 13. list: index mapping, scroll clamping, and tappable rows ----
+    # viewport y=100, rows 40 px: ty 110 -> row 0, ty 145 -> row 1, ty 95 -> -1
+    v = run(drv, "listindex 0 100 40 10 0 110\nlistindex 0 100 40 10 0 145\n"
+                 "listindex 0 100 40 10 0 95\n"
+                 "listindex 0 100 40 10 20 110\nlistindex 0 100 40 10 20 130\n")
+    check("list row 0", v["listindex"][0], "0")
+    check("list row 1", v["listindex"][1], "1")
+    check("list above the viewport", v["listindex"][2], "-1")
+    check("list honours scroll", v["listindex"][3], "0")
+    check("list honours scroll (2)", v["listindex"][4], "1")
+
+    # 10 rows of 40 in a 200 px viewport: max scroll 200
+    v = run(drv, "listclamp 10 40 200 -5\nlistclamp 10 40 200 0\n"
+                 "listclamp 10 40 200 120\nlistclamp 10 40 200 500\nlistclamp 3 40 400 100\n")
+    check("scroll clamps below zero", v["listclamp"][0], "0")
+    check("scroll at zero", v["listclamp"][1], "0")
+    check("scroll mid", v["listclamp"][2], "120")
+    check("scroll clamps to max", v["listclamp"][3], "200")
+    check("short list cannot scroll", v["listclamp"][4], "0")
+
+    # visible rows are tappable and carry base_id + row
+    v = run(drv, "begin\nlist 0 100 400 200 40 10 0 2 10\ntap 20 110\ntap 20 200\n")
+    check("tap row 0 -> base_id", v["act"][0], "10")
+    check("tap row 2 -> base_id + 2", v["act"][1], "12")
+
+    # rows scrolled out of the viewport are not registered
+    v = run(drv, "begin\nlist 0 100 400 80 40 10 0 0 10\ntap 20 210\n")
+    check("row outside the viewport is not tappable", v["act"][0], "-2")
+
+    # ---- 14. sprite blit: opaque, half, transparent ----
+    v = run(drv, "reset\nfill 0 0 8 8 65535\nblit 0 0 4 4 0 255\npx 1 1\npx 6 6\n"
+                 "reset\nfill 0 0 8 8 65535\nblit 0 0 4 4 0 128\npx 1 1\n"
+                 "reset\nfill 0 0 8 8 65535\nblit 0 0 4 4 0 0\npx 1 1\n")
+    check("opaque blit replaces", v["px"][0], "0")
+    check("blit leaves the rest alone", v["px"][1], "65535")
+    check("half-alpha blit blends", v["px"][2], "31727")
+    check("zero-alpha blit is a no-op", v["px"][3], "65535")
+
+    # ---- 15. icons draw inside their box ----
+    for idx, name in enumerate(["play", "pause", "back", "volume", "battery", "wifi"]):
+        v = run(drv, f"reset\nicon 100 100 40 {idx}\nnonzero\npx 400 400\n")
+        n = int(v["nonzero"][0])
+        check(f"icon {name} draws", 0 < n <= 40 * 40, True)
+        check(f"icon {name} stays in its box", v["px"][0], "0")
+
+    # ---- 16. pad focus: nearest in the direction asked ----
+    grid = ("focusreset\nfocusadd 1 0 0 50 50\nfocusadd 2 100 0 50 50\n"
+            "focusadd 3 0 100 50 50\nfocusadd 4 100 100 50 50\n")
+    v = run(drv, grid + "focusmove 0 0\nfocusmove 1 0\nfocusmove 0 1\n"
+                       "focusmove 1 0\nfocusmove 0 -1\nfocusmove 0 1\n")
+    check("focus starts on the first item", v["focusid"][0], "1")
+    check("focus right", v["focusid"][1], "2")
+    check("focus down goes to the item below", v["focusid"][2], "4")
+    check("focus right at the edge stays", v["focusid"][3], "4")
+    check("focus up", v["focusid"][4], "2")
+    check("focus down again", v["focusid"][5], "4")
+
+    # ---- 17. theme: the palette is data ----
+    v = run(drv, "theme 4660 65535\nfillbg\ncount 4660\npx 0 0\n")
+    check("theme swaps the background", v["px"][0], "4660")
+    check("the whole frame uses it", v["count"][0], "384000")
+
     # ---- report ----
     if failures:
         print(f"{len(failures)} of {checks} checks FAILED")

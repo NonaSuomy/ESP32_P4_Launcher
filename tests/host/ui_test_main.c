@@ -21,6 +21,7 @@ extern int ui_test_touch_down, ui_test_touch_x, ui_test_touch_y;
 static uint16_t buf[BW * BH];
 static const ui_font_t *font = NULL;
 static int s_act = -2;
+static ui_focus_t s_focus;
 
 static void on_act(int id, int x) { s_act = id; (void)x; }
 
@@ -90,6 +91,7 @@ int main(void)
         } else if (!strcmp(cmd, "begin")) {
             papp_surface_t *s = ui_open();
             ui_begin(s);
+            ui_target(buf, BW);          /* keep drawing into the test buffer */
             printf("begin=1\n");
 
         } else if (!strcmp(cmd, "fill")) {
@@ -126,6 +128,121 @@ int main(void)
             int c = 0;
             if (sscanf(rest, "%d", &c) != 1) { printf("err=rightmost\n"); continue; }
             printf("rightmost=%d\n", rightmost_px((uint16_t)c));
+
+        } else if (!strcmp(cmd, "clip")) {
+            int x, y, w, h;
+            if (sscanf(rest, "%d %d %d %d", &x, &y, &w, &h) != 4) { printf("err=clip\n"); continue; }
+            ui_clip_push(x, y, w, h);
+            printf("clip=1\n");
+
+        } else if (!strcmp(cmd, "unclip")) {
+            ui_clip_pop();
+            printf("unclip=1\n");
+
+        } else if (!strcmp(cmd, "progress")) {
+            int x, y, w, h, v, mx, fc, tc;
+            if (sscanf(rest, "%d %d %d %d %d %d %d %d", &x, &y, &w, &h, &v, &mx, &fc, &tc) != 8) {
+                printf("err=progress\n"); continue;
+            }
+            ui_progress(x, y, w, h, v, mx, (uint16_t)fc, (uint16_t)tc);
+            printf("progress=1\n");
+
+        } else if (!strcmp(cmd, "sliderval")) {
+            int x, w, mx, tx;
+            if (sscanf(rest, "%d %d %d %d", &x, &w, &mx, &tx) != 4) { printf("err=sliderval\n"); continue; }
+            printf("sliderval=%d\n", ui_slider_value(x, w, mx, tx));
+
+        } else if (!strcmp(cmd, "toast")) {
+            int hold = 0, n = 0;
+            if (sscanf(rest, "%d%n", &hold, &n) != 1) { printf("err=toast\n"); continue; }
+            ui_toast(trim(rest + n), hold);
+            printf("toast=1\n");
+
+        } else if (!strcmp(cmd, "toastdraw")) {
+            printf("drew=%d\n", ui_toast_draw() ? 1 : 0);
+
+        } else if (!strcmp(cmd, "list")) {
+            int x, y, w, hh, rh, n, sc, sel, base;
+            if (sscanf(rest, "%d %d %d %d %d %d %d %d %d",
+                       &x, &y, &w, &hh, &rh, &n, &sc, &sel, &base) != 9) {
+                printf("err=list\n"); continue;
+            }
+            static char labels[64][16];
+            static const char *rows[64];
+            if (n > 64) n = 64;
+            for (int i = 0; i < n; i++) {
+                snprintf(labels[i], sizeof labels[i], "row %d", i);
+                rows[i] = labels[i];
+            }
+            ui_list_t l = { x, y, w, hh, rh, n, sc, sel, base };
+            ui_list_draw(&l, rows);
+            printf("list=%d\n", n);
+
+        } else if (!strcmp(cmd, "listindex")) {
+            int x, y, rh, n, sc, ty;
+            if (sscanf(rest, "%d %d %d %d %d %d", &x, &y, &rh, &n, &sc, &ty) != 6) {
+                printf("err=listindex\n"); continue;
+            }
+            ui_list_t l = { x, y, 100, 400, rh, n, sc, -1, 1 };
+            printf("listindex=%d\n", ui_list_index(&l, ty));
+
+        } else if (!strcmp(cmd, "listclamp")) {
+            int n, rh, hh, sc;
+            if (sscanf(rest, "%d %d %d %d", &n, &rh, &hh, &sc) != 4) {
+                printf("err=listclamp\n"); continue;
+            }
+            ui_list_t l = { 0, 0, 100, hh, rh, n, 0, -1, 1 };
+            printf("listclamp=%d\n", ui_list_clamp_scroll(&l, sc));
+
+        } else if (!strcmp(cmd, "px")) {
+            int x, y;
+            if (sscanf(rest, "%d %d", &x, &y) != 2) { printf("err=px\n"); continue; }
+            printf("px=%d\n", (x >= 0 && x < BW && y >= 0 && y < BH) ? buf[y * BW + x] : -1);
+
+        } else if (!strcmp(cmd, "blit")) {
+            int x, y, w, hh, col, al;
+            if (sscanf(rest, "%d %d %d %d %d %d", &x, &y, &w, &hh, &col, &al) != 6) {
+                printf("err=blit\n"); continue;
+            }
+            static uint16_t px[64 * 64];
+            static uint8_t am[64 * 64];
+            if (w * hh > 64 * 64) { printf("err=blit-big\n"); continue; }
+            for (int i = 0; i < w * hh; i++) { px[i] = (uint16_t)col; am[i] = (uint8_t)al; }
+            ui_blit_rgba(x, y, w, hh, px, am);
+            printf("blit=1\n");
+
+        } else if (!strcmp(cmd, "icon")) {
+            int cx, cy, size, which;
+            if (sscanf(rest, "%d %d %d %d", &cx, &cy, &size, &which) != 4) { printf("err=icon\n"); continue; }
+            ui_icon(cx, cy, size, (ui_icon_t)which, 65535);
+            printf("icon=1\n");
+
+        } else if (!strcmp(cmd, "focusreset")) {
+            ui_focus_reset(&s_focus);
+            printf("focusreset=1\n");
+
+        } else if (!strcmp(cmd, "focusadd")) {
+            int id, x, y, w, hh;
+            if (sscanf(rest, "%d %d %d %d %d", &id, &x, &y, &w, &hh) != 5) { printf("err=focusadd\n"); continue; }
+            ui_focus_add(&s_focus, id, x, y, w, hh);
+            printf("focusadd=%d\n", id);
+
+        } else if (!strcmp(cmd, "focusmove")) {
+            int dx, dy;
+            if (sscanf(rest, "%d %d", &dx, &dy) != 2) { printf("err=focusmove\n"); continue; }
+            printf("focusid=%d\n", ui_focus_move(&s_focus, dx, dy));
+
+        } else if (!strcmp(cmd, "theme")) {
+            int bg, text;
+            if (sscanf(rest, "%d %d", &bg, &text) != 2) { printf("err=theme\n"); continue; }
+            ui_theme_t th = { (uint16_t)bg, UI_C_PANEL, UI_C_RAISED, UI_C_BORDER, (uint16_t)text,
+                              UI_C_DIM, UI_C_FAINT, UI_C_BLUE, UI_C_GREEN, UI_C_ORANGE, UI_C_RED, UI_C_IN, UI_C_OUT };
+            ui_set_theme(&th);
+            printf("theme=%d\n", bg);
+
+        } else if (!strcmp(cmd, "fillbg")) {
+            ui_fill(0, 0, BW, BH, UI_C_BG);
+            printf("fillbg=%d\n", UI_C_BG);
 
         } else if (!strcmp(cmd, "hit")) {
             int x, y, w, h, id;

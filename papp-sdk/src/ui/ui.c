@@ -12,6 +12,21 @@
 #define W UI_W
 #define H UI_H
 
+/* ── Palette ─────────────────────────────────────────────── */
+
+ui_theme_t ui_theme = {
+    .bg = UI_RGB(0x081226), .panel = UI_RGB(0x0E1A30), .raised = UI_RGB(0x16274A),
+    .border = UI_RGB(0x24406E), .text = UI_RGB(0xFFFFFF), .dim = UI_RGB(0x8FA3BF),
+    .faint = UI_RGB(0x4A5C7A), .blue = UI_RGB(0x1E6FFF), .green = UI_RGB(0x3DDC84),
+    .orange = UI_RGB(0xF5A623), .red = UI_RGB(0xD9453B), .in = UI_RGB(0x7CE0A8),
+    .out = UI_RGB(0x7FB4FF),
+};
+
+void ui_set_theme(const ui_theme_t *t)
+{
+    if (t) ui_theme = *t;
+}
+
 const ui_font_t *const ui_small = (const ui_font_t *)&F_SMALL;
 const ui_font_t *const ui_med = (const ui_font_t *)&F_MED;
 const ui_font_t *const ui_large = (const ui_font_t *)&F_LARGE;
@@ -19,6 +34,10 @@ const ui_font_t *const ui_large = (const ui_font_t *)&F_LARGE;
 
 static uint16_t *s_px;
 static int s_stride;
+
+/* Clip rectangles, innermost last. Depth 0 means the whole screen. */
+static int s_cd, s_clip_over;
+static int s_cx[8], s_cy[8], s_cw[8], s_ch[8];
 
 /* ── Frame ─────────────────────────────────────────────────────────────── */
 
@@ -35,6 +54,8 @@ void ui_begin_keep(papp_surface_t *s)
 {
     s_px = papp_disp_lock(s, &s_stride);
     s_nhit = 0;
+    s_cd = 0;
+    s_clip_over = 0;
 }
 
 void ui_begin(papp_surface_t *s)
@@ -70,6 +91,10 @@ uint16_t ui_mix(uint16_t a, uint16_t b, int t)
 static inline void plot(int x, int y, uint16_t c, int a)
 {
     if ((unsigned)x >= W || (unsigned)y >= H || a <= 0) return;
+    if (s_cd) {
+        int i = s_cd - 1;
+        if (x < s_cx[i] || x >= s_cx[i] + s_cw[i] || y < s_cy[i] || y >= s_cy[i] + s_ch[i]) return;
+    }
     uint16_t *p = &s_px[y * s_stride + x];
     *p = a >= 255 ? c : ui_mix(*p, c, a + (a >> 7));
 }
@@ -82,6 +107,16 @@ void ui_fill(int x, int y, int w, int h, uint16_t c)
     if (y < 0) { h += y; y = 0; }
     if (x + w > W) w = W - x;
     if (y + h > H) h = H - y;
+    if (s_cd) {
+        int i = s_cd - 1;
+        int x1 = x + w, y1 = y + h;
+        if (x < s_cx[i]) x = s_cx[i];
+        if (y < s_cy[i]) y = s_cy[i];
+        if (x1 > s_cx[i] + s_cw[i]) x1 = s_cx[i] + s_cw[i];
+        if (y1 > s_cy[i] + s_ch[i]) y1 = s_cy[i] + s_ch[i];
+        w = x1 - x; h = y1 - y;
+    }
+    if (w <= 0 || h <= 0) return;
     for (int j = y; j < y + h; j++) {
         uint16_t *p = &s_px[j * s_stride + x];
         for (int i = 0; i < w; i++) p[i] = c;
@@ -202,6 +237,243 @@ int ui_text_wrap(const ui_font_t *f, int x, int y, int w, const char *s, uint16_
         lines++;
     }
     return lines;
+}
+
+/* ── Clipping ─────────────────────────────────────────────── */
+
+void ui_clip_push(int x, int y, int w, int h)
+{
+    /* Past the last level the push is only counted (the deepest clip stays in force), so
+     * the matching pop doesn't take away a level the caller still relies on. */
+    if (s_cd >= (int)(sizeof s_cx / sizeof s_cx[0])) { s_clip_over++; return; }
+    int px = 0, py = 0, pw = W, ph = H;
+    if (s_cd) {
+        int i = s_cd - 1;
+        px = s_cx[i]; py = s_cy[i]; pw = s_cw[i]; ph = s_ch[i];
+    }
+    int x0 = x > px ? x : px, y0 = y > py ? y : py;
+    int x1 = x + w < px + pw ? x + w : px + pw;
+    int y1 = y + h < py + ph ? y + h : py + ph;
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    s_cx[s_cd] = x0; s_cy[s_cd] = y0; s_cw[s_cd] = x1 - x0; s_ch[s_cd] = y1 - y0;
+    s_cd++;
+}
+
+void ui_clip_pop(void) { if (s_clip_over > 0) s_clip_over--; else if (s_cd > 0) s_cd--; }
+
+/* ── Widgets ────────────────────────────────────────────── */
+
+void ui_progress(int x, int y, int w, int h, int value, int max, uint16_t fill, uint16_t track)
+{
+    if (w <= 0 || h <= 0) return;
+    ui_rrect(x, y, w, h, h / 2, track);
+    if (max <= 0 || value <= 0) return;
+    if (value > max) value = max;
+    ui_rrect(x, y, (int)((long)w * value / max), h, h / 2, fill);
+}
+
+int ui_slider_value(int x, int w, int max, int tx)
+{
+    if (w <= 0 || max <= 0) return 0;
+    int v = (int)(((long)(tx - x) * max + w / 2) / w);
+    if (v < 0) v = 0;
+    if (v > max) v = max;
+    return v;
+}
+
+void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id)
+{
+    ui_progress(x, y, w, 8, value, max, col, UI_C_BORDER);
+    int kx = x + (max > 0 ? (int)((long)w * value / max) : 0);
+    if (kx < x) kx = x;
+    if (kx > x + w) kx = x + w;
+    ui_disc((float)kx, (float)y + 4, 14.0f, UI_C_TEXT, 255);
+    ui_hit(x, y - 16, w, 40, id, UI_DRAG);
+}
+
+void ui_blit_rgba(int x, int y, int w, int h, const uint16_t *px, const uint8_t *a)
+{
+    if (!px || w <= 0 || h <= 0) return;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            if (a) {
+                int al = a[j * w + i];
+                if (al) plot(x + i, y + j, px[j * w + i], al);
+            } else {
+                plot(x + i, y + j, px[j * w + i], 255);
+            }
+        }
+}
+
+void ui_icon(int cx, int cy, int size, ui_icon_t which, uint16_t col)
+{
+    int h = size / 2;
+    if (h <= 0) return;
+
+    switch (which) {
+    case UI_ICON_PLAY:
+        for (int j = -h; j <= h; j++) {
+            int d = h - (j < 0 ? -j : j);
+            ui_fill(cx - h / 2, cy + j, d, 1, col);
+        }
+        break;
+
+    case UI_ICON_BACK:
+        for (int j = -h; j <= h; j++) {
+            int d = h - (j < 0 ? -j : j);
+            ui_fill(cx + h / 2 - d, cy + j, d, 1, col);
+        }
+        break;
+
+    case UI_ICON_PAUSE: {
+        int bw = h / 2 > 0 ? h / 2 : 1;
+        ui_fill(cx - h / 2, cy - h, bw, size, col);
+        ui_fill(cx + h / 2 - bw, cy - h, bw, size, col);
+        break;
+    }
+
+    case UI_ICON_VOLUME:
+        ui_fill(cx - h, cy - h / 3, h / 2 + 1, 2 * (h / 3) + 1, col);      /* box */
+        for (int j = -h / 2; j <= h / 2; j++) {                             /* cone */
+            int d = h / 2 - (j < 0 ? -j : j);
+            ui_fill(cx - h / 2, cy + j, d, 1, col);
+        }
+        ui_line((float)(cx + h / 2), (float)(cy - h / 2),
+                (float)(cx + h / 2), (float)(cy + h / 2), 2.0f, col);       /* wave */
+        break;
+
+    case UI_ICON_BATTERY: {
+        int bh = size / 2;
+        ui_fill(cx - h, cy - bh / 2, size, 2, col);
+        ui_fill(cx - h, cy + bh / 2 - 2, size, 2, col);
+        ui_fill(cx - h, cy - bh / 2, 2, bh, col);
+        ui_fill(cx - h + size - 2, cy - bh / 2, 2, bh, col);
+        ui_fill(cx - h + 4, cy - bh / 2 + 4, (size - 8) / 2, bh - 8, col);  /* half charge */
+        ui_fill(cx - h + size, cy - 3, 3, 6, col);                          /* terminal */
+        break;
+    }
+
+    case UI_ICON_WIFI:
+        for (int k = 1; k <= 3; k++) {
+            float r = (float)(h * k) / 3.0f;
+            for (int a = -140; a <= -40; a += 4) {
+                float rad = (float)a * 3.14159265f / 180.0f;
+                ui_disc((float)cx + r * cosf(rad), (float)cy + h + r * sinf(rad), 1.6f, col, 255);
+            }
+        }
+        ui_disc((float)cx, (float)cy + h, 2.5f, col, 255);
+        break;
+    }
+}
+
+void ui_focus_reset(ui_focus_t *f)
+{
+    if (!f) return;
+    f->count = 0;
+    f->current = -1;
+}
+
+bool ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h)
+{
+    if (!f || f->count >= (int)(sizeof f->item / sizeof f->item[0])) return false;
+    f->item[f->count].id = id;
+    f->item[f->count].x = x; f->item[f->count].y = y;
+    f->item[f->count].w = w; f->item[f->count].h = h;
+    f->count++;
+    if (f->current < 0) f->current = id;
+    return true;
+}
+
+int ui_focus_current(const ui_focus_t *f) { return f ? f->current : -1; }
+
+int ui_focus_move(ui_focus_t *f, int dx, int dy)
+{
+    if (!f || f->count <= 0) return -1;
+    if (dx == 0 && dy == 0) return f->current;
+    if (f->current < 0) { f->current = f->item[0].id; return f->current; }
+
+    int ci = -1;
+    for (int i = 0; i < f->count; i++) if (f->item[i].id == f->current) { ci = i; break; }
+    if (ci < 0) { f->current = f->item[0].id; return f->current; }
+
+    int cx = f->item[ci].x + f->item[ci].w / 2;
+    int cy = f->item[ci].y + f->item[ci].h / 2;
+    int best = -1;
+    long best_score = 0;
+
+    for (int i = 0; i < f->count; i++) {
+        if (i == ci) continue;
+        int ix = f->item[i].x + f->item[i].w / 2;
+        int iy = f->item[i].y + f->item[i].h / 2;
+        long ddx = ix - cx, ddy = iy - cy;
+        long along = ddx * dx + ddy * dy;             /* how far in the direction asked */
+        if (along <= 0) continue;
+        long across = ddx * dy - ddy * dx;            /* how far off that axis */
+        if (across < 0) across = -across;
+        long score = along + 2 * across;
+        if (best < 0 || score < best_score) { best = i; best_score = score; }
+    }
+    if (best >= 0) f->current = f->item[best].id;
+    return f->current;
+}
+
+void ui_list_draw(ui_list_t *l, const char *const *rows)
+{
+    if (!l || l->count <= 0 || l->row_h <= 0 || l->w <= 0 || l->h <= 0) return;
+    ui_clip_push(l->x, l->y, l->w, l->h);
+    int first = l->scroll / l->row_h;
+    int y = l->y - (l->scroll % l->row_h);
+    for (int i = first; i < l->count && y < l->y + l->h; i++, y += l->row_h) {
+        if (y + l->row_h > l->y) {
+            uint16_t bg = (i == l->selected) ? UI_C_RAISED : UI_C_PANEL;
+            ui_rrect(l->x, y + 2, l->w, l->row_h - 4, 6, bg);
+            ui_text_l(ui_med, l->x + 16, y + l->row_h / 2, rows[i],
+                      (i == l->selected) ? UI_C_TEXT : UI_C_DIM);
+            ui_hit(l->x, y, l->w, l->row_h, l->base_id + i, UI_TAP);
+        }
+    }
+    ui_clip_pop();
+}
+
+int ui_list_index(const ui_list_t *l, int ty)
+{
+    if (!l || l->row_h <= 0) return -1;
+    int rel = ty - l->y + l->scroll;
+    if (rel < 0) return -1;
+    int i = rel / l->row_h;
+    return (i >= 0 && i < l->count) ? i : -1;
+}
+
+int ui_list_clamp_scroll(const ui_list_t *l, int scroll)
+{
+    int max = l ? l->count * l->row_h - l->h : 0;
+    if (max < 0) max = 0;
+    if (scroll < 0) return 0;
+    return scroll > max ? max : scroll;
+}
+
+static char s_toast[96];
+static int64_t s_toast_until;
+
+void ui_toast(const char *msg, int hold_ms)
+{
+    if (!msg || !*msg || hold_ms <= 0) { s_toast[0] = 0; return; }
+    snprintf(s_toast, sizeof s_toast, "%s", msg);
+    s_toast_until = papp_time_us() + (int64_t)hold_ms * 1000;
+}
+
+bool ui_toast_draw(void)
+{
+    if (!s_toast[0] || papp_time_us() >= s_toast_until) { s_toast[0] = 0; return false; }
+    int w = ui_text_w(ui_med, s_toast) + 48;
+    if (w > W - 40) w = W - 40;
+    int x = (W - w) / 2, y = H - 72;
+    ui_rrect(x, y, w, 48, 12, UI_C_PANEL);
+    ui_clip_push(x + 12, y, w - 24, 48);
+    ui_text_c(ui_med, W / 2, y + 24, s_toast, UI_C_TEXT);
+    ui_clip_pop();
+    return true;
 }
 
 /* ── Touch ─────────────────────────────────────────────────────────────── */
