@@ -5,7 +5,7 @@ with an emblem on its front. Drawn at 4x and scaled down for smooth edges.
 
     python apps/common/icons/make_folder_icons.py
 
-Writes folder_games.png, folder_emulators.png, folder_community.png and folder_education.png next to this script. Copy one to
+Writes folder_games.png, folder_emulators.png, folder_community.png, folder_education.png and folder_tools.png next to this script. Copy one to
 /sd/apps/<folder>/icon.png to use it.
 """
 import os
@@ -91,6 +91,22 @@ def cap(d, cx, cy, ink, hole):
     d.ellipse([cx + 14 * S, cy + 9 * S, cx + 20 * S, cy + 15 * S], fill=ink)
 
 
+def wrench(d, cx, cy, ink, hole):
+    """Wrench at 45 degrees: a handle with a round head and an open jaw at the top right."""
+    import math
+    a = math.radians(-45)
+    ux, uy = math.cos(a), math.sin(a)          # along the handle, towards the head
+    vx, vy = -uy, ux                           # across it
+    def pt(t, s):
+        return (cx + (ux * t + vx * s) * S, cy + (uy * t + vy * s) * S)
+    d.polygon([pt(-20, -4), pt(10, -4), pt(10, 4), pt(-20, 4)], fill=ink)                     # handle
+    d.ellipse([pt(-20, 0)[0] - 5 * S, pt(-20, 0)[1] - 5 * S, pt(-20, 0)[0] + 5 * S, pt(-20, 0)[1] + 5 * S], fill=ink)
+    hx, hy = pt(14, 0)
+    d.ellipse([hx - 11 * S, hy - 11 * S, hx + 11 * S, hy + 11 * S], fill=ink)                 # head
+    d.polygon([pt(10, -4), pt(28, -5), pt(28, 5), pt(10, 4)], fill=hole)                      # jaw
+    d.ellipse([pt(-20, 0)[0] - 2 * S, pt(-20, 0)[1] - 2 * S, pt(-20, 0)[0] + 2 * S, pt(-20, 0)[1] + 2 * S], fill=hole)
+
+
 def make(name, emblem):
     img = base()
     d = ImageDraw.Draw(img)
@@ -104,3 +120,4 @@ if __name__ == "__main__":
     make("folder_emulators.png", cartridge)
     make("folder_community.png", people)
     make("folder_education.png", cap)
+    make("folder_tools.png", wrench)

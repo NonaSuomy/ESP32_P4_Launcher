@@ -66,7 +66,8 @@ CATEGORIES = ("emulators", "games", "tools", "productivity", "education")
 FOLDERS = {"emu.": "Emulators", "game.": "Games", "edu.": "Education",
            "tool.files": "Tools"}   # app id prefixes and exact ids; others: main page
 FOLDER_ICONS = {"Emulators": "folder_emulators.png", "Games": "folder_games.png",
-                "Community": "folder_community.png", "Education": "folder_education.png"}
+                "Community": "folder_community.png", "Education": "folder_education.png",
+                "Tools": "folder_tools.png"}
 COMMUNITY_FOLDER = "Community"
 PAPP_MAGIC = 0x32504150          # "PAP2"
 MANIFEST_MAGIC = 0x464E414D      # "MANF"

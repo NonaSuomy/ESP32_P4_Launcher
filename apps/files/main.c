@@ -136,15 +136,30 @@ static bool path_is_dir(const char *path)
     return papp_fs()->stat(path, &st) == 0 && st.is_dir;
 }
 
-static bool usb_available(void)
+/* The launcher mounts up to four USB drives at /usb, /usb1, /usb2 and /usb3 (0.46+; older
+ * launchers only /usb). A disc (ISO 9660) is listed through opendir, without a mount. */
+static const char *const USB_ROOTS[] = { "/usb", "/usb1", "/usb2", "/usb3" };
+#define USB_ROOT_N (int)(sizeof(USB_ROOTS) / sizeof(USB_ROOTS[0]))
+
+static bool usb_root_available(const char *root)
 {
     papp_stat_t st;
-    if (papp_fs()->stat("/usb", &st) == 0 && st.is_dir) return true;
-    papp_dir_t *d = papp_fs()->opendir("/usb");
+    if (papp_fs()->stat(root, &st) == 0 && st.is_dir) return true;
+    papp_dir_t *d = papp_fs()->opendir(root);
     if (!d) return false;
     papp_fs()->closedir(d);
     return true;
 }
+
+static bool usb_available(void)
+{
+    for (int i = 0; i < USB_ROOT_N; i++)
+        if (usb_root_available(USB_ROOTS[i])) return true;
+    return false;
+}
+
+/* papp_fs_space() is FS v3 (launcher 0.43+): without it there is no way to tell a disc */
+static bool fs_has_space(void) { return papp_fs()->hdr.version >= 3; }
 
 static int entry_cmp(const void *a, const void *b)
 {
@@ -180,7 +195,8 @@ static const char *drive_label(const pane_t *pane)
 {
     if (!strcmp(pane->root, "/sd")) return "SD CARD";
     uint64_t total = 0, free_bytes = 0;
-    if (!papp_fs_space("/usb", &total, &free_bytes)) return "OPTICAL DISC";
+    if (!fs_has_space()) return "DRIVE";
+    if (!papp_fs_space(pane->root, &total, &free_bytes)) return "OPTICAL DISC";
     return total <= 2u * 1024u * 1024u ? "FLOPPY" : "USB DRIVE";
 }
 
@@ -246,11 +262,22 @@ static void render_manager(const char *status)
 
 static void toggle_drive(pane_t *pane)
 {
-    static const char *const choices[] = { "SD card", "USB drive / disc / floppy" };
-    int selected = !strcmp(pane->root, "/sd") ? 0 : 1;
-    int choice = papp_ui_menu("Choose drive", choices, 2, selected);
+    /* SD card plus every USB drive present (or /usb alone when none answers yet: detection can
+     * lag behind a freshly inserted disc) */
+    const char *choices[1 + USB_ROOT_N], *roots[1 + USB_ROOT_N];
+    char labels[USB_ROOT_N][32];
+    int n = 0, selected = 0;
+    const bool any_usb = usb_available();
+    choices[n] = "SD card"; roots[n++] = "/sd";
+    for (int i = 0; i < USB_ROOT_N; i++) {
+        if (!usb_root_available(USB_ROOTS[i]) && (i > 0 || any_usb)) continue;
+        snprintf(labels[i], sizeof(labels[i]), "USB %d (%s)", i + 1, USB_ROOTS[i]);
+        if (!strcmp(pane->root, USB_ROOTS[i])) selected = n;
+        choices[n] = labels[i]; roots[n++] = USB_ROOTS[i];
+    }
+    int choice = papp_ui_menu("Choose drive", choices, n, selected);
     if (choice < 0) return;
-    const char *new_root = choice == 0 ? "/sd" : "/usb";
+    const char *new_root = roots[choice];
     const char *suffix = pane->path + strlen(pane->root);
     char next[256];
     snprintf(next, sizeof(next), "%s%s", new_root, suffix);
@@ -340,7 +367,7 @@ static void copy_selected(void)
     pane_t *src = &s_panes[s_active_pane], *dst = &s_panes[1 - s_active_pane];
     if (src->selected < 0 || src->selected >= src->count) return;
     uint64_t total_bytes = 0, free_bytes = 0;
-    if (!strcmp(dst->root, "/usb") && !papp_fs_space("/usb", &total_bytes, &free_bytes)) {
+    if (strcmp(dst->root, "/sd") && fs_has_space() && !papp_fs_space(dst->root, &total_bytes, &free_bytes)) {
         papp_ui_message("Copy", "Optical discs are read-only. Choose the SD card as the destination.");
         return;
     }
@@ -555,9 +582,11 @@ int main(int argc, char **argv)
         strlcpy(s_panes[i].root, "/sd", sizeof(s_panes[i].root));
         strlcpy(s_panes[i].path, "/sd", sizeof(s_panes[i].path));
     }
-    if (usb_available()) {
-        strlcpy(s_panes[1].root, "/usb", sizeof(s_panes[1].root));
-        strlcpy(s_panes[1].path, "/usb", sizeof(s_panes[1].path));
+    for (int i = 0; i < USB_ROOT_N; i++) {          /* the right pane starts on the first USB drive */
+        if (!usb_root_available(USB_ROOTS[i])) continue;
+        strlcpy(s_panes[1].root, USB_ROOTS[i], sizeof(s_panes[1].root));
+        strlcpy(s_panes[1].path, USB_ROOTS[i], sizeof(s_panes[1].path));
+        break;
     }
     pane_reload(&s_panes[0]);
     pane_reload(&s_panes[1]);
