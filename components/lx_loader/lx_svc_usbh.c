@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "usb/usb_host.h"
+#include "lx_usbdisk.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -311,6 +312,8 @@ static int usbh_claim(papp_usb_dev_t *d, uint8_t intf, uint8_t alt)
     if (d->claimed & (1u << intf)) usb_host_interface_release(s_client, d->h, intf);    /* a new alternate */
     d->claimed &= ~(1u << intf);
     esp_err_t e = usb_host_interface_claim(s_client, d->h, intf, alt);
+    if (e != ESP_OK && lx_usbdisk_lend(d->addr))   /* the launcher's drive service had it */
+        e = usb_host_interface_claim(s_client, d->h, intf, alt);
     if (e == ESP_OK) {
         d->claimed |= 1u << intf;
         note_endpoints(d, intf, alt, 0);
@@ -330,6 +333,8 @@ static int usbh_claim_endpoint(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uin
     SVC_ENTER();
     xSemaphoreTake(d->lock, portMAX_DELAY);
     esp_err_t e = usb_host_interface_claim_endpoint(s_client, d->h, intf, alt, ep);
+    if (e != ESP_OK && lx_usbdisk_lend(d->addr))
+        e = usb_host_interface_claim_endpoint(s_client, d->h, intf, alt, ep);
     int r = PAPP_E_OK;
     if (e == ESP_OK) {
         d->claimed |= 1u << intf;
@@ -538,5 +543,6 @@ int lx_svc_usbh_end_run(void)
         }
     xSemaphoreGive(s_lock);
     if (n) ESP_LOGI(TAG, "closed %d USB device%s the app left open", n, n == 1 ? "" : "s");
+    lx_usbdisk_return_lent();                         /* drives lent to the app go back */
     return n;
 }

@@ -42,13 +42,14 @@ static const char *TAG = "lx_usbdisk";
 #define ISO_NO_DISC_US (10 * 1000 * 1000)   /* a drive without an ISO 9660 disc: probe again after this */
 #define MEDIA_POLL_MS 3000
 
-typedef enum { EV_CONNECTED, EV_DISCONNECTED, EV_EJECT, EV_FREE } ev_type_t;
+typedef enum { EV_CONNECTED, EV_DISCONNECTED, EV_EJECT, EV_FREE, EV_LEND, EV_RETURN } ev_type_t;
 typedef struct {
     ev_type_t type;
     uint8_t addr;
     uint8_t slot;
     msc_host_device_handle_t dev;
-    SemaphoreHandle_t done;         /* EV_EJECT: given when finished */
+    SemaphoreHandle_t done;         /* EV_EJECT, EV_LEND: given when finished */
+    bool *result;                   /* EV_LEND: released */
 } ev_t;
 
 static QueueHandle_t s_q;
@@ -74,6 +75,7 @@ typedef struct {
 
 static usb_disk_t s_disks[LX_USBDISK_MAX_DEVICES];
 static uint8_t s_waiting[8];
+static uint8_t s_lent[LX_USBDISK_MAX_DEVICES];   /* addresses lent to an app (0 = none) */
 static volatile uint32_t s_gen;
 
 /* ISO parsing is serialized with other USB MSC requests by s_mx. One sector buffer for all
@@ -678,6 +680,8 @@ static void disk_task(void *arg)
         }
         switch (ev.type) {
         case EV_CONNECTED:
+            for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i)
+                if (s_lent[i] == ev.addr) s_lent[i] = 0;          /* a new device at that address */
             if (free_slot() >= 0) take_device(ev.addr);
             else wait_for_turn(ev.addr);
             break;
@@ -697,6 +701,36 @@ static void disk_task(void *arg)
             break;
         case EV_FREE:
             if (ev.slot < LX_USBDISK_MAX_DEVICES) count_free(&s_disks[ev.slot]);
+            break;
+        case EV_LEND: {
+            bool released = false;
+            for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i) {
+                usb_disk_t *u = &s_disks[i];
+                if (!u->dev || u->addr != ev.addr || u->gone) continue;
+                if (u->mounted) {
+                    ESP_LOGW(TAG, "%s is mounted: not lent to the app", u->root);
+                    break;
+                }
+                for (unsigned k = 0; k < LX_USBDISK_MAX_DEVICES; ++k)
+                    if (!s_lent[k]) { s_lent[k] = ev.addr; break; }
+                ESP_LOGI(TAG, "%s (%s) lent to the app until it exits", u->root, u->product);
+                drop_device(i);
+                released = true;
+                break;
+            }
+            if (ev.result) *ev.result = released;
+            if (ev.done) xSemaphoreGive(ev.done);
+            break;
+        }
+        case EV_RETURN:
+            for (unsigned k = 0; k < LX_USBDISK_MAX_DEVICES; ++k) {
+                if (!s_lent[k]) continue;
+                const uint8_t addr = s_lent[k];
+                s_lent[k] = 0;
+                ESP_LOGI(TAG, "taking back the drive at address %u", addr);
+                if (free_slot() >= 0) take_device(addr);     /* unplugged meanwhile: install fails */
+                else wait_for_turn(addr);
+            }
             break;
         }
     }
@@ -859,6 +893,36 @@ esp_err_t lx_usbdisk_eject(void)
     bool ok = xSemaphoreTake(done, pdMS_TO_TICKS(10000));
     if (ok) vSemaphoreDelete(done);          /* else the task still holds it: leave it */
     return ok ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+bool lx_usbdisk_lend(uint8_t addr)
+{
+    if (!s_q || !addr) return false;
+    bool owned = false;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i)
+        if (s_disks[i].dev && s_disks[i].addr == addr && !s_disks[i].gone) owned = true;
+    xSemaphoreGive(s_mx);
+    if (!owned) return false;
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
+    if (!done) return false;
+    static bool s_released;                  /* written by the disk task before it gives done */
+    s_released = false;
+    ev_t ev = { .type = EV_LEND, .addr = addr, .done = done, .result = &s_released };
+    xQueueSend(s_q, &ev, portMAX_DELAY);
+    bool ok = xSemaphoreTake(done, pdMS_TO_TICKS(10000));
+    if (ok) vSemaphoreDelete(done);          /* else the task still holds it: leave it */
+    return ok && s_released;
+}
+
+void lx_usbdisk_return_lent(void)
+{
+    if (!s_q) return;
+    bool any = false;
+    for (unsigned k = 0; k < LX_USBDISK_MAX_DEVICES; ++k) if (s_lent[k]) any = true;
+    if (!any) return;
+    ev_t ev = { .type = EV_RETURN };
+    xQueueSend(s_q, &ev, portMAX_DELAY);
 }
 
 bool lx_usbdisk_is_path(const char *path)

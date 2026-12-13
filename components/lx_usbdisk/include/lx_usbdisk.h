@@ -67,6 +67,13 @@ uint32_t lx_usbdisk_generation(void);
 /* Writes everything out and unmounts all connected USB drives so they can be removed. */
 esp_err_t lx_usbdisk_eject(void);
 
+/* An app's raw USB access (USBH claim) asks for a drive this driver holds: an unmounted one (an
+ * optical drive, an unformatted medium) is let go so the app can claim its interface; a mounted
+ * FAT drive is not. True when the drive at addr was released. lx_usbdisk_return_lent() takes
+ * every lent drive back (end of the app's run). */
+bool lx_usbdisk_lend(uint8_t addr);
+void lx_usbdisk_return_lent(void);
+
 /* true if path is on the USB drive ("/usb" or "/usb/...") */
 bool lx_usbdisk_is_path(const char *path);
 
