@@ -166,12 +166,12 @@ void ui_line(float x0, float y0, float x1, float y1, float th, uint16_t c)
 /* ── Text ──────────────────────────────────────────────────────────────── */
 
 /* Glyph tables start at 0x20 and run for n entries: 95 for the ASCII faces, 224 for the
- * Latin-1 ones, so the same arithmetic serves both. Anything outside falls back to the
- * first slot, which every face fills with a visible stand-in. */
+ * Latin-1 ones, so the same arithmetic serves both. Anything outside draws '?', which
+ * every face has (slot 0 is the space, so a Latin-1 letter in an ASCII face would vanish). */
 static const cf_glyph_t *glyph(const ui_font_t *f, int ch)
 {
     int n = CF(f)->n;
-    return &CF(f)->g[(ch >= 32 && ch < 32 + n) ? ch - 32 : 0];
+    return &CF(f)->g[(ch >= 32 && ch < 32 + n) ? ch - 32 : '?' - 32];
 }
 
 static void draw_glyph(const ui_font_t *f, const cf_glyph_t *g, int x, int y, uint16_t c)
@@ -461,10 +461,6 @@ int ui_flow_layout(const ui_font_t *f, int w, int h, const ui_flow_t *src, int n
         out[pages].end_para = para; out[pages].end_off = off;
         out[pages].lines = lines;  out[pages].w = w;
         pages++;
-
-        /* A paragraph boundary that ended exactly on a page edge should not emit an empty
-         * page for the gap that follows it. */
-        if (para < n && off == 0 && pages < max_pages) { }
     }
     return pages;
 }
@@ -478,13 +474,16 @@ void ui_flow_draw(const ui_font_t *f, const ui_page_t *pg, int x, int y,
     int top = y;
     int first = 1;
 
-    for (int p = pg->para; p <= pg->end_para; p++) {
+    /* end_para is one past the last paragraph when the page ends on a paragraph boundary
+     * (n on the last page), so it is entered only when the page ends inside it. */
+    for (int p = pg->para; p < pg->end_para || (p == pg->end_para && pg->end_off > 0); p++) {
         int len = src[p].text ? (int)strlen(src[p].text) : 0;
         int off = (p == pg->para) ? pg->off : 0;
         int stop = (p == pg->end_para) ? pg->end_off : len;
 
-        if (!first) top += src[p].gap;
-        first = 0;
+        /* The gap goes before a paragraph that starts below a drawn line, as in
+         * ui_flow_layout: empty paragraphs at the top of a page add nothing. */
+        if (!first && off == 0) top += src[p].gap;
 
         while (off < stop) {
             int lw = 0;
@@ -493,6 +492,7 @@ void ui_flow_draw(const ui_font_t *f, const ui_page_t *pg, int x, int y,
             u8_draw(f, x, top, src[p].text + off, src[p].text + off + take, col, x + pg->w);
             off += take;
             top += lh;
+            first = 0;
         }
     }
 }

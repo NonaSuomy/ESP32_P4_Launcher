@@ -120,6 +120,12 @@ int main(void)
             for (int i = 0; i < BW * BH; i++) n += (buf[i] != 0);
             printf("nonzero=%d\n", n);
 
+        } else if (!strcmp(cmd, "topmost_nz")) {
+            int best = -1;
+            for (int i = 0; i < BW * BH && best < 0; i++)
+                if (buf[i]) best = i / BW;
+            printf("topmost_nz=%d\n", best);
+
         } else if (!strcmp(cmd, "rightmost_nz")) {
             int best = -1;
             for (int y = 0; y < BH; y++)
@@ -254,6 +260,8 @@ int main(void)
             s_flow[0].gap = 12;
             for (char *q = s_para_buf; *q; q++)
                 if (*q == '|' && np < 24) { *q = 0; s_flow[np].text = q + 1; s_flow[np].gap = 12; np++; }
+            /* Tripwire: the kit must not read past the np paragraphs it was given. */
+            for (int k = np; k < 24; k++) { s_flow[k].text = (const char *)1; s_flow[k].gap = 0; }
 
             ui_page_t pages[64];
             int n = ui_flow_layout(ui_small, w, hh, s_flow, np, pages, 64);

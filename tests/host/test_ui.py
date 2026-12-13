@@ -307,6 +307,20 @@ def main():
         v = run(drv, f"reset\nflowdraw 300 70 {page} {text}\nrightmost_nz\n")
         check(f"flow page {page}: nothing past x=300", int(v["rightmost_nz"][0]) <= 300, True)
 
+    # the last page ends at paragraph n: drawing it must not touch src[n] (the driver's
+    # unused entries are a tripwire that crashes on a read)
+    v = run(drv, "reset\nflowdraw 300 400 0 Short|text\nnonzero\n")
+    check("flow: last page draws without reading past the paragraphs", int(v["nonzero"][0]) > 0, True)
+
+    # an empty paragraph at the top of a page adds no gap, in layout and in drawing alike
+    a = run(drv, "reset\nflowdraw 300 200 0 |Hello\ntopmost_nz\n")
+    b = run(drv, "reset\nflowdraw 300 200 0 Hello\ntopmost_nz\n")
+    check("flow: empty first paragraph adds no gap", a["topmost_nz"][0], b["topmost_nz"][0])
+
+    # an ASCII face draws '?' for a Latin-1 letter, not the space in slot 0
+    v = run(drv, "reset\nu8draw 0 \u00e9\nnonzero\n")
+    check("ascii face shows '?' for e acute", int(v["nonzero"][0]) > 0, True)
+
     # ---- report ----
     if failures:
         print(f"{len(failures)} of {checks} checks FAILED")
