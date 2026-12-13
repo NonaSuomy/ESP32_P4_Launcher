@@ -6,6 +6,10 @@
  * Montserrat font itself: a derived bitmap, so the name is used descriptively.
  * License: see NOTICE-montserrat.txt in this directory.
  *
+ * No reproducible generator run: F_SMALL matches make_font.py on Pillow 13.0.0 / FreeType
+ * 2.14.3, but F_MED and F_LARGE do not reproduce from any Montserrat in the LVGL copy at
+ * Pillow 11.3, 12.0, 12.3 or 13.0, so regenerating them rewrites their bytes.
+ *
  *   F_SMALL  18 px glyphs / 23 px line   95 glyphs (ASCII 32..126)
  *   F_MED    26 / 33                     95
  *   F_LARGE  44 / 55                     95
