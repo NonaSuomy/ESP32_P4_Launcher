@@ -71,7 +71,8 @@ void ui_disc(float cx, float cy, float r, uint16_t c, int alpha); /* alpha 0..25
 void ui_line(float x0, float y0, float x1, float y1, float width, uint16_t c);
 
 /* ── Clipping: everything drawn until the matching pop stays inside the rect ──
- * ui_clip_push intersects with the rect already in force; 8 levels deep. */
+ * ui_clip_push intersects with the rect already in force; 8 levels deep (deeper pushes keep
+ * the 8th clip and still pair with their pops). */
 void ui_clip_push(int x, int y, int w, int h);
 void ui_clip_pop(void);
 
@@ -107,7 +108,7 @@ void ui_icon(int cx, int cy, int size, ui_icon_t which, uint16_t col);
 typedef struct { int id, x, y, w, h; } ui_focus_item_t;
 typedef struct { int count, current; ui_focus_item_t item[32]; } ui_focus_t;
 void ui_focus_reset(ui_focus_t *f);
-void ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h);
+bool ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h);  /* false when full (32) */
 int  ui_focus_current(const ui_focus_t *f);        /* id, or -1 */
 int  ui_focus_move(ui_focus_t *f, int dx, int dy); /* new id, or the current one */
 

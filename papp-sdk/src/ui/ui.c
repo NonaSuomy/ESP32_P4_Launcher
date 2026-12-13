@@ -36,7 +36,7 @@ static uint16_t *s_px;
 static int s_stride;
 
 /* Clip rectangles, innermost last. Depth 0 means the whole screen. */
-static int s_cd;
+static int s_cd, s_clip_over;
 static int s_cx[8], s_cy[8], s_cw[8], s_ch[8];
 
 /* ── Frame ─────────────────────────────────────────────────────────────── */
@@ -55,6 +55,7 @@ void ui_begin_keep(papp_surface_t *s)
     s_px = papp_disp_lock(s, &s_stride);
     s_nhit = 0;
     s_cd = 0;
+    s_clip_over = 0;
 }
 
 void ui_begin(papp_surface_t *s)
@@ -242,7 +243,9 @@ int ui_text_wrap(const ui_font_t *f, int x, int y, int w, const char *s, uint16_
 
 void ui_clip_push(int x, int y, int w, int h)
 {
-    if (s_cd >= (int)(sizeof s_cx / sizeof s_cx[0])) return;
+    /* Past the last level the push is only counted (the deepest clip stays in force), so
+     * the matching pop doesn't take away a level the caller still relies on. */
+    if (s_cd >= (int)(sizeof s_cx / sizeof s_cx[0])) { s_clip_over++; return; }
     int px = 0, py = 0, pw = W, ph = H;
     if (s_cd) {
         int i = s_cd - 1;
@@ -257,7 +260,7 @@ void ui_clip_push(int x, int y, int w, int h)
     s_cd++;
 }
 
-void ui_clip_pop(void) { if (s_cd > 0) s_cd--; }
+void ui_clip_pop(void) { if (s_clip_over > 0) s_clip_over--; else if (s_cd > 0) s_cd--; }
 
 /* ── Widgets ────────────────────────────────────────────── */
 
@@ -371,14 +374,15 @@ void ui_focus_reset(ui_focus_t *f)
     f->current = -1;
 }
 
-void ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h)
+bool ui_focus_add(ui_focus_t *f, int id, int x, int y, int w, int h)
 {
-    if (!f || f->count >= (int)(sizeof f->item / sizeof f->item[0])) return;
+    if (!f || f->count >= (int)(sizeof f->item / sizeof f->item[0])) return false;
     f->item[f->count].id = id;
     f->item[f->count].x = x; f->item[f->count].y = y;
     f->item[f->count].w = w; f->item[f->count].h = h;
     f->count++;
     if (f->current < 0) f->current = id;
+    return true;
 }
 
 int ui_focus_current(const ui_focus_t *f) { return f ? f->current : -1; }

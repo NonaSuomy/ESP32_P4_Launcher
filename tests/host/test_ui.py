@@ -142,6 +142,12 @@ def main():
     check("pop restores the whole frame", v["count"][0], "400")
     check("extra pops are harmless", v["count"][1], "500")   # 400 + the new 10x10
 
+    # past 8 levels a push keeps the 8th clip, and its pop must not remove the 8th level
+    v = run(drv, "reset\n" + "clip 0 0 200 200\n" * 7 + "clip 0 0 100 100\nclip 0 0 10 10\n"
+                 "fill 0 0 800 480 65535\ncount 65535\nunclip\nfill 0 0 800 480 1234\ncount 1234\n")
+    check("9th clip keeps the 8th in force", v["count"][0], "10000")
+    check("its pop leaves the 8th level", v["count"][1], "10000")
+
     v = run(drv, "reset\nclip 0 0 10 10\nbegin\nfill 0 0 20 20 65535\ncount 65535\n")
     check("ui_begin resets the clip", v["count"][0], "400")
 
