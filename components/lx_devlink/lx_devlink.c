@@ -375,10 +375,11 @@ static void h_info(uint16_t seq)
     if (run) jcat(&j, ",\"slot\":\"%s\",\"slot_addr\":%lu,\"slot_size\":%lu", run->label,
                   (unsigned long)run->address, (unsigned long)run->size);
     lx_usbdisk_info_t usb;                  /* a USB drive at /usb (lx_usbdisk) */
+#define USB_MEDIA_NAME(m) ((m) == LX_USBDISK_MEDIA_FLOPPY ? "floppy" : \
+                           (m) == LX_USBDISK_MEDIA_CDROM ? "cdrom" : \
+                           (m) == LX_USBDISK_MEDIA_DVDROM ? "dvdrom" : "disk")
     lx_usbdisk_info(&usb);
-    const char *usb_media = usb.media_type == LX_USBDISK_MEDIA_FLOPPY ? "floppy" :
-                            usb.media_type == LX_USBDISK_MEDIA_CDROM ? "cdrom" :
-                            usb.media_type == LX_USBDISK_MEDIA_DVDROM ? "dvdrom" : "disk";
+    const char *usb_media = USB_MEDIA_NAME(usb.media_type);
     jcat(&j, ",\"usb_drive\":{\"present\":%s,\"mounted\":%s,\"high_speed\":%s,\"media\":",
          usb.present ? "true" : "false", usb.mounted ? "true" : "false", usb.high_speed ? "true" : "false");
     jstr(&j, usb_media);
@@ -404,8 +405,10 @@ static void h_info(uint16_t seq)
         else strlcpy(path, "/usb", sizeof(path));
         jcat(&j, "{\"path\":");
         jstr(&j, path);
-        jcat(&j, ",\"mounted\":%s,\"total\":%llu,\"free\":%llu,\"label\":",
-             drive.mounted ? "true" : "false",
+        jcat(&j, ",\"mounted\":%s,\"media\":", drive.mounted ? "true" : "false");
+        jstr(&j, USB_MEDIA_NAME(drive.media_type));
+        jcat(&j, ",\"device_bytes\":%llu,\"total\":%llu,\"free\":%llu,\"label\":",
+             (unsigned long long)drive.device_bytes,
              (unsigned long long)drive.total_bytes, (unsigned long long)drive.free_bytes);
         jstr(&j, drive.label);
         jcat(&j, ",\"product\":");
