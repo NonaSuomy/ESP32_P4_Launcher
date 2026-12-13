@@ -8,8 +8,8 @@
  * happen on the home task. While an app runs the task only waits: the app
  * owns the display and input, and the home screen is redrawn when it exits.
  *
- * Apps: /sd/apps/<dir>/<file>.papp, named by their manifest, with an optional
- * /sd/apps/<dir>/icon.png (any size; shown at 88x88). Gamepad / keyboard move
+ * Apps: /sd/apps or /usb[1-3]/apps/<dir>/<file>.papp, named by their manifest, with an optional
+ * an optional icon.png beside the package. Gamepad / keyboard move
  * the focus to the nearest item in the direction pressed; A / Enter starts.
  *
  * Folders: a directory in /sd/apps with no .papp in it, holding app directories
@@ -324,9 +324,15 @@ static void scan_apps(void)
     s_files_app[0] = 0;
     if (!apps_room()) return;
     scan_dir(APPS_DIR, "");
-    lx_usbdisk_info_t usb;
-    lx_usbdisk_info(&usb);
-    if (usb.mounted && apps_room()) scan_dir("/usb/apps", "");
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES && apps_room(); i++) {
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info_at(i, &usb);
+        if (!usb.mounted) continue;
+        char root[16];
+        if (i == 0) snprintf(root, sizeof(root), "/usb/apps");
+        else snprintf(root, sizeof(root), "/usb%u/apps", i);
+        scan_dir(root, "");
+    }
     bool here = false;
     for (int i = 0; i < s_napps; i++) here |= s_apps[i].is_folder && strcmp(s_apps[i].name, s_folder) == 0;
     if (!here) s_folder[0] = 0;
