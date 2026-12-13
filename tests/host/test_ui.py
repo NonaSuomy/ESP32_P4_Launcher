@@ -11,6 +11,7 @@ The widths are golden values captured from this implementation on 2026-12-10. A 
 one of them is a visual change and should be reviewed, not silently accepted.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,22 @@ def run(drv, script):
     if VERBOSE:
         print("--- script ---\n" + script.strip() + "\n--- output ---\n" + r.stdout.strip())
     return vals
+
+
+def run_raw(drv, script):
+    r = subprocess.run([drv], input=script, capture_output=True, text=True)
+    if r.returncode:
+        print("DRIVER FAILED\n" + r.stdout + r.stderr)
+        sys.exit(1)
+    if VERBOSE:
+        print("--- script ---\n" + script.strip() + "\n--- output ---\n" + r.stdout.strip())
+    return r.stdout
+
+
+def pages_of(out):
+    """'pg 0 p0 o0 ep0 eo73 l3' -> [(para, off, end_para, end_off, lines), ...]"""
+    rows = re.findall(r"^pg (\d+) p(\d+) o(\d+) ep(\d+) eo(\d+) l(\d+)$", out, re.M)
+    return [tuple(int(x) for x in r[1:]) for r in rows]
 
 
 def check(name, got, want):
@@ -241,6 +258,68 @@ def main():
     v = run(drv, "theme 4660 65535\nfillbg\ncount 4660\npx 0 0\n")
     check("theme swaps the background", v["px"][0], "4660")
     check("the whole frame uses it", v["count"][0], "384000")
+
+    # ---- 18. UTF-8 decoding, including malformed and truncated input ----
+    v = run(drv, "u8next c3a9\nu8next e28094\nu8next f09f9880\nu8next 80\nu8next c3\n")
+    check("decode: 2-byte (e acute)", v["cp"][0], "233")
+    check("decode: 3-byte (em dash)", v["cp"][1], "8212")
+    check("decode: 4-byte (emoji)", v["cp"][2], "128512")
+    check("decode: stray continuation byte", v["cp"][3], "65533")
+    check("decode: sequence cut at the buffer end", v["cp"][4], "65533")
+    check("decode: bytes consumed", v["n"][0], "2")
+
+    # ---- 19. codepoint to glyph key ----
+    v = run(drv, "u8map 233\nu8map 8217\nu8map 8212\nu8map 1046\n")
+    check("map: Latin-1 is identity", v["map"][0], "233")
+    check("map: right single quote -> 0x81", v["map"][1], "129")
+    check("map: em dash -> 0x85", v["map"][2], "133")
+    check("map: uncovered -> '?'", v["map"][3], "63")
+
+    # ---- 20. UTF-8 widths agree with the byte path where they overlap ----
+    v = run(drv, "font med\nwidth abc\nu8w 1 abc\nu8w 2 caf\nu8w 2 \u00e9\nu8w 2 caf\u00e9\n"
+                 "u8w 3 \u201c\u2026\u2014\n")
+    check("utf-8 ascii width == byte width", v["u8w"][0], v["width"][0])
+    check("advance is additive across scripts",
+          int(v["u8w"][1]) + int(v["u8w"][2]), int(v["u8w"][3]))
+    check("marks from another block have real width", int(v["u8w"][4]) > 0, True)
+
+    # ---- 21. flow: the pages tile the text, and no line draws past the column ----
+    text = ("Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron "
+            "pi rho sigma tau upsilon phi chi psi omega. A second sentence runs on to make the "
+            "paragraph long enough to need more than one page at a narrow width, which is the "
+            "whole point of laying this out rather than wrapping it once.")
+    for w, h in ((300, 70), (200, 120), (420, 48)):
+        out = run_raw(drv, f"flow {w} {h} {text}\n")
+        again = run_raw(drv, f"flow {w} {h} {text}\n")
+        check(f"flow {w}x{h}: deterministic", again, out)
+        pgs = pages_of(out)
+        check(f"flow {w}x{h}: produced pages", len(pgs) >= 1, True)
+        check(f"flow {w}x{h}: starts at the beginning", (pgs[0][0], pgs[0][1]), (0, 0))
+        check(f"flow {w}x{h}: no empty page", all(p[4] > 0 for p in pgs), True)
+        contiguous = all((pgs[i][2], pgs[i][3]) == (pgs[i + 1][0], pgs[i + 1][1])
+                         for i in range(len(pgs) - 1))
+        check(f"flow {w}x{h}: pages meet end to end", contiguous, True)
+        check(f"flow {w}x{h}: reaches the end of the text",
+              (pgs[-1][2], pgs[-1][3]), (1, 0))
+
+    # drawing each page keeps every pixel inside the column
+    for page in range(3):
+        v = run(drv, f"reset\nflowdraw 300 70 {page} {text}\nrightmost_nz\n")
+        check(f"flow page {page}: nothing past x=300", int(v["rightmost_nz"][0]) <= 300, True)
+
+    # the last page ends at paragraph n: drawing it must not touch src[n] (the driver's
+    # unused entries are a tripwire that crashes on a read)
+    v = run(drv, "reset\nflowdraw 300 400 0 Short|text\nnonzero\n")
+    check("flow: last page draws without reading past the paragraphs", int(v["nonzero"][0]) > 0, True)
+
+    # an empty paragraph at the top of a page adds no gap, in layout and in drawing alike
+    a = run(drv, "reset\nflowdraw 300 200 0 |Hello\ntopmost_nz\n")
+    b = run(drv, "reset\nflowdraw 300 200 0 Hello\ntopmost_nz\n")
+    check("flow: empty first paragraph adds no gap", a["topmost_nz"][0], b["topmost_nz"][0])
+
+    # an ASCII face draws '?' for a Latin-1 letter, not the space in slot 0
+    v = run(drv, "reset\nu8draw 0 \u00e9\nnonzero\n")
+    check("ascii face shows '?' for e acute", int(v["nonzero"][0]) > 0, True)
 
     # ---- report ----
     if failures:

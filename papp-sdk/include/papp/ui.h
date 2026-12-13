@@ -96,6 +96,25 @@ void ui_list_draw(ui_list_t *l, const char *const *rows);
 int  ui_list_index(const ui_list_t *l, int ty);      /* row under ty, or -1 */
 int  ui_list_clamp_scroll(const ui_list_t *l, int scroll);
 
+/* ── UTF-8 text and flowing pages ──
+ * ui_text_w/ui_text_wrap are byte-indexed and therefore ASCII: a UTF-8 string renders as
+ * mojibake. These decode first. Coverage is ASCII plus Latin-1 plus the six marks an EPUB
+ * leans on (curly quotes, en/em dash, ellipsis, bullet); anything else draws '?' and is
+ * reported as '?' by ui_utf8_map(), so a caller can count what it lost. */
+int  ui_utf8_next(const char **s);       /* one codepoint, pointer advanced; 0 at NUL */
+int  ui_utf8_map(int cp);                /* codepoint -> glyph key, '?' when uncovered */
+int  ui_utf8_w(const ui_font_t *f, const char *s);
+int  ui_text_utf8(const ui_font_t *f, int x, int y, const char *s, uint16_t c);
+int  ui_text_utf8_n(const ui_font_t *f, int x, int y, const char *s, int n, uint16_t c, int x_max);
+
+/* Flow: paragraphs (text + the gap before them) laid out into pages that fit w x h. */
+typedef struct { const char *text; int gap; } ui_flow_t;
+typedef struct { int para, off, end_para, end_off, lines, w; } ui_page_t;
+int  ui_flow_layout(const ui_font_t *f, int w, int h, const ui_flow_t *src, int n,
+                    ui_page_t *out, int max_pages);
+void ui_flow_draw(const ui_font_t *f, const ui_page_t *pg, int x, int y,
+                  const ui_flow_t *src, uint16_t col);
+
 /* ── Pictures, icons and pad focus ── */
 /* RGB565 pixels with a per-pixel alpha map (NULL = opaque), confined by the clip. */
 void ui_blit_rgba(int x, int y, int w, int h, const uint16_t *px, const uint8_t *a);

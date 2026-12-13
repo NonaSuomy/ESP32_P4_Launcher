@@ -165,9 +165,25 @@ void ui_line(float x0, float y0, float x1, float y1, float th, uint16_t c)
 
 /* ── Text ──────────────────────────────────────────────────────────────── */
 
+/* Glyph tables start at 0x20 and run for n entries: 95 for the ASCII faces, 224 for the
+ * Latin-1 ones, so the same arithmetic serves both. Anything outside falls back to
+ * slot 0, the space: the byte-indexed text calls have always drawn non-ASCII bytes blank. */
 static const cf_glyph_t *glyph(const ui_font_t *f, int ch)
 {
-    return &CF(f)->g[ch >= 32 && ch < 127 ? ch - 32 : 0];
+    int n = CF(f)->n;
+    return &CF(f)->g[(ch >= 32 && ch < 32 + n) ? ch - 32 : 0];
+}
+
+static void draw_glyph(const ui_font_t *f, const cf_glyph_t *g, int x, int y, uint16_t c)
+{
+    int gx = x + g->x, gy = y + g->y, bw = (g->w + 1) / 2;
+    const uint8_t *p = CF(f)->px + g->off;
+    for (int j = 0; j < g->h; j++)
+        for (int i = 0; i < g->w; i++) {
+            int v = p[j * bw + i / 2];
+            v = (i & 1) ? v & 15 : v >> 4;
+            if (v) plot(gx + i, gy + j, c, v * 17);
+        }
 }
 
 static int text_wn(const ui_font_t *f, const char *s, int n)
@@ -191,14 +207,7 @@ int ui_text_n(const ui_font_t *f, int x, int y, const char *s, int n, uint16_t c
     for (int k = 0; k < n && s[k]; k++) {
         const cf_glyph_t *g = glyph(f, (unsigned char)s[k]);
         if (x + g->adv > x_max) break;
-        int gx = x + g->x, gy = y + g->y, bw = (g->w + 1) / 2;
-        const uint8_t *p = CF(f)->px + g->off;
-        for (int j = 0; j < g->h; j++)
-            for (int i = 0; i < g->w; i++) {
-                int v = p[j * bw + i / 2];
-                v = (i & 1) ? v & 15 : v >> 4;
-                if (v) plot(gx + i, gy + j, c, v * 17);
-            }
+        draw_glyph(f, g, x, y, c);
         x += g->adv;
     }
     return x;
@@ -290,6 +299,210 @@ void ui_slider(int x, int y, int w, int value, int max, uint16_t col, int id)
     if (kx > x + w) kx = x + w;
     ui_disc((float)kx, (float)y + 4, 14.0f, UI_C_TEXT, 255);
     ui_hit(x, y - 16, w, 40, id, UI_DRAG);
+}
+
+/* ── UTF-8 ────────────────────────────────────────────────────────────────
+ * The glyph key is one byte, so the reachable repertoire is ASCII plus Latin-1. The marks
+ * an EPUB needs beyond that are parked in C1, which this format otherwise leaves empty:
+ * 0x80 ', 0x81 ', 0x82 ", 0x83 ", 0x84 -, 0x85 --, 0x86 ..., 0x87 *. */
+
+#define U8_REPLACEMENT 0xFFFD
+
+static int u8_decode(const char **ps, const char *end)
+{
+    const unsigned char *s = (const unsigned char *)*ps;
+    int cp, extra;
+
+    if ((end && (const char *)s >= end) || !s[0]) return 0;
+
+    if (s[0] < 0x80) { *ps = (const char *)s + 1; return s[0]; }
+    if ((s[0] & 0xE0) == 0xC0)      { cp = s[0] & 0x1F; extra = 1; }
+    else if ((s[0] & 0xF0) == 0xE0) { cp = s[0] & 0x0F; extra = 2; }
+    else if ((s[0] & 0xF8) == 0xF0) { cp = s[0] & 0x07; extra = 3; }
+    else { *ps = (const char *)s + 1; return U8_REPLACEMENT; }
+
+    for (int i = 1; i <= extra; i++) {
+        if ((end && (const char *)(s + i) >= end) || !s[i] || (s[i] & 0xC0) != 0x80) {
+            *ps = (const char *)s + 1;          /* malformed: consume one byte and resync */
+            return U8_REPLACEMENT;
+        }
+        cp = (cp << 6) | (s[i] & 0x3F);
+    }
+    *ps = (const char *)(s + 1 + extra);
+    return cp;
+}
+
+int ui_utf8_next(const char **s) { return s && *s ? u8_decode(s, NULL) : 0; }
+
+int ui_utf8_map(int cp)
+{
+    if (cp >= 0x20 && cp < 0x7F) return cp;
+    if (cp >= 0xA0 && cp <= 0xFF) return cp;
+    switch (cp) {
+    case 0x2018: return 0x80;  case 0x2019: return 0x81;
+    case 0x201C: return 0x82;  case 0x201D: return 0x83;
+    case 0x2013: return 0x84;  case 0x2014: return 0x85;
+    case 0x2026: return 0x86;  case 0x2022: return 0x87;
+    }
+    return '?';
+}
+
+/* The UTF-8 calls promise '?' for anything the face lacks: a Latin-1 letter in an ASCII
+ * face (ui_small, ui_med) would otherwise get the blank slot 0 and vanish. */
+static const cf_glyph_t *u8_glyph(const ui_font_t *f, int cp)
+{
+    int key = ui_utf8_map(cp);
+    return glyph(f, key < 32 + CF(f)->n ? key : '?');
+}
+
+static int u8_wn(const ui_font_t *f, const char *s, const char *end)
+{
+    const char *p = s;
+    int w = 0;
+    while (p < end && *p) {
+        int cp = u8_decode(&p, end);
+        if (!cp) break;
+        w += u8_glyph(f, cp)->adv;
+    }
+    return w;
+}
+
+int ui_utf8_w(const ui_font_t *f, const char *s)
+{
+    return (f && s) ? u8_wn(f, s, s + strlen(s)) : 0;
+}
+
+static int u8_draw(const ui_font_t *f, int x, int y, const char *s, const char *end,
+                   uint16_t c, int x_max)
+{
+    const char *p = s;
+    while (p < end && *p) {
+        int cp = u8_decode(&p, end);
+        if (!cp) break;
+        const cf_glyph_t *g = u8_glyph(f, cp);
+        if (x_max >= 0 && x + g->adv > x_max) break;
+        draw_glyph(f, g, x, y, c);
+        x += g->adv;
+    }
+    return x;
+}
+
+int ui_text_utf8(const ui_font_t *f, int x, int y, const char *s, uint16_t c)
+{
+    if (!f || !s) return x;
+    return u8_draw(f, x, y, s, s + strlen(s), c, -1);
+}
+
+int ui_text_utf8_n(const ui_font_t *f, int x, int y, const char *s, int n, uint16_t c, int x_max)
+{
+    if (!f || !s || n <= 0) return x;
+    return u8_draw(f, x, y, s, s + n, c, x_max);
+}
+
+/* ── Flow: paragraphs into pages ─────────────────────────────────────────
+ * One line's worth of text, stopping at '\n', at the last space that still fits, or at the
+ * first glyph that overflows. Returns bytes consumed and the line's drawn width. */
+static int flow_line(const ui_font_t *f, const char *s, const char *end, int w, int *line_w)
+{
+    const char *p = s, *brk = NULL;
+    int used = 0, brk_used = 0;
+
+    while (p < end && *p) {
+        if (*p == '\n') { p++; break; }
+        const char *q = p;
+        int cp = u8_decode(&q, end);
+        if (!cp) break;
+        const cf_glyph_t *g = u8_glyph(f, cp);
+        if (used + g->adv > w && p > s) break;
+        used += g->adv;
+        p = q;
+        if (cp == ' ') { brk = p; brk_used = used; }
+    }
+
+    if (p < end && *p && *p != '\n' && brk && brk > s) {   /* overflowed: fall back to the space */
+        p = brk;
+        used = brk_used;
+    }
+    int n = (int)(p - s);
+    if (n == 0) {                                         /* one glyph wider than the column */
+        const char *q = s;
+        u8_decode(&q, end);
+        n = (int)(q - s);
+        used = 0;
+    }
+    *line_w = used;
+    return n;
+}
+
+int ui_flow_layout(const ui_font_t *f, int w, int h, const ui_flow_t *src, int n,
+                   ui_page_t *out, int max_pages)
+{
+    if (!f || !src || !out || n <= 0 || max_pages <= 0) return 0;
+
+    int lh = CF(f)->height;
+    int pages = 0, para = 0, off = 0;
+
+    while (para < n && pages < max_pages) {
+        int sp = para, so = off, used = 0, lines = 0;
+        int first_on_page = 1;
+
+        while (para < n) {
+            int len = src[para].text ? (int)strlen(src[para].text) : 0;
+            if (!first_on_page && off == 0) used += src[para].gap;   /* gap between paragraphs */
+            if (used + lh > h) break;
+
+            if (off >= len) { para++; off = 0; continue; }
+
+            int lw = 0;
+            int take = flow_line(f, src[para].text + off, src[para].text + len, w, &lw);
+            if (take <= 0) { para++; off = 0; continue; }
+
+            off += take;
+            used += lh;
+            lines++;
+            first_on_page = 0;
+            if (off >= len) { para++; off = 0; }
+        }
+
+        if (lines == 0) break;                 /* the page holds nothing: column too narrow */
+        out[pages].para = sp;      out[pages].off = so;
+        out[pages].end_para = para; out[pages].end_off = off;
+        out[pages].lines = lines;  out[pages].w = w;
+        pages++;
+    }
+    return pages;
+}
+
+void ui_flow_draw(const ui_font_t *f, const ui_page_t *pg, int x, int y,
+                  const ui_flow_t *src, uint16_t col)
+{
+    if (!f || !pg || !src) return;
+
+    int lh = CF(f)->height;
+    int top = y;
+    int first = 1;
+
+    /* end_para is one past the last paragraph when the page ends on a paragraph boundary
+     * (n on the last page), so it is entered only when the page ends inside it. */
+    for (int p = pg->para; p < pg->end_para || (p == pg->end_para && pg->end_off > 0); p++) {
+        int len = src[p].text ? (int)strlen(src[p].text) : 0;
+        int off = (p == pg->para) ? pg->off : 0;
+        int stop = (p == pg->end_para) ? pg->end_off : len;
+
+        /* The gap goes before a paragraph that starts below a drawn line, as in
+         * ui_flow_layout: empty paragraphs at the top of a page add nothing. */
+        if (!first && off == 0) top += src[p].gap;
+
+        while (off < stop) {
+            int lw = 0;
+            int take = flow_line(f, src[p].text + off, src[p].text + stop, pg->w, &lw);
+            if (take <= 0) break;
+            u8_draw(f, x, top, src[p].text + off, src[p].text + off + take, col, x + pg->w);
+            off += take;
+            top += lh;
+            first = 0;
+        }
+    }
 }
 
 void ui_blit_rgba(int x, int y, int w, int h, const uint16_t *px, const uint8_t *a)
