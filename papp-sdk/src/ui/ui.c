@@ -165,13 +165,28 @@ void ui_line(float x0, float y0, float x1, float y1, float th, uint16_t c)
 
 /* ── Text ──────────────────────────────────────────────────────────────── */
 
-/* Glyph tables start at 0x20 and run for n entries: 95 for the ASCII faces, 224 for the
- * Latin-1 ones, so the same arithmetic serves both. Anything outside falls back to
- * slot 0, the space: the byte-indexed text calls have always drawn non-ASCII bytes blank. */
-static const cf_glyph_t *glyph(const ui_font_t *f, int ch)
+/* Dense tables start at 0x20 and run for n entries: 95 for the ASCII faces, 224 for the
+ * Latin-1 ones, so the same arithmetic serves both. Sparse tables (the digit faces carry
+ * 0-9, ':' and ' ') are looked up by their key instead. Anything outside falls back to the
+ * space when the face has one, else slot 0: the byte-indexed calls have always drawn
+ * non-ASCII bytes blank. */
+static bool dense_table(const ui_font_t *f)
 {
     int n = CF(f)->n;
-    return &CF(f)->g[(ch >= 32 && ch < 32 + n) ? ch - 32 : 0];
+    return n > 0 && CF(f)->g[0].ch == 32 && CF(f)->g[n - 1].ch == 32 + n - 1;
+}
+
+static const cf_glyph_t *glyph(const ui_font_t *f, int ch)
+{
+    const cf_glyph_t *g = CF(f)->g;
+    int n = CF(f)->n;
+    if (dense_table(f))
+        return &g[(ch >= 32 && ch < 32 + n) ? ch - 32 : 0];
+    for (int i = 0; i < n; i++)
+        if (g[i].ch == ch) return &g[i];
+    for (int i = 0; i < n; i++)
+        if (g[i].ch == ' ') return &g[i];
+    return &g[0];
 }
 
 static void draw_glyph(const ui_font_t *f, const cf_glyph_t *g, int x, int y, uint16_t c)
@@ -348,11 +363,14 @@ int ui_utf8_map(int cp)
 }
 
 /* The UTF-8 calls promise '?' for anything the face lacks: a Latin-1 letter in an ASCII
- * face (ui_small, ui_med) would otherwise get the blank slot 0 and vanish. */
+ * face (ui_small, ui_med) would otherwise get the blank slot 0 and vanish. Only a dense
+ * table can be checked by range; a sparse face answers for its own keys, and glyph() falls
+ * back to the space it carries. */
 static const cf_glyph_t *u8_glyph(const ui_font_t *f, int cp)
 {
     int key = ui_utf8_map(cp);
-    return glyph(f, key < 32 + CF(f)->n ? key : '?');
+    if (dense_table(f) && (key < 32 || key >= 32 + CF(f)->n)) key = '?';
+    return glyph(f, key);
 }
 
 static int u8_wn(const ui_font_t *f, const char *s, const char *end)

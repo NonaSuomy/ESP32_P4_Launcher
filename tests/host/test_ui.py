@@ -99,8 +99,29 @@ def main():
                  "font large\nwidth Hello, world\n")
     check("width empty", v["width"][0], "0")
     check("width additive", int(v["width"][1]) + int(v["width"][2]), int(v["width"][3]))
-    check("width med 'Hello, world'", v["width"][4], "157")
-    check("width large 'Hello, world'", v["width"][5], "274")
+    # Golden widths are the metrics of the pinned rasterisation: papp-sdk/tools/make_ui_fonts.py
+    # on Pillow 13.0.0 / FreeType 2.14.3. `--check` guards the bytes, these guard the API.
+    check("width med 'Hello, world'", v["width"][4], "161")
+    check("width large 'Hello, world'", v["width"][5], "269")
+
+    # ---- 2b. sparse faces resolve by key, not by ch-32 ----
+    # The digit header is 13 glyphs (0-9, ':', ' '), not a dense 0x20.. run. Before the sparse
+    # path existed, '1' fell outside the table and came back as slot 0, so "1111" measured
+    # exactly like "0000" and drew four zeroes.
+    v = run(drv, "font digits\nwidth 0000\nwidth 1111\nwidth 0\nwidth 1\n")
+    check("sparse face: '1' differs from '0'", v["width"][0] != v["width"][1], True)
+    check("sparse face: '1111' is 4 x '1'", int(v["width"][3]) * 4, int(v["width"][1]))
+    check("sparse face: '0000' is 4 x '0'", int(v["width"][2]) * 4, int(v["width"][0]))
+
+    # ---- 2c. UTF-8 on a sparse face: keys resolve, they do not vanish ----
+    # u8_glyph() clamped every key to '?' on a table it did not recognise, and the digit face
+    # has no '?', so the whole string came back as spaces: "12:34" measured 5 x space.
+    v = run(drv, "u8w 4 1111\nu8w 4 0000\nu8w 4 1\nu8w 4 0\n"
+                 "u8w 0 a\nu8w 0 ?\nu8w 0 \u00e9\n")
+    check("u8 sparse: '1111' is 4 x '1'", int(v["u8w"][2]) * 4, int(v["u8w"][0]))
+    check("u8 sparse: '0000' is 4 x '0'", int(v["u8w"][3]) * 4, int(v["u8w"][1]))
+    check("u8 sparse: '1' is not '0'", int(v["u8w"][2]) != int(v["u8w"][3]), True)
+    check("u8 dense: a Latin-1 letter still shows '?'", int(v["u8w"][6]), int(v["u8w"][5]))
 
     # ---- 3. bytes outside ASCII are drawn as blank, never crash ----
     # a trailing space is trimmed by the driver, so measure one between letters

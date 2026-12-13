@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "papp/ui.h"
+#include "papp/fonts/ui_fonts_digits.h"
 #include "papp/fonts/ui_fonts_latin1.h"
 
 #define BW 800
@@ -69,6 +70,7 @@ int main(void)
             if (!strcmp(rest, "small")) font = ui_small;
             else if (!strcmp(rest, "med")) font = ui_med;
             else if (!strcmp(rest, "large")) font = ui_large;
+            else if (!strcmp(rest, "digits")) font = (const ui_font_t *)&F_BIG;
             printf("font=%s\n", rest);
 
         } else if (!strcmp(cmd, "lineh")) {
@@ -229,9 +231,10 @@ int main(void)
             if (sscanf(rest, "%d", &which) != 1 || !(txt = strchr(rest, ' '))) {
                 printf("err=u8w\n"); continue;
             }
-            static const ui_font_t *F[4] = { 0 };
+            static const ui_font_t *F[8] = { 0 };
             F[0] = ui_small; F[1] = ui_med; F[2] = UI_SMALL_L1; F[3] = UI_MED_L1;
-            printf("u8w=%d\n", ui_utf8_w(F[which & 3], txt + 1));
+            F[4] = (const ui_font_t *)&F_BIG;
+            printf("u8w=%d\n", ui_utf8_w(F[which & 7], txt + 1));
 
         } else if (!strcmp(cmd, "u8draw")) {
             int which;
