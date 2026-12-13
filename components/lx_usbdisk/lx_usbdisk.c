@@ -19,6 +19,7 @@
 #include <wchar.h>
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -38,6 +39,7 @@ static const char *TAG = "lx_usbdisk";
 #define FREE_CACHE_US (10 * 1000 * 1000)
 #define ISO_SECTOR_BYTES 2048U
 #define ISO_PATH_BYTES 256U
+#define ISO_NO_DISC_US (10 * 1000 * 1000)   /* a drive without an ISO 9660 disc: probe again after this */
 
 typedef enum { EV_CONNECTED, EV_DISCONNECTED, EV_EJECT, EV_FREE } ev_type_t;
 typedef struct {
@@ -64,15 +66,16 @@ typedef struct {
     uint64_t total, free_bytes;
     int64_t free_at;
     bool free_asked;
+    int64_t no_disc_until;          /* esp_timer time: no ISO 9660 disc found, don't probe before */
 } usb_disk_t;
 
 static usb_disk_t s_disks[LX_USBDISK_MAX_DEVICES];
 static uint8_t s_waiting[8];
 static volatile uint32_t s_gen;
 
-/* ISO parsing is serialized with other USB MSC requests by s_mx. Keeping one
- * sector buffer here avoids putting a 2 KiB buffer on an HTTP task's stack. */
-static uint8_t s_iso_sector[ISO_SECTOR_BYTES];
+/* ISO parsing is serialized with other USB MSC requests by s_mx. One sector buffer for all
+ * drives, in PSRAM (internal RAM is short), allocated on the first disc read and kept. */
+static uint8_t *s_iso_sector;
 
 static void make_root(char out[8], unsigned index)
 {
@@ -97,6 +100,8 @@ static uint32_t iso_le32(const uint8_t *p)
 static bool iso_read_sector(usb_disk_t *u, uint32_t lba)
 {
     if (!u || !u->dev || u->gone || !u->block || ISO_SECTOR_BYTES % u->block) return false;
+    if (!s_iso_sector) s_iso_sector = heap_caps_malloc(ISO_SECTOR_BYTES, MALLOC_CAP_SPIRAM);
+    if (!s_iso_sector) return false;
     const uint32_t sectors_per_block = ISO_SECTOR_BYTES / u->block;
     const uint64_t sector = (uint64_t)lba * sectors_per_block;
     if (sector + sectors_per_block > u->blocks || sector > UINT32_MAX) return false;
@@ -180,7 +185,15 @@ static bool iso_find_child(usb_disk_t *u, const iso_node_t *directory, const cha
 static esp_err_t iso_resolve(usb_disk_t *u, const char *path, iso_node_t *node)
 {
     if (!path || !node || !u || !lx_usbdisk_is_path(path)) return ESP_ERR_INVALID_ARG;
-    if (!iso_root(u, node)) return ESP_ERR_NOT_SUPPORTED;
+    /* A drive FatFS couldn't mount (NTFS, unformatted, an empty optical drive) is asked here on
+     * every browser listing: after a miss, wait ISO_NO_DISC_US before reading its sectors again
+     * (an optical drive still sees a disc put in later) */
+    if (u->no_disc_until && esp_timer_get_time() < u->no_disc_until) return ESP_ERR_NOT_SUPPORTED;
+    if (!iso_root(u, node)) {
+        u->no_disc_until = esp_timer_get_time() + ISO_NO_DISC_US;
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    u->no_disc_until = 0;
 
     const char *relative = path + strlen(u->root);
     while (*relative == '/') ++relative;

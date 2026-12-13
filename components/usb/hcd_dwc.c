@@ -261,9 +261,23 @@ struct port_obj {
     intr_handle_t isr_hdl;       // Interrupt handle for this root port (USB-OTG peripheral)
 };
 
-/* Allocate DWC hardware channels only while a pipe has queued URBs.  The USB
- * host can retain many logical endpoint pipes, but the controller has only a
- * small fixed number of channels shared by hubs, HID and MSC devices. */
+/* The controller has a small fixed number of channels shared by hubs, HID and MSC devices,
+ * while the host keeps many logical pipes. Control and bulk pipes (drives) hold a channel only
+ * while they have queued URBs. Interrupt and isochronous pipes (pads, mice, hubs) keep theirs from
+ * hcd_pipe_alloc to hcd_pipe_free: they queue a new URB after every report, and setting up or
+ * freeing a periodic channel rewrites the periodic frame list the controller reads through the
+ * cache. If a bulk pipe finds no free channel, its URB fails (ESP_ERR_NOT_SUPPORTED); a pad's
+ * pipe can no longer lose its channel that way. */
+#if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+static inline void cache_sync_frame_list(void *frame_list);   /* defined below */
+#endif
+
+static inline bool pipe_is_periodic(const pipe_t *pipe)
+{
+    return pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR ||
+           pipe->ep_char.type == USB_DWC_XFER_TYPE_ISOCHRONOUS;
+}
+
 static bool pipe_channel_alloc(pipe_t *pipe)
 {
     if (pipe->channel_allocated) return true;
@@ -271,6 +285,7 @@ static bool pipe_channel_alloc(pipe_t *pipe)
     usb_dwc_hal_chan_set_ep_char(pipe->port->hal, pipe->chan_obj, &pipe->ep_char);
     usb_dwc_hal_chan_set_pid(pipe->chan_obj, pipe->saved_pid);
     pipe->channel_allocated = true;
+    if (pipe_is_periodic(pipe)) CACHE_SYNC_FRAME_LIST(pipe->port->frame_list);
     return true;
 }
 
@@ -283,6 +298,7 @@ static void pipe_channel_free(pipe_t *pipe)
     pipe->saved_pid = usb_dwc_hal_chan_get_pid(pipe->chan_obj);
     usb_dwc_hal_chan_free(pipe->port->hal, pipe->chan_obj);
     pipe->channel_allocated = false;
+    if (pipe_is_periodic(pipe)) CACHE_SYNC_FRAME_LIST(pipe->port->frame_list);
 }
 
 /**
@@ -1964,12 +1980,18 @@ esp_err_t hcd_pipe_alloc(hcd_port_handle_t port_hdl, const hcd_pipe_config_t *pi
     pipe->callback_arg = pipe_config->callback_arg;
     pipe->context = pipe_config->context;
 
-    // Logical pipes outnumber the controller's hardware channels. Defer the
-    // channel allocation until an URB is submitted.
+    // Logical pipes outnumber the controller's hardware channels: control and bulk pipes take
+    // one when an URB is submitted, periodic pipes now (see pipe_channel_alloc)
     HCD_ENTER_CRITICAL();
     if (!port->initialized || !port->flags.conn_dev_ena) {
         HCD_EXIT_CRITICAL();
         ret = ESP_ERR_INVALID_STATE;
+        goto err;
+    }
+    if (pipe_is_periodic(pipe) && !pipe_channel_alloc(pipe)) {
+        HCD_EXIT_CRITICAL();
+        ESP_LOGE(HCD_DWC_TAG, "No more HCD channels available");
+        ret = ESP_ERR_NOT_SUPPORTED;
         goto err;
     }
     CACHE_SYNC_FRAME_LIST(port->frame_list);
@@ -2700,7 +2722,7 @@ urb_t *hcd_urb_dequeue(hcd_pipe_handle_t pipe_hdl)
             pipe->port->num_pipes_idle++;
             pipe->port->num_pipes_queued--;
             pipe->cs_flags.has_urb = 0;
-            pipe_channel_free(pipe);
+            if (!pipe_is_periodic(pipe)) pipe_channel_free(pipe);
         }
         // Sync user's data in memory to cache. For IN and CTRL transfers
         CACHE_SYNC_DATA_BUFFER_M2C(pipe, urb);
