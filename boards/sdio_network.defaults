@@ -1,0 +1,36 @@
+# Network profile for every board whose C6 is on SDIO with esp_hosted 3.1 (third_party/espressif__esp_hosted).
+# launcher/CMakeLists.txt puts this file between sdkconfig.defaults and the board's sdkconfig.board, so a board
+# can still set any of these itself.
+#
+# Ortho RX V6 engine (third_party/esp_hosted_patches/0001-ortho-rx-v6-options.patch), switched on.
+# The patch ships with every option off; this is the profile measured on a Waveshare 7B in the HP04 tests
+# (handoff/sdkconfig.ortho-v6.defaults, youkorr/esp-hosted-mcu): received Wi-Fi payloads are copied once
+# from the SDIO staging slots into a buffer the Wi-Fi stack owns, instead of malloc + copy per packet.
+CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE=y
+CONFIG_ESP_HOSTED_HOST_SDIO_RX_STAGING_SLOTS=3
+CONFIG_PORTALL_P4_RX_ENGINE=y
+CONFIG_PORTALL_P4_SDIO_AFFINITY=2
+CONFIG_PORTALL_P4_RX_SRAM=1
+CONFIG_ORTHO_SDIO_RX_CHAIN=4
+CONFIG_ORTHO_SDIO_RX_LAZY_CLEAR=y
+# Needs a 3.x C6 (SW_AGGR); with an older C6 it stays inactive
+CONFIG_ORTHO_TX_ACK_BATCH=y
+# CONFIG_ORTHO_RX_DIAGNOSTICS is not set
+
+# The C6's Wi-Fi buffers and block-ack windows (Espressif's P4 + C6 iperf values), and an lwIP window
+# that lets a stream in: the default 5760-byte window caps any download to a few Mbit/s
+CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=16
+CONFIG_WIFI_RMT_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_WIFI_RMT_STATIC_TX_BUFFER_NUM=32
+CONFIG_WIFI_RMT_AMPDU_TX_ENABLED=y
+CONFIG_WIFI_RMT_TX_BA_WIN=32
+CONFIG_WIFI_RMT_AMPDU_RX_ENABLED=y
+CONFIG_WIFI_RMT_RX_BA_WIN=64
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_WND_SCALE=y
+CONFIG_LWIP_TCP_RCV_SCALE=3
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534
+CONFIG_LWIP_TCP_WND_DEFAULT=512000
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=512
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=512

@@ -21,7 +21,16 @@ if(EXISTS "${LX_EXTRA_LIST}")
         list(APPEND EXTRA_COMPONENT_DIRS "${LX_ROOT}/${d}")
     endforeach()
 endif()
-set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${LX_ROOT}/boards/${LX_BOARD}/sdkconfig.board")
+# A C6 on SDIO with esp_hosted 3.1 gets the shared network profile (boards/sdio_network.defaults): the RX engine,
+# the C6's Wi-Fi buffers and a TCP window a stream fits in. SPI boards and boards on esp_hosted 2.x do not.
+set(LX_SDKCONFIG_BOARD "${LX_ROOT}/boards/${LX_BOARD}/sdkconfig.board")
+file(READ "${LX_SDKCONFIG_BOARD}" LX_BOARD_CFG)
+file(READ "${LX_ROOT}/boards/${LX_BOARD}/board/idf_component.yml" LX_BOARD_DEPS_NET)
+set(LX_NET_DEFAULTS "")
+if(LX_BOARD_CFG MATCHES "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y" AND LX_BOARD_DEPS_NET MATCHES "third_party/espressif__esp_hosted")
+    set(LX_NET_DEFAULTS "${LX_ROOT}/boards/sdio_network.defaults;")
+endif()
+set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${LX_NET_DEFAULTS}${LX_SDKCONFIG_BOARD}")
 set(SDKCONFIG "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.${LX_BOARD}")
 # The component manager's "newer versions?" check solves each manifest alone, so it sees
 # esp_hosted releases beyond the board's pin; newer ones have dependencies under Kconfig
