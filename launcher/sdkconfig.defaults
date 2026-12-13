@@ -33,12 +33,8 @@ CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
 CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
-CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
-# esp_hosted's transport buffer pools (about 62 KB) in DMA-capable PSRAM, internal RAM only as a fallback.
-# They are made by its boot constructor, before the scheduler starts, when a v1.x chip has only the RAM
-# below 0x4ff3afc0 (the rest holds the start-up stacks): 0.39.0 on the 7" v1.x left no room for FreeRTOS's
-# timer task there and stopped at boot (assert in vApplicationGetTimerTaskMemory).
-CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+# esp_hosted's own options (transport, pins, memory) are in each board's sdkconfig.board: their names
+# differ between esp_hosted 2.x and 3.x, and an unknown name is only a warning
 
 # Self-update: a new launcher that doesn't confirm itself is rolled back
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

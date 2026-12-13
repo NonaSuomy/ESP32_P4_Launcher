@@ -2,10 +2,13 @@ dependencies:
   idf: ">=5.5"
   espressif/esp_codec_dev: "1.5.11"
   espressif/esp_lcd_ili9881c: "1.1.0"
-  # Wi-Fi companion: ESP32-C6 on SDIO (pins in sdkconfig.board), the esp_hosted the Guition boards use.
+  # Wi-Fi companion: ESP32-C6 on SDIO (pins in sdkconfig.board).
   # M5Stack's shipped C6 firmware is 1.4-era; Settings > Update offers the matching C6 firmware (#48)
   espressif/esp_wifi_remote: "1.6.5"
-  espressif/esp_hosted: "2.12.13"
+  # esp_hosted 3.1.0 from third_party/espressif__esp_hosted (tools/fetch_esp_hosted.py, run by launcher/CMakeLists.txt)
+  espressif/esp_hosted:
+    version: "3.1.0"
+    override_path: "../../../third_party/espressif__esp_hosted"
   # Pulled in by the packages above, pinned too so every build is the same
   espressif/eppp_link: "1.1.6"
   espressif/esp_serial_slave_link: "1.1.2"
