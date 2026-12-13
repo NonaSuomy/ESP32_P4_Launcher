@@ -43,6 +43,11 @@ FIRST = "guition_p4_43"
 # Retired boards (docs/BOARD_SUPPORT.md) and their last release; later releases leave them out, and
 # Settings > Update on them says there is no release for the board
 RETIRED = {"waveshare_p4_rpi_dsi": "0.30.0"}
+# Boards whose C6 keeps its maker's firmware: no C6 image offered by Settings > Update (ours is untested on them)
+C6_MAKER_FW = {"waveshare_p4_35", "waveshare_p4_7b"}
+# Over 4095 bytes, these boards' "c6" entries go, in this order: such a board's Wi-Fi chip firmware waits for
+# a later release (or /sd/update/c6.bin); its launcher update is unaffected
+C6_TRIM_ORDER = ["guition_p4_43_v3", "guition_p4_43"]
 # Launchers before 0.38 have 3 MB update slots (old partition table); 0.38+ moves a board to 6.5 MB slots
 # on its first start (components/lx_update/lx_layout.c). A bigger image can't reach a board still on the
 # old table, so for it "boards" names a bridge release (--bridge) and "boards_big" the image itself.
@@ -106,15 +111,18 @@ def main():
             "sha256": hashlib.sha256(data).hexdigest(),
         }
         # Wi-Fi chip firmware matching this board's esp_hosted (tools/build_c6_fw.py), offered by Settings > Update
-        hosted = re.search(r'espressif/esp_hosted:\s*"?([0-9.]+)',
-                           open(os.path.join(ROOT, "boards", board, "board", "idf_component.yml")).read())
-        c6_ver = build_c6_fw.c6_version(hosted.group(1)) if hosted else ""
+        # (a 3.x launcher keeps the 2.12 C6 firmware: build_c6_fw.c6_hosted_version)
+        hosted = build_c6_fw.c6_hosted_version(board)
+        c6_ver = build_c6_fw.c6_version(hosted) if hosted else ""
         c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{c6_ver}.bin") if hosted else ""
         # build_c6_fw.py builds the SDIO image; a board wired over SPI would lose its Wi-Fi chip to it
-        spi = "CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in open(
-            os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
+        cfg = open(os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
+        spi = ("CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in cfg               # esp_hosted 2.x name
+               or "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SPI=y" in cfg)       # 3.x
         if spi:
             print(f"note: {board}: C6 over SPI, no C6 firmware in the release for it")
+        elif board in C6_MAKER_FW:
+            print(f"note: {board}: its C6 keeps the maker's firmware, none in the release for it")
         elif c6 and os.path.isfile(c6):
             c6_name = os.path.basename(c6)
             if c6_name not in files:
@@ -127,7 +135,7 @@ def main():
                 "size": len(c6_data),
                 "sha256": hashlib.sha256(c6_data).hexdigest(),
             }
-        elif hosted and hosted.group(1).startswith("2."):
+        elif hosted and hosted.startswith("2."):
             print(f"note: {board}: no {os.path.relpath(c6, ROOT)} (python tools/build_c6_fw.py --board {board})")
     if not boards:
         raise SystemExit("no board image built at this version")
@@ -162,6 +170,13 @@ def main():
     # Launchers up to 0.38 read at most 4096 bytes of it (MANIFEST_MAX): a longer file is cut and the board
     # says "The release information is not valid." Compact, and checked.
     text = json.dumps(manifest, separators=(",", ":"))
+    for board in C6_TRIM_ORDER:
+        if len(text) <= 4095:
+            break
+        if "c6" in manifest["boards"].get(board, {}):
+            del manifest["boards"][board]["c6"]
+            text = json.dumps(manifest, separators=(",", ":"))
+            print(f"note: {board}: no C6 firmware offered in this release (latest.json over 4095 bytes with it)")
     if len(text) > 4095:
         raise SystemExit(f"latest.json is {len(text)} bytes: launchers up to 0.38 read only 4095")
     with open(os.path.join(args.out, "latest.json"), "w") as f:

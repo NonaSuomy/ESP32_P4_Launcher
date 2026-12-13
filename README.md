@@ -208,8 +208,9 @@ from the same SD card. Which boards can be added, and how: [docs/BOARD_SUPPORT.m
 | Storage | microSD | microSD | microSD |
 | Input | USB host for gamepads and keyboards, optional GPIO button pad, battery pin | USB host for gamepads and keyboards | USB host for gamepads and keyboards |
 
-Community boards, tested by their owners: the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (`waveshare_p4_35`), and the
-Elecrow All-in-one Starter Kit for ESP32-P4 (`elecrow_p4_aio`, not tested yet: [docs/PORT_ELECROW_AIO.md](docs/PORT_ELECROW_AIO.md)).
+Community boards, tested by their owners: the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (`waveshare_p4_35`), the
+Elecrow All-in-one Starter Kit for ESP32-P4 (`elecrow_p4_aio`, not tested yet: [docs/PORT_ELECROW_AIO.md](docs/PORT_ELECROW_AIO.md)),
+and the Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (`waveshare_p4_7b`, not tested by us: [docs/PORT_WAVESHARE_7B.md](docs/PORT_WAVESHARE_7B.md)).
 
 Retired: the Waveshare ESP32-P4 Module dev kit with a Raspberry Pi Touch Display (V1) or a compatible one
 (`waveshare_p4_rpi_dsi`). A dev kit takes many DSI panels and one image can't know which is connected, so 0.30.0
@@ -236,6 +237,7 @@ have) and a USB cable for the board's USB-Serial-JTAG port.
    | M5Stack Tab5 | `launcher_m5stack_tab5_full.bin` |
    | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `launcher_waveshare_p4_35_full.bin` |
    | Elecrow All-in-one Starter Kit for ESP32-P4 (not tested yet) | `launcher_elecrow_p4_aio_full.bin` |
+   | Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (not tested by us) | `launcher_waveshare_p4_7b_full.bin` |
 
    A full image holds the bootloader, partition table and launcher, so it goes to address 0. The files
    without `_full` are only the launcher, for Settings → Update.
@@ -836,7 +838,7 @@ the board qualifies and open an issue: [docs/BOARD_SUPPORT.md](docs/BOARD_SUPPOR
 launcher/              ESP-IDF project: main.c + home.c (LVGL home screen)
 boards/<id>/           board packages: guition_p4_43 (4.3"), guition_p4_43_v3 (the 4.3" with a v3.x chip),
                        guition_p4_7 (7"), guition_p4_7_v3 (the 7" with a v3.x chip and the 2026 panel), m5stack_tab5,
-                       waveshare_p4_35 (Waveshare 3.5" SPI, needs ESP-IDF >= 5.5.5),
+                       waveshare_p4_35 (Waveshare 3.5" SPI, needs ESP-IDF >= 5.5.5), waveshare_p4_7b (Waveshare 7B),
                        waveshare_p4_rpi_dsi (Waveshare dev kit + RPi DSI display)
 components/
   bsp/                 BSP contract (bsp.h)
@@ -918,5 +920,10 @@ license**. They keep their own licenses, which differ from one another:
 A `.papp` built with one of these components has to follow that component's license too, so check it before
 redistributing a built app. Some of these terms rule out commercial use. Your own apps built on the SDK are
 not affected by them.
+
+The launcher image carries Realtek's RTL8761B Bluetooth firmware (from linux-firmware, sent to a USB dongle with that
+chip at start), Copyright (c) 2010, Realtek Semiconductor Corporation, redistributed unmodified in binary form. Its
+licence, with the copyright notice and disclaimer that come with it, is in
+[third_party/rtl_bt/LICENCE.rtlwifi-firmware.txt](third_party/rtl_bt/LICENCE.rtlwifi-firmware.txt).
 
 Game names, logos and screenshots belong to their respective owners, and no commercial game data is included.
