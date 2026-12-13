@@ -640,7 +640,7 @@ static bool load_text_file(const char *path)
     }
     if ((unsigned long)size > TEXT_LIMIT) {
         set_status("File is larger than the 512 KB text limit.");
-        papp_ui_message("μedit", "This build opens text files up to 512 KB.");
+        papp_ui_message("muEdit", "This build opens text files up to 512 KB.");
         return false;
     }
     char *buffer = (char *)malloc((size_t)size + 1u);
@@ -669,7 +669,7 @@ static bool load_text_file(const char *path)
     if (memchr(buffer, '\0', done)) {
         free(buffer);
         set_status("That file contains binary data.");
-        papp_ui_message("μedit", "Choose a text file. Binary files are not editable here.");
+        papp_ui_message("muEdit", "Choose a text file. Binary files are not editable here.");
         return false;
     }
     buffer[done] = '\0';
@@ -717,7 +717,20 @@ static bool write_text_file(const char *path)
         return false;
     }
     (void)make_parent_dirs(path);
-    papp_file_t *file = s_fs->open(path, "wb");
+    /* Write <path>.tmp first and put it in place only once it is complete, so a failed write
+     * (card full, card pulled) leaves the original file as it was. Needs FS v2 (rename);
+     * an older launcher writes the file directly, as before. */
+    const bool safe = s_fs->hdr.version >= 2 && s_fs->rename && s_fs->remove;
+    char tmp[PATH_CAP + 8];
+    const char *target = path;
+    if (safe) {
+        if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+            set_status("The path is too long.");
+            return false;
+        }
+        target = tmp;
+    }
+    papp_file_t *file = s_fs->open(target, "wb");
     if (!file) {
         set_status("Could not create the destination file.");
         return false;
@@ -730,8 +743,19 @@ static bool write_text_file(const char *path)
     }
     int close_result = s_fs->close(file);
     if (done != length || close_result != 0) {
-        set_status("The file was not saved completely.");
+        if (safe) (void)s_fs->remove(tmp);
+        set_status(safe ? "Could not save: the file on the card is unchanged." :
+                          "The file was not saved completely.");
         return false;
+    }
+    if (safe) {
+        /* FAT's rename doesn't replace an existing file: remove the original first. If the
+         * rename still fails, the text is kept in <path>.tmp. */
+        if (s_fs->size(path) >= 0) (void)s_fs->remove(path);
+        if (s_fs->rename(tmp, path) != 0) {
+            set_status("Saved as .tmp: could not rename it over the original.");
+            return false;
+        }
     }
     set_path(path);
     mark_clean();
@@ -1793,7 +1817,7 @@ int main(int argc, char **argv)
 {
     s_fs = papp_fs();
     if (!s_fs) {
-        papp_ui_message("μedit", "This launcher does not provide the PAPP2 filesystem service.");
+        papp_ui_message("muEdit", "This launcher does not provide the PAPP2 filesystem service.");
         return 1;
     }
     papp_disp_info_t info = {0};
@@ -1808,13 +1832,13 @@ int main(int argc, char **argv)
         .format = PAPP_PIXFMT_RGB565, .scale = PAPP_SCALE_FIT_ASPECT, .buffers = 1 };
     s_surface = papp_disp_surface_create(&cfg);
     if (!s_surface) {
-        papp_ui_message("μedit", "Could not create the display surface.");
+        papp_ui_message("muEdit", "Could not create the display surface.");
         return 1;
     }
     void *framebuffer = papp_disp_lock(s_surface, &s_stride);
     if (!framebuffer || s_stride < s_width) {
         papp_disp_surface_destroy(s_surface);
-        papp_ui_message("μedit", "Could not allocate the display buffer.");
+        papp_ui_message("muEdit", "Could not allocate the display buffer.");
         return 1;
     }
 
@@ -1823,7 +1847,7 @@ int main(int argc, char **argv)
     s_display = lv_display_create(s_width, s_height);
     if (s_display == NULL) {
         papp_disp_surface_destroy(s_surface);
-        papp_ui_message("μedit", "Could not create the LVGL display.");
+        papp_ui_message("muEdit", "Could not create the LVGL display.");
         return 1;
     }
     /* P4 Launcher apps share LVGL with the launcher display; make this
