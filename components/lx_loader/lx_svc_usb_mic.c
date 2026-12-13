@@ -1,17 +1,24 @@
-/* UAC1 mono PCM capture for the PAPP microphone service. */
+/* UAC1 mono PCM capture for the PAPP microphone service.
+ *
+ * Capture runs from open to close without the app: lx_svc_usbh_iso_start keeps several
+ * isochronous transfers queued on the mic's endpoint (USB audio is not resent, so a frame
+ * with nothing queued is lost), and each packet goes into a ring here as it arrives, on the
+ * lx_usbh task. read() only takes from the ring. When the app reads too slowly the oldest
+ * samples are dropped and counted. */
 #include "lx_services.h"
 
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #define UAC_MAX_DEVICES       8
 #define UAC_MAX_CONFIG        1024
-#define UAC_PACKET_COUNT      8
+#define UAC_PACKET_COUNT      8          /* packets (1 ms each) per transfer */
 #define UAC_MAX_PACKET_BYTES  1023
-#define UAC_MAX_URB_BYTES     (UAC_PACKET_COUNT * UAC_MAX_PACKET_BYTES)
-#define UAC_SAMPLE_QUEUE      2048
+#define UAC_SAMPLE_QUEUE      16384      /* ring: 341 ms at 48 kHz */
 
 static const char *TAG = "lx_usb_mic";
 
@@ -45,32 +52,28 @@ static bool s_probe_valid;
 static papp_usb_dev_t *s_device;
 static uint32_t s_active_rate;
 static uint32_t s_gain_q16;
-static int16_t *s_samples;
+static int16_t *s_samples;               /* ring, PSRAM */
 static size_t s_head;
 static size_t s_queued;
-static uint8_t *s_urb;
-static papp_usb_iso_packet_t s_packets[UAC_PACKET_COUNT];
+static uint32_t s_dropped;               /* samples lost to a full ring */
+static volatile bool s_ended;            /* the stream stopped by itself (unplug, error) */
+static SemaphoreHandle_t s_ring_mx;      /* s_samples, s_head, s_queued, s_dropped */
+static SemaphoreHandle_t s_data;         /* given when samples arrive */
 
 static bool mic_buffers_alloc(void)
 {
-    if (s_samples && s_urb) return true;
-    s_samples = heap_caps_malloc(sizeof(*s_samples) * UAC_SAMPLE_QUEUE,
-                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_urb = heap_caps_malloc(UAC_MAX_URB_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (s_samples && s_urb) return true;
-    heap_caps_free(s_samples);
-    heap_caps_free(s_urb);
-    s_samples = NULL;
-    s_urb = NULL;
-    return false;
+    if (!s_ring_mx) s_ring_mx = xSemaphoreCreateMutex();
+    if (!s_data) s_data = xSemaphoreCreateBinary();
+    if (!s_samples)
+        s_samples = heap_caps_malloc(sizeof(*s_samples) * UAC_SAMPLE_QUEUE,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return s_samples && s_ring_mx && s_data;
 }
 
 static void mic_buffers_free(void)
 {
     heap_caps_free(s_samples);
-    heap_caps_free(s_urb);
     s_samples = NULL;
-    s_urb = NULL;
 }
 
 static const papp_if_usbh_t *usbh(void)
@@ -217,6 +220,8 @@ static void probe_usb_mic(void)
     heap_caps_free(devices);
 }
 
+static void on_packet(void *ctx, const uint8_t *data, size_t bytes);
+
 static uint32_t gain_q16(int gain_db)
 {
     uint64_t gain = 65536;
@@ -272,11 +277,25 @@ bool lx_svc_usb_mic_open(int gain_db, uint32_t *rate)
             return false;
         }
     }
-    s_device = device;
     s_active_rate = s_candidate.rate;
     s_gain_q16 = gain_q16(gain_db);
     s_head = 0;
     s_queued = 0;
+    s_dropped = 0;
+    s_ended = false;
+    xSemaphoreTake(s_data, 0);
+    uint16_t packet_bytes = s_candidate.max_packet;
+    if (packet_bytes > UAC_MAX_PACKET_BYTES) packet_bytes = UAC_MAX_PACKET_BYTES;
+    if (!lx_svc_usbh_iso_start(device, s_candidate.endpoint, packet_bytes, UAC_PACKET_COUNT,
+                               on_packet, NULL)) {
+        ESP_LOGW(TAG, "USB microphone stream could not start");
+        api->control(device, 0x01, 0x0B, 0, s_candidate.interface_number, NULL, 0, 100);
+        api->close(device);
+        mic_buffers_free();
+        s_active_rate = 0;
+        return false;
+    }
+    s_device = device;
     if (rate) *rate = s_active_rate;
     ESP_LOGI(TAG, "USB microphone capture started at %lu Hz", (unsigned long)s_active_rate);
     return true;
@@ -290,47 +309,36 @@ static int16_t apply_gain(int16_t sample)
     return (int16_t)value;
 }
 
-static bool queue_packet_samples(const uint8_t *data, uint16_t requested,
-                                 uint16_t actual, int32_t status)
+/* lx_usbh task: one packet of 16-bit mono PCM (or NULL: the stream ended) */
+static void on_packet(void *ctx, const uint8_t *data, size_t bytes)
 {
-    (void)requested;
-    const size_t valid = status == PAPP_E_OK ? actual / sizeof(int16_t) : 0;
-    if (valid > UAC_SAMPLE_QUEUE - s_queued) return false;
-    const size_t tail = (s_head + s_queued) % UAC_SAMPLE_QUEUE;
-    for (size_t i = 0; i < valid; ++i) {
-        int16_t sample = 0;
-        memcpy(&sample, data + i * sizeof(sample), sizeof(sample));
-        s_samples[(tail + i) % UAC_SAMPLE_QUEUE] = apply_gain(sample);
+    (void)ctx;
+    if (!data) {
+        s_ended = true;
+        ESP_LOGW(TAG, "USB microphone stream stopped");
+        xSemaphoreGive(s_data);
+        return;
     }
-    s_queued += valid;
-    return true;
-}
-
-static bool usb_mic_fill(uint32_t timeout_ms)
-{
-    const papp_if_usbh_t *api = usbh();
-    if (!api || !s_device || !s_samples || !s_urb || api->gone(s_device)) return false;
-    size_t total_bytes = 0;
-    for (uint16_t i = 0; i < UAC_PACKET_COUNT; ++i) {
-        const uint16_t bytes = s_candidate.max_packet;
-        if (!bytes || bytes > UAC_MAX_PACKET_BYTES || total_bytes + bytes > UAC_MAX_URB_BYTES)
-            return false;
-        s_packets[i] = (papp_usb_iso_packet_t){ .bytes = bytes };
-        total_bytes += bytes;
+    const size_t n = bytes / sizeof(int16_t);
+    xSemaphoreTake(s_ring_mx, portMAX_DELAY);
+    if (s_samples) {
+        if (n > UAC_SAMPLE_QUEUE - s_queued) {               /* full: drop the oldest */
+            const size_t drop = n - (UAC_SAMPLE_QUEUE - s_queued);
+            s_head = (s_head + drop) % UAC_SAMPLE_QUEUE;
+            s_queued -= drop;
+            s_dropped += (uint32_t)drop;
+        }
+        size_t tail = (s_head + s_queued) % UAC_SAMPLE_QUEUE;
+        for (size_t i = 0; i < n; ++i) {
+            int16_t sample;
+            memcpy(&sample, data + i * sizeof(sample), sizeof(sample));
+            s_samples[tail] = apply_gain(sample);
+            tail = tail + 1 == UAC_SAMPLE_QUEUE ? 0 : tail + 1;
+        }
+        s_queued += n;
     }
-    const int result = api->transfer_iso(s_device, s_candidate.endpoint, s_urb, s_packets,
-                                         UAC_PACKET_COUNT, timeout_ms);
-    if (result < 0) {
-        ESP_LOGW(TAG, "USB microphone transfer stopped (%d)", result);
-        return false;
-    }
-    size_t offset = 0;
-    for (uint16_t i = 0; i < UAC_PACKET_COUNT; ++i) {
-        if (!queue_packet_samples(s_urb + offset, s_packets[i].bytes,
-                                  s_packets[i].actual_bytes, s_packets[i].status)) return false;
-        offset += s_packets[i].bytes;
-    }
-    return true;
+    xSemaphoreGive(s_ring_mx);
+    xSemaphoreGive(s_data);
 }
 
 size_t lx_svc_usb_mic_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
@@ -338,19 +346,25 @@ size_t lx_svc_usb_mic_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
     if (!s_device || !mono || !frames) return 0;
     if (frames > UAC_SAMPLE_QUEUE) frames = UAC_SAMPLE_QUEUE;
     const int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
-    while (s_queued < frames) {
+    for (;;) {
+        xSemaphoreTake(s_ring_mx, portMAX_DELAY);
+        const size_t have = s_queued;
+        xSemaphoreGive(s_ring_mx);
+        if (have >= frames || s_ended || lx_svc_exit_flag) break;
         const int64_t remaining_us = deadline - esp_timer_get_time();
         if (remaining_us <= 0) break;
-        uint32_t remaining_ms = (uint32_t)((remaining_us + 999) / 1000);
-        if (remaining_ms == 0) remaining_ms = 1;
-        if (!usb_mic_fill(remaining_ms)) break;
+        uint32_t slice_ms = (uint32_t)((remaining_us + 999) / 1000);
+        if (slice_ms > 50) slice_ms = 50;
+        xSemaphoreTake(s_data, pdMS_TO_TICKS(slice_ms ? slice_ms : 1));
     }
+    xSemaphoreTake(s_ring_mx, portMAX_DELAY);
     const size_t count = s_queued < frames ? s_queued : frames;
     for (size_t i = 0; i < count; ++i) {
         mono[i] = s_samples[s_head];
-        s_head = (s_head + 1) % UAC_SAMPLE_QUEUE;
+        s_head = s_head + 1 == UAC_SAMPLE_QUEUE ? 0 : s_head + 1;
     }
     s_queued -= count;
+    xSemaphoreGive(s_ring_mx);
     return count;
 }
 
@@ -358,6 +372,10 @@ void lx_svc_usb_mic_close(void)
 {
     if (s_device) {
         const papp_if_usbh_t *api = usbh();
+        lx_svc_usbh_iso_stop(s_device);                   /* (close() also stops it if this fails) */
+        if (s_dropped)
+            ESP_LOGW(TAG, "USB microphone: %lu samples dropped (the app read too slowly)",
+                     (unsigned long)s_dropped);
         if (api) {
             /* Return the stream interface to its idle alt before releasing the device. */
             api->control(s_device, 0x01, 0x0B, 0, s_candidate.interface_number,
@@ -367,7 +385,9 @@ void lx_svc_usb_mic_close(void)
     }
     s_device = NULL;
     s_active_rate = 0;
+    if (s_ring_mx) xSemaphoreTake(s_ring_mx, portMAX_DELAY);
     s_head = 0;
     s_queued = 0;
     mic_buffers_free();
+    if (s_ring_mx) xSemaphoreGive(s_ring_mx);
 }

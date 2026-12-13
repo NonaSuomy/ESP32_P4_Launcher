@@ -60,6 +60,15 @@ void lx_svc_cam_end_run(void);               /* lx_svc_cam.c: recording finished
 void lx_svc_mic_end_run(void);               /* microphone capture closed */
 bool lx_svc_mic_claim(void);                  /* exclusive BSP RX channel, shared with camera audio */
 void lx_svc_mic_release(void);
+/* Continuous isochronous IN stream on a claimed endpoint, for launcher services (the USB mic):
+ * ISO_STREAM_URBS transfers stay queued, each requeued from its completion, so no frame is
+ * missed between them. cb runs on the lx_usbh task for every completed packet; once with
+ * data NULL when the stream ends by itself (unplug, error). One stream per device. */
+typedef void (*lx_usbh_iso_cb_t)(void *ctx, const uint8_t *data, size_t bytes);
+bool lx_svc_usbh_iso_start(papp_usb_dev_t *d, uint8_t ep, uint16_t packet_bytes,
+                           uint16_t packets_per_transfer, lx_usbh_iso_cb_t cb, void *ctx);
+bool lx_svc_usbh_iso_stop(papp_usb_dev_t *d);   /* false: a transfer did not come back in 2 s */
+
 bool   lx_svc_usb_mic_open(int gain_db, uint32_t *rate);
 size_t lx_svc_usb_mic_read(int16_t *mono, size_t frames, uint32_t timeout_ms);
 void   lx_svc_usb_mic_close(void);

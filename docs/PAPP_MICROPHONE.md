@@ -29,6 +29,11 @@ if (papp_mic_available()) {
 timeout or app shutdown. Its wait is capped at 50 ms so HOME remains responsive.
 Apps should use the reported rate rather than assuming a fixed rate.
 
+A USB microphone records continuously from open to close: the launcher keeps
+three isochronous transfers queued and puts each packet into a 16384-sample
+ring as it arrives, so the app's read timing does not cause gaps. An app that
+reads too slowly loses the oldest samples (the count is logged at close).
+
 ## Board input paths
 
 - **Elecrow ESP32-P4 AIO:** onboard LMD4737T261 PDM microphone, GPIO3 clock and
