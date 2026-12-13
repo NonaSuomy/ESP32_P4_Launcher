@@ -10,5 +10,6 @@ import papp_build  # noqa: E402
 
 UI = os.path.join(HERE, "..", "education", "common")
 UI_SRC = os.path.join(HERE, "..", "..", "papp-sdk", "src", "ui", "ui.c")
-papp_build.build("player", [os.path.join(HERE, "main.c"), UI_SRC], libc=True,
+papp_build.build("player", [os.path.join(HERE, "main.c"), os.path.join(HERE, "cd_audio.c"),
+                             os.path.join(HERE, "musicbrainz.c"), UI_SRC], libc=True,
                  includes=[UI], extra_cflags=["-DUI_W=1024", "-DUI_H=600"])

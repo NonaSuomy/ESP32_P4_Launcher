@@ -17,6 +17,8 @@
  */
 #include "papp/papp.h"
 #include "edu_ui.h"                  /* built with UI_W=1024 UI_H=600 (build.py) */
+#include "cd_audio.h"
+#include "musicbrainz.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -221,6 +223,12 @@ static char s_toast[48];
 static int s_act;                    /* touch action of this loop */
 static int s_act_x;
 static bool s_quit_req;
+static char s_cd_title[96];
+static musicbrainz_metadata_t s_cd_metadata;
+static uint64_t s_cd_toc_key;
+static uint64_t s_mb_last_request_us;
+static uint64_t s_mb_last_attempt_us;
+static bool s_cd_metadata_attempted;
 
 static void act(int id, int x)
 {
@@ -586,13 +594,51 @@ static void draw_video(const papp_dec_frame_t *f)
 }
 
 /* Music: the tags, the time, the controls */
+static void draw_music_title(const char *title)
+{
+    int max_w = SW - 160;
+    if (ui_text_w(ui_large, title) <= max_w) {
+        ui_text_c(ui_large, SW / 2, 200, title, C_TEXT);
+        return;
+    }
+    if (ui_text_w(ui_med, title) <= max_w) {
+        ui_text_c(ui_med, SW / 2, 200, title, C_TEXT);
+        return;
+    }
+
+    char first[sizeof(s_in.title)] = {0}, second[sizeof(s_in.title)] = {0};
+    int best_split = -1, best_width = 0;
+    for (int i = 1; title[i]; i++) {
+        if (title[i] != ' ') continue;
+        size_t n = (size_t)i;
+        if (n >= sizeof(first)) break;
+        memcpy(first, title, n); first[n] = 0;
+        snprintf(second, sizeof(second), "%s", title + i + 1);
+        int w1 = ui_text_w(ui_med, first), w2 = ui_text_w(ui_med, second);
+        int width = w1 > w2 ? w1 : w2;
+        if (width <= max_w && (best_split < 0 || width < best_width)) {
+            best_split = i;
+            best_width = width;
+        }
+    }
+    if (best_split < 0) {
+        ui_text_c(ui_med, SW / 2, 200, title, C_TEXT);
+        return;
+    }
+    memcpy(first, title, (size_t)best_split); first[best_split] = 0;
+    snprintf(second, sizeof(second), "%s", title + best_split + 1);
+    ui_text_c(ui_med, SW / 2, 184, first, C_TEXT);
+    ui_text_c(ui_med, SW / 2, 218, second, C_TEXT);
+}
+
 static void draw_music(void)
 {
     ui_begin(s_surf);
     const char *title = s_in.title[0] ? s_in.title : s_name;
-    ui_text_c(ui_large, SW / 2, 200, title, C_TEXT);
+    draw_music_title(title);
     if (s_in.artist[0]) ui_text_c(ui_med, SW / 2, 270, s_in.artist, C_DIM);
     if (s_in.album[0]) ui_text_c(ui_small, SW / 2, 320, s_in.album, C_FAINT);
+    if (s_in.album[0]) ui_text_c(ui_small, SW / 2, 358, "Metadata: MusicBrainz", C_FAINT);
     s_overlay_until = papp_time_us() + 3000000;   /* always shown */
     paint_top(false);
     paint_bottom(clock_now(), s_in.duration_us);
@@ -974,6 +1020,510 @@ static int play(const char *path, int secs, int64_t seek_s, int64_t pause_at)
     return kept_up ? 0 : 1;
 }
 
+#define CD_READ_SECTORS 16
+#define CD_READ_BUFFERS 8
+
+typedef struct {
+    uint32_t generation;
+    uint32_t lba;
+    int frames;
+    int error;
+    bool eof;
+    int16_t *pcm;
+} cd_read_buffer_t;
+
+typedef struct {
+    cd_audio_t *cd;
+    uint32_t end_lba;
+    volatile uint32_t generation;
+    volatile uint32_t next_lba;
+    volatile uint32_t eof_generation;
+    volatile bool stop;
+    papp_queue_t *free_q;
+    papp_queue_t *ready_q;
+} cd_reader_t;
+
+static int cd_reader_thread(void *arg)
+{
+    cd_reader_t *reader = arg;
+    uint32_t logged_chunks = 0;
+    while (!reader->stop && !papp_exit_requested()) {
+        cd_read_buffer_t *buffer = NULL;
+        if (!papp_queue_recv(reader->free_q, &buffer, 50) || !buffer) continue;
+
+        uint32_t gen = __atomic_load_n(&reader->generation, __ATOMIC_ACQUIRE);
+        if (reader->eof_generation == gen) {
+            (void)papp_queue_send(reader->free_q, &buffer, 50);
+            papp_delay_ms(10);
+            continue;
+        }
+        uint32_t lba = __atomic_load_n(&reader->next_lba, __ATOMIC_ACQUIRE);
+        if (lba >= reader->end_lba) {
+            buffer->generation = gen;
+            buffer->eof = true;
+            buffer->frames = 0;
+            buffer->error = PAPP_E_OK;
+            reader->eof_generation = gen;
+        } else {
+            uint8_t sectors = (uint8_t)(reader->end_lba - lba > CD_READ_SECTORS ?
+                                         CD_READ_SECTORS : reader->end_lba - lba);
+            int64_t started = papp_time_us();
+            int frames = cd_audio_read(reader->cd, lba, sectors, buffer->pcm,
+                                       CD_READ_SECTORS * 588);
+            int64_t elapsed_ms = (papp_time_us() - started) / 1000;
+            /* A seek can happen while the USB transfer is blocked; discard that old read. */
+            if (gen != __atomic_load_n(&reader->generation, __ATOMIC_ACQUIRE)) {
+                (void)papp_queue_send(reader->free_q, &buffer, 50);
+                continue;
+            }
+            buffer->generation = gen;
+            buffer->lba = lba;
+            buffer->frames = frames > 0 ? frames : 0;
+            buffer->error = frames < 0 ? frames : PAPP_E_OK;
+            buffer->eof = false;
+            if (frames > 0) {
+                __atomic_store_n(&reader->next_lba, lba + sectors, __ATOMIC_RELEASE);
+                if ((++logged_chunks & 7u) == 0)
+                    papp_log("player: CD read-ahead LBA %lu, %u sectors, %lld ms, ready=%lu\n",
+                             (unsigned long)lba, sectors, (long long)elapsed_ms,
+                             (unsigned long)papp_queue_count(reader->ready_q));
+            } else {
+                reader->eof_generation = gen;
+            }
+        }
+
+        while (!reader->stop && !papp_exit_requested()) {
+            if (papp_queue_send(reader->ready_q, &buffer, 50)) break;
+            if (buffer->generation != __atomic_load_n(&reader->generation, __ATOMIC_ACQUIRE)) {
+                (void)papp_queue_send(reader->free_q, &buffer, 50);
+                buffer = NULL;
+                break;
+            }
+        }
+        if (buffer && (reader->stop || papp_exit_requested()))
+            (void)papp_queue_send(reader->free_q, &buffer, 50);
+    }
+    return 0;
+}
+
+static int play_cd_track(cd_audio_t *cd, int track_index, int max_seconds, bool unattended)
+{
+    const cd_audio_track_t *track = cd_audio_track(cd, track_index);
+    if (!track) return PAPP_E_ARG;
+    const char *track_title = s_cd_metadata.found && s_cd_metadata.track[track->number][0] ?
+                              s_cd_metadata.track[track->number] : NULL;
+    /* The release credit includes composers as well as performers (for example
+     * "Bach; Arthur Grumiaux"). Prefer it over a recording credit that may only
+     * name the performer, so classical CDs retain the composer on the playback screen. */
+    const char *artist = s_cd_metadata.found ?
+                         (s_cd_metadata.artist[0] ? s_cd_metadata.artist :
+                          s_cd_metadata.track_artist[track->number]) : "";
+    if (s_cd_metadata.found && s_cd_metadata.album[0] && track_title)
+        snprintf(s_cd_title, sizeof(s_cd_title), "%s - %s", s_cd_metadata.album, track_title);
+    else if (s_cd_metadata.found && s_cd_metadata.album[0])
+        snprintf(s_cd_title, sizeof(s_cd_title), "%s - Track %02u", s_cd_metadata.album, track->number);
+    else
+        snprintf(s_cd_title, sizeof(s_cd_title), "Audio CD - Track %02u", track->number);
+    s_name = s_cd_title;
+    memset(&s_in, 0, sizeof(s_in));
+    if (track_title) snprintf(s_in.title, sizeof(s_in.title), "%s", track_title);
+    else snprintf(s_in.title, sizeof(s_in.title), "Track %02u", track->number);
+    snprintf(s_in.artist, sizeof(s_in.artist), "%s", artist);
+    snprintf(s_in.album, sizeof(s_in.album), "%s", s_cd_metadata.found ? s_cd_metadata.album : "");
+    s_in.duration_us = (int64_t)(track->end_lba - track->start_lba) * 1000000 / 75;
+    clock_set(0);
+    s_paused = false;
+    s_quit_req = false;
+    s_overlay_until = papp_time_us() + 3000000;
+    touch_reset();
+
+    /* CD reads run in a producer thread with a PSRAM read-ahead queue. The audio ring also
+     * absorbs USB bulk-transfer jitter while the drive services the next chunk. */
+    papp_audio_cfg_t cfg = {.rate = 44100, .channels = 2, .format = PAPP_AUDIO_S16, .latency_ms = 1500};
+    s_as = papp_audio_open(&cfg);
+    if (!s_as) {
+        papp_ui_message("Audio CD", "Could not open audio output.");
+        return PAPP_E_IO;
+    }
+    papp_audio_set_gain(s_as, s_gain);
+    papp_queue_t *free_q = papp_queue_create(CD_READ_BUFFERS, sizeof(cd_read_buffer_t *));
+    papp_queue_t *ready_q = papp_queue_create(CD_READ_BUFFERS, sizeof(cd_read_buffer_t *));
+    cd_read_buffer_t *buffers = papp_alloc(CD_READ_BUFFERS * sizeof(*buffers), PAPP_MEM_LARGE, 16);
+    int16_t *pcm_storage = papp_alloc(CD_READ_BUFFERS * CD_READ_SECTORS * 588u * 2u * sizeof(int16_t),
+                                      PAPP_MEM_LARGE, 16);
+    if (!free_q || !ready_q || !buffers || !pcm_storage) {
+        if (free_q) papp_queue_destroy(free_q);
+        if (ready_q) papp_queue_destroy(ready_q);
+        if (buffers) papp_free(buffers);
+        if (pcm_storage) papp_free(pcm_storage);
+        papp_audio_close(s_as); s_as = NULL;
+        papp_ui_message("Audio CD", "Not enough memory to stream CD audio.");
+        return PAPP_E_NOMEM;
+    }
+
+    cd_reader_t reader = {.cd = cd, .end_lba = track->end_lba, .generation = 1,
+                          .next_lba = track->start_lba, .eof_generation = UINT32_MAX,
+                          .free_q = free_q, .ready_q = ready_q};
+    for (int i = 0; i < CD_READ_BUFFERS; i++) {
+        buffers[i].pcm = pcm_storage + (size_t)i * CD_READ_SECTORS * 588u * 2u;
+        cd_read_buffer_t *buffer = &buffers[i];
+        (void)papp_queue_send(free_q, &buffer, 0);
+    }
+    papp_thread_cfg_t thread_cfg = {.name = "cd_read", .stack_size = 8192,
+                                    .prio = PAPP_PRIO_NORMAL, .core = -1};
+    papp_thread_t *reader_thread = papp_thread_create(cd_reader_thread, &reader, &thread_cfg);
+    if (!reader_thread) {
+        papp_queue_destroy(free_q); papp_queue_destroy(ready_q);
+        papp_free(buffers); papp_free(pcm_storage);
+        papp_audio_close(s_as); s_as = NULL;
+        papp_ui_message("Audio CD", "Could not start the CD read-ahead worker.");
+        return PAPP_E_IO;
+    }
+
+    const uint32_t end_lba = track->end_lba;
+    uint64_t queued_frames = 0;
+    uint32_t generation = 1;
+    uint32_t prev = 0;
+    uint8_t kprev = 0;
+    int64_t redraw_at = 0;
+    int result = PAPP_E_OK;
+    bool eof = false;
+    cd_read_buffer_t *current = NULL;
+    int current_offset = 0;
+    uint32_t last_underruns = 0;
+    int64_t deadline = max_seconds > 0 ? papp_time_us() + (int64_t)max_seconds * 1000000 : INT64_MAX;
+    while (!papp_exit_requested() && !s_quit_req && papp_time_us() < deadline) {
+        int64_t now = papp_time_us();
+        if (now >= redraw_at) { draw_music(); redraw_at = now + 100000; }
+
+        papp_gamepad_t g;
+        uint32_t buttons = !unattended && papp_input_gamepad(0, &g) ? g.buttons : 0;
+        uint32_t down = buttons & ~prev;
+        prev = buttons;
+        static const uint16_t keys[] = {0x2C, 0x28, 0x29, 0x50, 0x4F, 0x52, 0x51};
+        static const uint32_t key_btn[] = {PAPP_BTN_A, PAPP_BTN_A, PAPP_BTN_B, PAPP_BTN_LEFT,
+                                            PAPP_BTN_RIGHT, PAPP_BTN_UP, PAPP_BTN_DOWN};
+        uint8_t keys_now = 0;
+        for (int i = 0; !unattended && i < 7; i++) if (papp_input_key_down(keys[i])) {
+            keys_now |= (uint8_t)(1u << i);
+            if (!(kprev & (1u << i))) down |= key_btn[i];
+        }
+        kprev = keys_now;
+        s_act = 0;
+        if (!unattended) touch_poll();
+        if (down) s_overlay_until = now + 3000000;
+        if (down & (PAPP_BTN_A | PAPP_BTN_START)) set_pause(!s_paused);
+        if (down & PAPP_BTN_B) s_quit_req = true;
+        if (down & PAPP_BTN_UP) volume(10);
+        if (down & PAPP_BTN_DOWN) volume(-10);
+        int64_t target = clock_now();
+        bool seek_requested = false;
+        if (down & PAPP_BTN_LEFT) { target -= 10000000; seek_requested = true; }
+        if (down & PAPP_BTN_RIGHT) { target += 10000000; seek_requested = true; }
+        if (down & PAPP_BTN_L1) { target -= 60000000; seek_requested = true; }
+        if (down & PAPP_BTN_R1) { target += 60000000; seek_requested = true; }
+        if (down & PAPP_BTN_Y) { papp_ui_volume(); touch_reset(); }
+        switch (s_act) {
+        case ID_SCREEN: s_overlay_until = controls_shown() ? 0 : now + 3000000; break;
+        case ID_PLAY: set_pause(!s_paused); break;
+        case ID_BACK: target -= 10000000; seek_requested = true; break;
+        case ID_FWD: target += 10000000; seek_requested = true; break;
+        case ID_VOLDN: volume(-10); break;
+        case ID_VOLUP: volume(10); break;
+        case ID_CLOSE: s_quit_req = true; break;
+        case ID_SEEK: {
+            int x = s_act_x < SEEK_X0 ? SEEK_X0 : s_act_x > SEEK_X1 ? SEEK_X1 : s_act_x;
+            target = s_in.duration_us * (x - SEEK_X0) / (SEEK_X1 - SEEK_X0);
+            seek_requested = true;
+            break;
+        }
+        }
+        if (seek_requested) {
+            if (target < 0) target = 0;
+            if (target > s_in.duration_us) target = s_in.duration_us;
+            uint32_t offset = (uint32_t)(target * 75 / 1000000);
+            uint32_t lba = track->start_lba + offset;
+            if (lba > end_lba) lba = end_lba;
+            papp_audio_clear(s_as);
+            queued_frames = (uint64_t)(lba - track->start_lba) * 588;
+            clock_set((int64_t)(lba - track->start_lba) * 1000000 / 75);
+            generation++;
+            __atomic_store_n(&reader.next_lba, lba, __ATOMIC_RELEASE);
+            __atomic_store_n(&reader.generation, generation, __ATOMIC_RELEASE);
+            reader.eof_generation = UINT32_MAX;
+            eof = false;
+            if (current) {
+                (void)papp_queue_send(free_q, &current, 0);
+                current = NULL;
+            }
+            cd_read_buffer_t *stale = NULL;
+            while (papp_queue_recv(ready_q, &stale, 0))
+                if (stale) (void)papp_queue_send(free_q, &stale, 0);
+        }
+        if (s_quit_req || papp_exit_requested()) break;
+        if (s_paused) { papp_delay_ms(20); continue; }
+
+        if (!current) {
+            cd_read_buffer_t *next = NULL;
+            if (papp_queue_recv(ready_q, &next, 0) && next) {
+                if (next->generation != generation) {
+                    (void)papp_queue_send(free_q, &next, 0);
+                } else if (next->error != PAPP_E_OK) {
+                    papp_log("player: CD audio read failed at LBA %lu: %d\n",
+                             (unsigned long)next->lba, next->error);
+                    result = next->error;
+                    (void)papp_queue_send(free_q, &next, 0);
+                    papp_ui_message("Audio CD", "The drive could not read this audio track.");
+                    break;
+                } else if (next->eof) {
+                    eof = true;
+                    (void)papp_queue_send(free_q, &next, 0);
+                } else {
+                    current = next;
+                    current_offset = 0;
+                }
+            }
+        }
+        if (current) {
+            int remaining = current->frames - current_offset;
+            size_t n = papp_audio_write(s_as, current->pcm + (size_t)current_offset * 2,
+                                        (size_t)remaining, 100);
+            if (n) {
+                current_offset += (int)n;
+                queued_frames += n;
+            }
+            if (current_offset >= current->frames) {
+                (void)papp_queue_send(free_q, &current, 0);
+                current = NULL;
+            }
+        }
+        papp_audio_stats_t stats;
+        papp_audio_stats(s_as, &stats);
+        if (stats.underruns != last_underruns) {
+            papp_log("player: CD audio underruns=%lu queued=%lu/%lu frames\n",
+                     (unsigned long)stats.underruns, (unsigned long)stats.queued_frames,
+                     (unsigned long)stats.capacity_frames);
+            last_underruns = stats.underruns;
+        }
+        uint64_t played = queued_frames > stats.queued_frames ? queued_frames - stats.queued_frames : 0;
+        clock_set((int64_t)played * 1000000 / 44100);
+        if (eof && !current && !papp_queue_count(ready_q) && !stats.queued_frames) break;
+        if (!current) papp_delay_ms(2);
+    }
+    reader.stop = true;
+    (void)papp_thread_join(reader_thread, PAPP_WAIT_FOREVER, NULL);
+    if (current) (void)papp_queue_send(free_q, &current, 0);
+    cd_read_buffer_t *unused = NULL;
+    while (papp_queue_recv(ready_q, &unused, 0))
+        if (unused) (void)papp_queue_send(free_q, &unused, 0);
+    papp_queue_destroy(free_q); papp_queue_destroy(ready_q);
+    papp_free(buffers); papp_free(pcm_storage);
+    papp_audio_stats_t final_stats;
+    papp_audio_stats(s_as, &final_stats);
+    papp_log("player: CD playback ended result=%d submitted=%llu played=%llu buffered=%lu underruns=%lu\n", result,
+             (unsigned long long)queued_frames, (unsigned long long)final_stats.played_frames,
+             (unsigned long)final_stats.queued_frames, (unsigned long)final_stats.underruns);
+    papp_audio_pause(s_as, true);
+    papp_audio_clear(s_as);
+    papp_audio_close(s_as); s_as = NULL;
+    s_paused = false;
+    return result;
+}
+
+static uint64_t cd_toc_key(const cd_audio_toc_t *toc)
+{
+    uint64_t hash = UINT64_C(1469598103934665603);
+#define MIX_TOC_BYTE(b) do { hash ^= (uint8_t)(b); hash *= UINT64_C(1099511628211); } while (0)
+    MIX_TOC_BYTE(toc->first_track); MIX_TOC_BYTE(toc->last_track);
+    for (int shift = 24; shift >= 0; shift -= 8) MIX_TOC_BYTE(toc->leadout_lba >> shift);
+    for (unsigned i = toc->first_track; i <= toc->last_track; i++) {
+        MIX_TOC_BYTE(toc->track_present[i]);
+        if (toc->track_present[i]) for (int shift = 24; shift >= 0; shift -= 8) MIX_TOC_BYTE(toc->track_lba[i] >> shift);
+    }
+#undef MIX_TOC_BYTE
+    return hash;
+}
+
+static void identify_audio_cd(cd_audio_t *cd)
+{
+    cd_audio_toc_t toc;
+    if (!cd_audio_toc(cd, &toc)) {
+        papp_log("player: CD TOC unavailable for MusicBrainz lookup\n");
+        return;
+    }
+    uint64_t key = cd_toc_key(&toc);
+    uint64_t now = papp_time_us();
+    if (s_cd_metadata_attempted && key == s_cd_toc_key && s_cd_metadata.found) return;
+    if (s_cd_metadata_attempted && key == s_cd_toc_key && now - s_mb_last_attempt_us < 30000000) return;
+    s_cd_metadata_attempted = true;
+    s_cd_toc_key = key;
+    memset(&s_cd_metadata, 0, sizeof(s_cd_metadata));
+    if (s_mb_last_request_us && now - s_mb_last_request_us < 1000000)
+        papp_delay_ms((uint32_t)((1000000 - (now - s_mb_last_request_us) + 999) / 1000));
+    s_mb_last_request_us = papp_time_us();
+    s_mb_last_attempt_us = s_mb_last_request_us;
+    papp_log("player: looking up CD metadata on MusicBrainz (%u tracks)\n", cd_audio_track_count(cd));
+    int r = musicbrainz_lookup(&toc, &s_cd_metadata);
+    if (r != PAPP_E_OK || !s_cd_metadata.found) {
+        memset(&s_cd_metadata, 0, sizeof(s_cd_metadata));
+        papp_log("player: CD metadata unavailable; continuing with numbered tracks (error %d)\n", r);
+        return;
+    }
+    papp_log("player: CD metadata album='%s', artist='%s'\n", s_cd_metadata.album, s_cd_metadata.artist);
+}
+
+#define CD_LIST_ROWS 6
+#define CD_LIST_TOP 145
+#define CD_LIST_ROW_H 58
+
+static int cd_playlist(cd_audio_t *cd)
+{
+    int count = cd_audio_track_count(cd), selected = 0, first = 0;
+    uint32_t previous_buttons = 0;
+    int64_t next_analog_move = 0;
+    bool touch_was_down = false, touch_wait_release = false;
+    int touch_x = 0, touch_y = 0;
+    papp_touch_point_t initial_touch;
+    touch_wait_release = s_surf && papp_disp_touch(s_surf, &initial_touch, 1) > 0;
+    touch_reset();
+    papp_input_flush();
+    for (;;) {
+        int visible = count - first;
+        if (visible > CD_LIST_ROWS) visible = CD_LIST_ROWS;
+        ui_begin(s_surf);
+        ui_fill(0, 0, SW, SH, C_BG);
+        ui_fill(0, 0, SW, 132, C_PANEL);
+        pill(24, 10, 120, 44, "Back");
+        ui_text_c(ui_large, SW / 2, 32, "Audio CD", C_TEXT);
+        if (s_cd_metadata.found) {
+            if (s_cd_metadata.album[0])
+                ui_text_n(ui_med, 36, ui_line_top(ui_med, 78), s_cd_metadata.album, 256, C_TEXT, SW - 100);
+            if (s_cd_metadata.artist[0])
+                ui_text_n(ui_small, 36, ui_line_top(ui_small, 112), s_cd_metadata.artist, 256, C_DIM, SW - 100);
+        } else {
+            ui_text_n(ui_small, 36, ui_line_top(ui_small, 94), "MusicBrainz metadata unavailable; showing track numbers",
+                      256, C_DIM, SW - 100);
+        }
+
+        for (int row = 0; row < visible; row++) {
+            int index = first + row;
+            const cd_audio_track_t *track = cd_audio_track(cd, index);
+            if (!track) continue;
+            int y = CD_LIST_TOP + row * CD_LIST_ROW_H;
+            ui_rrect(24, y, SW - 68, CD_LIST_ROW_H - 5, 10, index == selected ? C_BLUE : C_PANEL);
+            char label[MB_TEXT_MAX + 16], duration[20];
+            const char *name = s_cd_metadata.found && s_cd_metadata.track[track->number][0] ?
+                               s_cd_metadata.track[track->number] : NULL;
+            if (name) snprintf(label, sizeof(label), "%02u  %s", track->number, name);
+            else snprintf(label, sizeof(label), "Track %02u", track->number);
+            int seconds = (int)(track->end_lba - track->start_lba) / 75;
+            snprintf(duration, sizeof(duration), "%d:%02d", seconds / 60, seconds % 60);
+            ui_text_wrap(ui_small, 42, y + 5, SW - 210, label, C_TEXT, 2);
+            ui_text_r(ui_med, SW - 62, y + CD_LIST_ROW_H / 2 - 2, duration, C_DIM);
+        }
+
+        if (count > CD_LIST_ROWS) {
+            int track_h = SH - CD_LIST_TOP - 104;
+            int thumb_h = track_h * CD_LIST_ROWS / count;
+            if (thumb_h < 28) thumb_h = 28;
+            int thumb_y = CD_LIST_TOP + (track_h - thumb_h) * first / (count - CD_LIST_ROWS);
+            ui_rrect(SW - 28, CD_LIST_TOP, 8, track_h, 4, C_BORDER);
+            ui_rrect(SW - 28, thumb_y, 8, thumb_h, 4, C_BLUE);
+        }
+
+        ui_fill(0, SH - 84, SW, 84, C_PANEL);
+        ui_text_n(ui_small, 28, ui_line_top(ui_small, SH - 55), "A: Play   B: Back   Up/Down: Scroll   Left/Right: Page",
+                  256, C_TEXT, SW - 220);
+        char range[32];
+        snprintf(range, sizeof(range), "%d-%d / %d", count ? first + 1 : 0, first + visible, count);
+        ui_text_r(ui_small, SW - 24, SH - 55, range, C_DIM);
+        ui_end(s_surf);
+
+        papp_gamepad_t gamepad;
+        uint32_t buttons = papp_input_gamepad(0, &gamepad) ? gamepad.buttons : 0;
+        uint32_t down = buttons & ~previous_buttons;
+        previous_buttons = buttons;
+        if (down & PAPP_BTN_B) return -1;
+        if (down & (PAPP_BTN_A | PAPP_BTN_START)) return selected;
+        if (down & PAPP_BTN_UP) { if (selected > 0) selected--; }
+        if (down & PAPP_BTN_DOWN) { if (selected + 1 < count) selected++; }
+        if (down & PAPP_BTN_LEFT) { selected = selected > CD_LIST_ROWS ? selected - CD_LIST_ROWS : 0; }
+        if (down & PAPP_BTN_RIGHT) {
+            selected += CD_LIST_ROWS;
+            if (selected >= count) selected = count - 1;
+        }
+        int64_t now = papp_time_us();
+        if (now >= next_analog_move) {
+            if (gamepad.connected && gamepad.ly < -16000 && selected > 0) { selected--; next_analog_move = now + 160000; }
+            else if (gamepad.connected && gamepad.ly > 16000 && selected + 1 < count) {
+                selected++; next_analog_move = now + 160000;
+            }
+        }
+        if (selected < first) first = selected;
+        if (selected >= first + CD_LIST_ROWS) first = selected - CD_LIST_ROWS + 1;
+        if (first > count - CD_LIST_ROWS) first = count > CD_LIST_ROWS ? count - CD_LIST_ROWS : 0;
+
+        papp_touch_point_t point;
+        bool touch_down = s_surf && papp_disp_touch(s_surf, &point, 1) > 0;
+        if (touch_wait_release) {
+            if (!touch_down) touch_wait_release = false;
+        } else if (touch_down) {
+            touch_was_down = true;
+            touch_x = point.x;
+            touch_y = point.y;
+        } else if (touch_was_down) {
+            touch_was_down = false;
+            int x = touch_x * 16 / s_k16;
+            int y = touch_y * 16 / s_k16;
+            if (y < 62 && x < 160) return -1;
+            if (y >= CD_LIST_TOP && y < CD_LIST_TOP + CD_LIST_ROWS * CD_LIST_ROW_H && x >= 24 && x < SW - 40) {
+                int row = (y - CD_LIST_TOP) / CD_LIST_ROW_H;
+                int index = first + row;
+                if (index >= 0 && index < count) return index;
+            }
+            if (y >= SH - 84 && x < 100) return -1;
+        }
+        if (papp_exit_requested()) return -1;
+        papp_delay_ms(30);
+    }
+}
+
+static void browse_audio_cd(void)
+{
+    cd_audio_t *cd = NULL;
+    int r = cd_audio_open(&cd);
+    if (r != PAPP_E_OK) {
+        const char *message = "USB host is unavailable in this launcher build.";
+        if (r == CD_AUDIO_ERR_NO_DEVICE)
+            message = "No USB device is visible on the host port. Check the cable, power, and USB connection.";
+        else if (r == CD_AUDIO_ERR_NO_OPTICAL)
+            message = "USB device(s) are visible, but no compatible USB CD/DVD drive was found.";
+        else if (r == CD_AUDIO_ERR_BUSY)
+            message = "A USB CD/DVD drive was found, but its storage interface is already in use.";
+        else if (r == CD_AUDIO_ERR_TOC)
+            message = "A USB CD/DVD drive was found, but it could not read the disc track list. Insert an audio CD or check drive compatibility.";
+        else if (r == CD_AUDIO_ERR_NO_TRACKS)
+            message = "A CD/DVD drive was found, but this disc has no audio or data tracks.";
+        papp_ui_message("Audio CD", message);
+        return;
+    }
+    int tracks = cd_audio_track_count(cd);
+    if (!tracks) {
+        /* A data disc is the launcher's: it shows up as a USB drive once the player exits */
+        cd_audio_close(cd);
+        papp_ui_message("Audio CD", "This is a data disc with no audio tracks. Close the player and open it in Files, "
+                                    "where it shows up as a USB drive.");
+        return;
+    }
+    identify_audio_cd(cd);
+    while (!papp_exit_requested()) {
+        int choice = cd_playlist(cd);
+        if (choice < 0) break;
+        play_cd_track(cd, choice, 0, false);
+    }
+    cd_audio_close(cd);
+}
+
 int main(int argc, char **argv)
 {
     c = papp_codc();
@@ -986,6 +1536,31 @@ int main(int argc, char **argv)
     if (!s_surf) return 5;
     s_top = papp_alloc((size_t)SW * TOP_H * 2, PAPP_MEM_LARGE | PAPP_MEM_DMA, 64);
     s_bot = papp_alloc((size_t)SW * BAR_H * 2, PAPP_MEM_LARGE | PAPP_MEM_DMA, 64);
+    if (argc > 1 && !strcmp(argv[1], "cd-first")) {
+        int seconds = argc > 2 ? atoi(argv[2]) : 15;
+        if (seconds < 1) seconds = 15;
+        papp_log("player: CD test command: scan and play first audio track for %d seconds\n", seconds);
+        cd_audio_t *cd = NULL;
+        int r = cd_audio_open(&cd);
+        if (r != PAPP_E_OK) {
+            papp_log("player: CD test scan failed: %d\n", r);
+            papp_free(s_top); papp_free(s_bot);
+            return 10;
+        }
+        if (cd_audio_track_count(cd) == 0) {
+            papp_log("player: CD test disc has no audio tracks\n");
+            cd_audio_close(cd);
+            papp_free(s_top); papp_free(s_bot);
+            return 10;
+        }
+        papp_log("player: CD test found %d audio tracks; starting track %02u\n",
+                 cd_audio_track_count(cd), cd_audio_track(cd, 0)->number);
+        identify_audio_cd(cd);
+        r = play_cd_track(cd, 0, seconds, true);
+        cd_audio_close(cd);
+        papp_free(s_top); papp_free(s_bot);
+        return r == PAPP_E_OK ? 0 : 11;
+    }
     if (argc > 1) {                  /* test run: <file> [secs] [seek=S] [pause=S] */
         int secs = argc > 2 ? atoi(argv[2]) : 0;
         int64_t seek_s = 0, pause_at = 0;
@@ -1000,8 +1575,15 @@ int main(int argc, char **argv)
     }
     papp_pick_cfg_t cfg = { .title = "Media Player", .root = "/sd", .extensions = EXTS };
     while (!papp_exit_requested()) {
+        bool optical_drive_present = cd_audio_present();
+        const char *choices_with_cd[] = {"Browse media files", "Open Audio/Data CD", "Exit"};
+        const char *choices_without_cd[] = {"Browse media files", "Exit"};
+        int choice = optical_drive_present ? papp_ui_menu("Media Player", choices_with_cd, 3, 0) :
+                                             papp_ui_menu("Media Player", choices_without_cd, 2, 0);
+        if (choice < 0 || choice == (optical_drive_present ? 2 : 1)) break;
+        if (optical_drive_present && choice == 1) { browse_audio_cd(); continue; }
         papp_pick_result_t res;
-        if (papp_ui_pick_file(&cfg, &res) == PAPP_PICK_CANCEL) break;
+        if (papp_ui_pick_file(&cfg, &res) == PAPP_PICK_CANCEL) continue;
         play(res.path, 0, 0, 0);
         touch_reset();
     }
