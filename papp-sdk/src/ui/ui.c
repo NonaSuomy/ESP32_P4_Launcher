@@ -166,12 +166,12 @@ void ui_line(float x0, float y0, float x1, float y1, float th, uint16_t c)
 /* ── Text ──────────────────────────────────────────────────────────────── */
 
 /* Glyph tables start at 0x20 and run for n entries: 95 for the ASCII faces, 224 for the
- * Latin-1 ones, so the same arithmetic serves both. Anything outside draws '?', which
- * every face has (slot 0 is the space, so a Latin-1 letter in an ASCII face would vanish). */
+ * Latin-1 ones, so the same arithmetic serves both. Anything outside falls back to
+ * slot 0, the space: the byte-indexed text calls have always drawn non-ASCII bytes blank. */
 static const cf_glyph_t *glyph(const ui_font_t *f, int ch)
 {
     int n = CF(f)->n;
-    return &CF(f)->g[(ch >= 32 && ch < 32 + n) ? ch - 32 : '?' - 32];
+    return &CF(f)->g[(ch >= 32 && ch < 32 + n) ? ch - 32 : 0];
 }
 
 static void draw_glyph(const ui_font_t *f, const cf_glyph_t *g, int x, int y, uint16_t c)
@@ -347,6 +347,14 @@ int ui_utf8_map(int cp)
     return '?';
 }
 
+/* The UTF-8 calls promise '?' for anything the face lacks: a Latin-1 letter in an ASCII
+ * face (ui_small, ui_med) would otherwise get the blank slot 0 and vanish. */
+static const cf_glyph_t *u8_glyph(const ui_font_t *f, int cp)
+{
+    int key = ui_utf8_map(cp);
+    return glyph(f, key < 32 + CF(f)->n ? key : '?');
+}
+
 static int u8_wn(const ui_font_t *f, const char *s, const char *end)
 {
     const char *p = s;
@@ -354,7 +362,7 @@ static int u8_wn(const ui_font_t *f, const char *s, const char *end)
     while (p < end && *p) {
         int cp = u8_decode(&p, end);
         if (!cp) break;
-        w += glyph(f, ui_utf8_map(cp))->adv;
+        w += u8_glyph(f, cp)->adv;
     }
     return w;
 }
@@ -371,7 +379,7 @@ static int u8_draw(const ui_font_t *f, int x, int y, const char *s, const char *
     while (p < end && *p) {
         int cp = u8_decode(&p, end);
         if (!cp) break;
-        const cf_glyph_t *g = glyph(f, ui_utf8_map(cp));
+        const cf_glyph_t *g = u8_glyph(f, cp);
         if (x_max >= 0 && x + g->adv > x_max) break;
         draw_glyph(f, g, x, y, c);
         x += g->adv;
@@ -404,7 +412,7 @@ static int flow_line(const ui_font_t *f, const char *s, const char *end, int w, 
         const char *q = p;
         int cp = u8_decode(&q, end);
         if (!cp) break;
-        const cf_glyph_t *g = glyph(f, ui_utf8_map(cp));
+        const cf_glyph_t *g = u8_glyph(f, cp);
         if (used + g->adv > w && p > s) break;
         used += g->adv;
         p = q;
