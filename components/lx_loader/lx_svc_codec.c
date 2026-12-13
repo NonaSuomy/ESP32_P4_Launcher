@@ -408,12 +408,19 @@ typedef struct {
 } module_t;
 static module_t s_mods[MAX_MODS];
 
+/* The SD card's copy, else the first USB drive (/usb, /usb1../usb3) that has one: the Store puts a
+ * module on the first mounted drive when there is no card. With none anywhere, the SD path (not found). */
 static void module_path(int codec, char *buf, size_t n)
 {
-    snprintf(buf, n, CODEC_DIR "/%s.papp", codec_file(codec));
+    static const char *const usb[] = { "/usb", "/usb1", "/usb2", "/usb3" };
     struct stat st;
-    if (stat(buf, &st) != 0)
-        snprintf(buf, n, "/usb/launcher/codecs/%s.papp", codec_file(codec));
+    snprintf(buf, n, CODEC_DIR "/%s.papp", codec_file(codec));
+    if (stat(buf, &st) == 0) return;
+    for (size_t i = 0; i < sizeof(usb) / sizeof(usb[0]); i++) {
+        snprintf(buf, n, "%s/launcher/codecs/%s.papp", usb[i], codec_file(codec));
+        if (stat(buf, &st) == 0) return;
+    }
+    snprintf(buf, n, CODEC_DIR "/%s.papp", codec_file(codec));
 }
 
 /* The module for codec, loaded on first use (s_dec_lock held) */

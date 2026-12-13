@@ -726,7 +726,8 @@ typedef struct {
     int  (*wifi)(void);
     /* v5: queue a hand-off to another app; the caller then exits with PAPP_EXIT_OPEN_APP
      * (papp_ui_open_app does both). target = an app id ("emu.nes": the installed app with that
-     * manifest id, wherever it is in /sd/apps) or the path of a .papp under /sd/apps/. arg ("" =
+     * manifest id, wherever it is in /sd/apps, then on USB drives' apps/: 0.47+) or the path of a
+     * .papp under /sd/apps/ (0.47+: or /usb[1-3]/apps/). arg ("" =
      * none) becomes the new app's argv[1]. Checked here, so the caller keeps running on an
      * error: PAPP_E_ARG (bad target or arg over 255 chars), PAPP_E_NOT_FOUND (not installed),
      * PAPP_E_LIMIT (a hand-off already queued). If the new app then fails to load, the home

@@ -9,7 +9,7 @@
  * owns the display and input, and the home screen is redrawn when it exits.
  *
  * Apps: /sd/apps or /usb[1-3]/apps/<dir>/<file>.papp, named by their manifest, with an optional
- * an optional icon.png beside the package. Gamepad / keyboard move
+ * icon.png beside the package. Gamepad / keyboard move
  * the focus to the nearest item in the direction pressed; A / Enter starts.
  *
  * Folders: a directory in /sd/apps with no .papp in it, holding app directories
