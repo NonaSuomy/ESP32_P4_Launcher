@@ -103,6 +103,12 @@ static volatile lx_app_state_t   s_state;
 static QueueHandle_t             s_queue;
 static lx_app_exit_cb_t          s_exit_cb;
 static volatile bool              s_relaunching;  /* between teardown and the relaunch */
+/* A Store launch from PSRAM (lx_app_launch_memory): the verified download is kept for the
+ * app's run, so PAPP_EXIT_RELAUNCH starts the same build again instead of reading the card
+ * (where the app may be missing, or an older copy). Freed when the app is done. */
+static void                      *s_mem_image;
+static size_t                     s_mem_len;
+static bool                       s_keep_mem;     /* teardown before a relaunch keeps it */
 static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
 static char                      s_handoff_path[128];
@@ -556,6 +562,8 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
 {
     if (s_state != LX_APP_IDLE)
         return fail(err, err_len, ESP_ERR_INVALID_STATE, "an app is already running");
+    heap_caps_free(s_mem_image);                      /* a card app: no PSRAM build to keep */
+    s_mem_image = NULL;
     lx_lpram_sweep();
     app_t *a = calloc(1, sizeof(*a));
     if (!a) return fail(err, err_len, ESP_ERR_NO_MEM, "out of memory");
@@ -577,13 +585,19 @@ esp_err_t lx_app_launch_memory(const char *path, void *image, size_t image_len,
 {
     if (!image) return fail(err, err_len, ESP_ERR_INVALID_ARG, "no downloaded app image");
     if (s_state != LX_APP_IDLE) {
-        heap_caps_free(image);
+        if (image != s_mem_image) heap_caps_free(image);
         return fail(err, err_len, ESP_ERR_INVALID_STATE, "an app is already running");
+    }
+    if (image != s_mem_image) {                       /* a new download: it is kept for the run */
+        heap_caps_free(s_mem_image);
+        s_mem_image = image;
+        s_mem_len = image_len;
     }
     lx_lpram_sweep();
     app_t *a = calloc(1, sizeof(*a));
     if (!a) {
-        heap_caps_free(image);
+        heap_caps_free(s_mem_image);
+        s_mem_image = NULL;
         return fail(err, err_len, ESP_ERR_NO_MEM, "out of memory");
     }
     strlcpy(a->path, path, sizeof(a->path));
@@ -591,11 +605,12 @@ esp_err_t lx_app_launch_memory(const char *path, void *image, size_t image_len,
     image_source_t source = { image_read_memory, &memory };
     esp_err_t e = load_image(a, &source, err, err_len);
     bool complete = memory.offset == image_len;
-    heap_caps_free(image);
     if (e == ESP_OK && !complete)
         e = fail(err, err_len, ESP_ERR_INVALID_SIZE, "unexpected data after the PAPP2 image");
     if (e != ESP_OK) {
         app_free(a);
+        heap_caps_free(s_mem_image);
+        s_mem_image = NULL;
         return e;
     }
     ESP_LOGI(TAG, "loaded %s directly from PSRAM download (%u bytes)", path, (unsigned)image_len);
@@ -666,6 +681,10 @@ static void teardown(int code, bool forced)
     app_free(a);
     s_app = NULL;
     s_cur_path[0] = 0;
+    if (!s_keep_mem && s_mem_image) {                 /* the PSRAM build's run is over */
+        heap_caps_free(s_mem_image);
+        s_mem_image = NULL;
+    }
     s_crash_rec.magic = 0;
     s_state = LX_APP_IDLE;
 
@@ -681,8 +700,11 @@ static void teardown(int code, bool forced)
 static void relaunch(const char *path)
 {
     char err[96];
-    ESP_LOGI(TAG, "relaunching %s", path);
-    if (lx_app_launch(path, 0, NULL, err, sizeof(err)) != ESP_OK)
+    ESP_LOGI(TAG, "relaunching %s%s", path, s_mem_image ? " from its PSRAM download" : "");
+    esp_err_t e = s_mem_image
+        ? lx_app_launch_memory(path, s_mem_image, s_mem_len, 0, NULL, err, sizeof(err))
+        : lx_app_launch(path, 0, NULL, err, sizeof(err));
+    if (e != ESP_OK)
         ESP_LOGE(TAG, "relaunch failed: %s", err);
 }
 
@@ -697,7 +719,9 @@ static void manager_task(void *arg)
                 char path[sizeof(s_app->path)];
                 strlcpy(path, s_app->path, sizeof(path));
                 s_relaunching = true;
+                s_keep_mem = true;                  /* a PSRAM build relaunches from its download */
                 teardown(m.code, false);
+                s_keep_mem = false;
                 relaunch(path);
                 s_relaunching = false;
             } else if (m.code == PAPP_EXIT_OPEN_APP) {
