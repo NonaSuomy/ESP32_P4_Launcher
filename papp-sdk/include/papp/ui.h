@@ -1,21 +1,4 @@
 /*
- * edu_ui — a small touch UI for the education apps (built in by apps/education/edubuild.py).
- *
- * Draw into an 800x480 surface (the launcher scales it to the screen) with anti-aliased shapes
- * and Montserrat text, register touch targets while drawing, and let ui_touch() call your
- * act(id, x) when one is tapped. Also: a log panel, and the shared "remote" state (mode, level,
- * LED, message) with its Control screen, used by BLE Remote and Wi-Fi Remote.
- *
- *   papp_surface_t *s = ui_open();
- *   while (!papp_exit_requested()) {
- *       ui_touch(s, act);                       // calls act(id, x) for taps, drags, repeats
- *       ui_begin(s);
- *       ui_bar("My app", tabs, 2, tab, "status", C_GREEN, false);
- *       ui_button(40, 120, 200, 56, "Press me", C_BLUE, MY_BUTTON);
- *       ui_end(s);
- *   }
- */
-/*
  * papp/ui.h — drawing, fonts and widgets for PAPP apps.
  *
  * A software renderer over papp_disp: RGB565 surfaces, rounded rects, alpha discs,
@@ -24,7 +7,7 @@
  *
  *   #include "papp/ui.h"
  *   papp_surface_t *s = ui_open();
- *   for (;;) { ui_begin(s); ui_text_l(ui_med, 40, 60, "Hello", C_TEXT); ui_end(s); }
+ *   for (;;) { ui_begin(s); ui_text_l(ui_med, 40, 60, "Hello", UI_C_TEXT); ui_end(s); }
  *
  * Screen size is a build flag: 800x480 by default, -DUI_W=1024 -DUI_H=600 otherwise.
  * Glyph coverage is ASCII 32..126, from a bitmap of Montserrat (SIL OFL 1.1);
@@ -35,25 +18,25 @@
 #include <stdint.h>
 #include "papp/papp.h"
 
-#ifndef UI_W                                 /* another size: -DUI_W=.. -DUI_H=.. for edu_ui.c and the app */
+#ifndef UI_W                                 /* another size: -DUI_W=.. -DUI_H=.. for ui.c and the app */
 #define UI_W 800
 #define UI_H 480
 #endif
 
 #define UI_RGB(h) PAPP_RGB565(((h) >> 16) & 255, ((h) >> 8) & 255, (h) & 255)
-#define C_BG      UI_RGB(0x081226)
-#define C_PANEL   UI_RGB(0x0E1A30)
-#define C_RAISED  UI_RGB(0x16274A)
-#define C_BORDER  UI_RGB(0x24406E)
-#define C_BLUE    UI_RGB(0x1E6FFF)
-#define C_TEXT    UI_RGB(0xFFFFFF)
-#define C_DIM     UI_RGB(0x8FA3BF)
-#define C_FAINT   UI_RGB(0x4A5C7A)
-#define C_GREEN   UI_RGB(0x3DDC84)
-#define C_ORANGE  UI_RGB(0xF5A623)
-#define C_RED     UI_RGB(0xD9453B)
-#define C_IN      UI_RGB(0x7CE0A8)
-#define C_OUT     UI_RGB(0x7FB4FF)
+#define UI_C_BG     UI_RGB(0x081226)
+#define UI_C_PANEL  UI_RGB(0x0E1A30)
+#define UI_C_RAISED UI_RGB(0x16274A)
+#define UI_C_BORDER UI_RGB(0x24406E)
+#define UI_C_BLUE   UI_RGB(0x1E6FFF)
+#define UI_C_TEXT   UI_RGB(0xFFFFFF)
+#define UI_C_DIM    UI_RGB(0x8FA3BF)
+#define UI_C_FAINT  UI_RGB(0x4A5C7A)
+#define UI_C_GREEN  UI_RGB(0x3DDC84)
+#define UI_C_ORANGE UI_RGB(0xF5A623)
+#define UI_C_RED    UI_RGB(0xD9453B)
+#define UI_C_IN     UI_RGB(0x7CE0A8)
+#define UI_C_OUT    UI_RGB(0x7FB4FF)
 
 typedef struct ui_font ui_font_t;
 extern const ui_font_t *const ui_small;      /* 23 px line */
@@ -62,7 +45,7 @@ extern const ui_font_t *const ui_large;      /* 55 px line */
 
 /* ── Frame ── */
 papp_surface_t *ui_open(void);               /* the 800x480 surface; NULL: no display */
-void ui_begin(papp_surface_t *s);            /* lock, clear to C_BG, forget the touch targets */
+void ui_begin(papp_surface_t *s);            /* lock, clear to UI_C_BG, forget the touch targets */
 void ui_begin_keep(papp_surface_t *s);       /* the same without clearing: the buffer keeps what it had */
 void ui_end(papp_surface_t *s);              /* present (waits for vsync) */
 uint16_t *ui_pixels(int *stride);           /* the frame being drawn (RGB565), stride in pixels */
@@ -108,22 +91,3 @@ void ui_log_bytes(int dir, const char *p, int n);    /* raw bytes: a line withou
 void ui_log(int dir, const char *fmt, ...) __attribute__((format(printf, 2, 3)));   /* one line, also papp_log */
 void ui_log_clear(void);
 void ui_log_draw(int x, int y, int w, int h, const char *empty);
-
-/* ── The remote's state and its Control screen (y 112..464) ── */
-#define REMOTE_MSG_MAX 32
-typedef struct {
-    uint8_t mode;                            /* 0 Idle, 1 Run, 2 Test */
-    uint8_t level;                           /* 0..100 */
-    uint8_t led;                             /* 0 / 1 */
-    char    msg[REMOTE_MSG_MAX + 1];
-    char    source[48];                      /* "Last change: ..." */
-    uint32_t rev;                            /* +1 on every change */
-} remote_t;
-extern remote_t remote;
-extern const char *const remote_mode_name[3];
-enum { REMOTE_MODE = 1, REMOTE_LEVEL = 2, REMOTE_LED = 4, REMOTE_MSG = 8 };   /* what changed */
-
-void remote_changed(int what, const char *who);   /* rev++, "Last change: who" */
-void remote_draw(const char *hint);               /* hint: the line under the controls */
-int  remote_act(int id, int x);                   /* touch: what changed (0: not a remote id) */
-int  remote_pad(uint32_t press);                  /* UP/DOWN mode, LEFT/RIGHT level, A LED */

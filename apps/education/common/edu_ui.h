@@ -1,4 +1,3 @@
-/* Deprecated: the UI kit now lives in papp-sdk (papp/ui.h).
- * Kept as a forwarder so existing #include "edu_ui.h" lines build unchanged. */
+/* Deprecated forwarder (the kit is papp/ui.h); keeps #include "edu_ui.h" building, see edu_kit.h. */
 #pragma once
-#include "papp/ui.h"
+#include "edu_kit.h"

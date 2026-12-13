@@ -1,4 +1,4 @@
-/* Deprecated: the UI kit now lives in papp-sdk/src/ui/ui.c.
- * This forwarder exists only so an out-of-tree build that still compiles edu_ui.c links.
- * Do not add code here; in-tree builds link the SDK source directly. */
+/* Deprecated forwarder: the UI kit is papp-sdk/src/ui/ui.c, the remote's screen edu_kit.c. Only for
+ * out-of-tree builds that still compile edu_ui.c; in-tree builds link those two directly. */
 #include "../../../papp-sdk/src/ui/ui.c"
+#include "edu_kit.c"
