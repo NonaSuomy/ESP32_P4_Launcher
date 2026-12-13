@@ -8,7 +8,6 @@
 #define CD_MAX_TRACKS 99
 #define CD_CFG_DESC_MAX 1024
 #define CD_SECTOR_BYTES 2352
-#define CD_DATA_SECTOR_BYTES 2048
 #define CD_USB_SCAN_MAX 16
 #define CD_READ_MAX_SECTORS 16
 
@@ -384,7 +383,6 @@ void cd_audio_close(cd_audio_t *cd)
 
 int cd_audio_track_count(const cd_audio_t *cd) { return cd ? cd->count : 0; }
 bool cd_audio_has_data(const cd_audio_t *cd) { return cd && cd->has_data; }
-uint32_t cd_audio_data_lba(const cd_audio_t *cd) { return cd ? cd->data_lba : 0; }
 const cd_audio_track_t *cd_audio_track(const cd_audio_t *cd, int i)
 {
     return cd && i >= 0 && i < cd->count ? &cd->track[i] : NULL;
@@ -418,24 +416,4 @@ int cd_audio_read(cd_audio_t *cd, uint32_t lba, uint8_t sectors, int16_t *pcm, i
     /* MMC CD-DA samples are little-endian in the returned sector: low byte, then high byte. */
     for (int i = 0; i < samples; i++) pcm[i] = (int16_t)((uint16_t)src[i * 2] | (uint16_t)src[i * 2 + 1] << 8);
     return (int)sectors * 588;
-}
-
-int cd_audio_read_data(cd_audio_t *cd, uint32_t lba, uint8_t sectors, void *buf, size_t capacity)
-{
-    if (!cd || !cd->has_data || !buf || !sectors || sectors > CD_READ_MAX_SECTORS ||
-        capacity < (size_t)sectors * CD_DATA_SECTOR_BYTES) return PAPP_E_ARG;
-    uint8_t cdb[10] = {0x28}; /* READ(10), user data in 2048-byte logical blocks */
-    put_be32(cdb + 2, lba);
-    cdb[7] = 0;
-    cdb[8] = sectors;
-    uint32_t actual = 0;
-    uint32_t bytes = (uint32_t)sectors * CD_DATA_SECTOR_BYTES;
-    int r = bot_command(cd, cdb, sizeof(cdb), cd->raw, bytes, &actual);
-    if (r != PAPP_E_OK) {
-        log_sense(cd);
-        return r;
-    }
-    if (actual != bytes) return PAPP_E_IO;
-    memcpy(buf, cd->raw, bytes);
-    return (int)bytes;
 }

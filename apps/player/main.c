@@ -18,7 +18,6 @@
 #include "papp/papp.h"
 #include "edu_ui.h"                  /* built with UI_W=1024 UI_H=600 (build.py) */
 #include "cd_audio.h"
-#include "cd_data.h"
 #include "musicbrainz.h"
 
 #include <stddef.h>
@@ -1509,39 +1508,18 @@ static void browse_audio_cd(void)
         return;
     }
     int tracks = cd_audio_track_count(cd);
-    bool has_data = cd_audio_has_data(cd);
-    if (tracks) identify_audio_cd(cd);
+    if (!tracks) {
+        /* A data disc is the launcher's: it shows up as a USB drive once the player exits */
+        cd_audio_close(cd);
+        papp_ui_message("Audio CD", "This is a data disc with no audio tracks. Close the player and open it in Files, "
+                                    "where it shows up as a USB drive.");
+        return;
+    }
+    identify_audio_cd(cd);
     while (!papp_exit_requested()) {
-        if (!has_data) {
-            int choice = cd_playlist(cd);
-            if (choice < 0) break;
-            play_cd_track(cd, choice, 0, false);
-            continue;
-        }
-        const char *both[] = {"Play Audio CD", "Copy Data Disc to SD", "Back"};
-        const char *data_only[] = {"Copy Data Disc to SD", "Back"};
-        int choice = papp_ui_menu("CD / DVD", tracks ? both : data_only, tracks ? 3 : 2, 0);
-        if (choice < 0 || choice == (tracks ? 2 : 1)) break;
-        if (tracks && choice == 0) {
-            int selected = cd_playlist(cd);
-            if (selected >= 0) play_cd_track(cd, selected, 0, false);
-            continue;
-        }
-        papp_ui_message("Copy Data Disc", "Copy all files to /sd/CD Data. Matching files already there will be overwritten.");
-        const char *confirm[] = {"Cancel", "Extract to SD"};
-        if (papp_ui_menu("Copy Data Disc", confirm, 2, 0) != 1)
-            continue;
-        uint32_t files = 0;
-        uint64_t bytes = 0;
-        papp_log("player: extracting ISO9660 data track to /sd/CD Data\n");
-        r = cd_data_extract(cd, "/sd/CD Data", &files, &bytes);
-        char result[180];
-        if (r == PAPP_E_OK)
-            snprintf(result, sizeof(result), "Copied %lu files (%.1f MB) to /sd/CD Data. Open Files to browse them.",
-                     (unsigned long)files, (double)bytes / (1024.0 * 1024.0));
-        else
-            snprintf(result, sizeof(result), "Could not finish extracting the data disc (error %d). Check the player log.", r);
-        papp_ui_message("CD Data Copy", result);
+        int choice = cd_playlist(cd);
+        if (choice < 0) break;
+        play_cd_track(cd, choice, 0, false);
     }
     cd_audio_close(cd);
 }
