@@ -112,6 +112,8 @@ static uint32_t s_web_seen;      /* file manager + DevLink changes already on th
 static uint32_t files_changed(void);
 static temperature_sensor_handle_t s_tsens;
 static char s_launch[160];      /* set by a click; launched by the task loop */
+static void *s_launch_image;    /* verified Store download for a one-time PSRAM launch */
+static size_t s_launch_image_len;
 static int s_volume = 60, s_brightness = 100;
 static bool s_show_dev;          /* show PAPP_MF_HIDDEN apps */
 static bool s_bat_fitted;        /* BSP_CAP_BATTERY_ASK boards: Settings says a battery is fitted */
@@ -322,6 +324,9 @@ static void scan_apps(void)
     s_files_app[0] = 0;
     if (!apps_room()) return;
     scan_dir(APPS_DIR, "");
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    if (usb.mounted && apps_room()) scan_dir("/usb/apps", "");
     bool here = false;
     for (int i = 0; i < s_napps; i++) here |= s_apps[i].is_folder && strcmp(s_apps[i].name, s_folder) == 0;
     if (!here) s_folder[0] = 0;
@@ -2715,6 +2720,7 @@ static void update_status(lv_timer_t *t)
     if (lx_usbdisk_generation() != usb_gen) {
         usb_gen = lx_usbdisk_generation();
         tick = 0;
+        if (lv_screen_active() == s_home) refresh_home();
     }
     if (tick++ % 10 == 0) {
         uint64_t total = 0, free_b = 0;
@@ -3217,6 +3223,17 @@ lv_obj_t *ui_screen(void)
 
 void home_launch(const char *path)
 {
+    if (s_launch_image) heap_caps_free(s_launch_image);
+    s_launch_image = NULL;
+    s_launch_image_len = 0;
+    snprintf(s_launch, sizeof(s_launch), "%s", path);
+}
+
+void home_launch_memory(const char *path, void *image, size_t image_len)
+{
+    if (s_launch_image) heap_caps_free(s_launch_image);
+    s_launch_image = image;
+    s_launch_image_len = image_len;
     snprintf(s_launch, sizeof(s_launch), "%s", path);
 }
 
@@ -3933,7 +3950,22 @@ static void home_task(void *arg)
             char path[160];
             snprintf(path, sizeof(path), "%s", s_launch);
             s_launch[0] = 0;
-            launch(path);
+            if (s_launch_image) {
+                void *image = s_launch_image;
+                size_t image_len = s_launch_image_len;
+                s_launch_image = NULL;
+                s_launch_image_len = 0;
+                char err[160];
+                ESP_LOGI(TAG, "starting %s from verified PSRAM download", path);
+                if (lx_app_launch_memory(path, image, image_len, 0, NULL, err, sizeof(err)) != ESP_OK) {
+                    lv_obj_t *mb = lv_msgbox_create(NULL);
+                    lv_msgbox_add_title(mb, "Cannot start the app");
+                    lv_msgbox_add_text(mb, err);
+                    lv_msgbox_add_close_button(mb);
+                }
+            } else {
+                launch(path);
+            }
             continue;
         }
         vTaskDelay(pdMS_TO_TICKS(wait < 5 ? 5 : wait > 20 ? 20 : wait));

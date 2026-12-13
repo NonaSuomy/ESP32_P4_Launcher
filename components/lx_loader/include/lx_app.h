@@ -51,6 +51,14 @@ void lx_lpram_claim(void);
 esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
                         char *err, size_t err_len);
 
+/* Launch a catalogue PAPP2 image without storing the package on the SD card.
+ * Takes ownership of image (allocated with heap_caps_malloc). The download is kept
+ * for the app's run, so PAPP_EXIT_RELAUNCH starts the same build again, and freed
+ * when the app is done (any exit other than a relaunch). */
+esp_err_t lx_app_launch_memory(const char *path, void *image, size_t image_len,
+                               int argc, const char *const *argv,
+                               char *err, size_t err_len);
+
 /* Ask the running app to exit; force-stop it after grace_ms. Non-blocking. */
 esp_err_t lx_app_stop(uint32_t grace_ms);
 

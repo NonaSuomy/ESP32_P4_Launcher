@@ -68,6 +68,33 @@ typedef struct {
     char          **argv;         /* one block: pointers + strings */
 } app_t;
 
+typedef size_t (*image_read_fn_t)(void *ctx, void *dst, size_t bytes);
+typedef struct {
+    image_read_fn_t read;
+    void *ctx;
+} image_source_t;
+
+static size_t image_read_file(void *ctx, void *dst, size_t bytes)
+{
+    return fread(dst, 1, bytes, (FILE *)ctx);
+}
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    size_t offset;
+} memory_image_t;
+
+static size_t image_read_memory(void *ctx, void *dst, size_t bytes)
+{
+    memory_image_t *m = ctx;
+    size_t available = m->offset < m->size ? m->size - m->offset : 0;
+    size_t count = bytes < available ? bytes : available;
+    if (count) memcpy(dst, m->data + m->offset, count);
+    m->offset += count;
+    return count;
+}
+
 typedef enum { MSG_EXITED, MSG_STOP } msg_type_t;
 typedef struct { msg_type_t type; int code; uint32_t grace_ms; uint32_t run; } msg_t;
 
@@ -76,6 +103,12 @@ static volatile lx_app_state_t   s_state;
 static QueueHandle_t             s_queue;
 static lx_app_exit_cb_t          s_exit_cb;
 static volatile bool              s_relaunching;  /* between teardown and the relaunch */
+/* A Store launch from PSRAM (lx_app_launch_memory): the verified download is kept for the
+ * app's run, so PAPP_EXIT_RELAUNCH starts the same build again instead of reading the card
+ * (where the app may be missing, or an older copy). Freed when the app is done. */
+static void                      *s_mem_image;
+static size_t                     s_mem_len;
+static bool                       s_keep_mem;     /* teardown before a relaunch keeps it */
 static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
 static char                      s_handoff_path[128];
@@ -223,11 +256,11 @@ static void app_free(app_t *a)
     free(a);
 }
 
-static esp_err_t load_image(app_t *a, FILE *f, char *err, size_t err_len)
+static esp_err_t load_image(app_t *a, image_source_t *source, char *err, size_t err_len)
 {
     papp2_header_t *h = &a->hdr;
 
-    if (fread(h, 1, sizeof(*h), f) != sizeof(*h))
+    if (source->read(source->ctx, h, sizeof(*h)) != sizeof(*h))
         return fail(err, err_len, ESP_ERR_INVALID_SIZE, "file too short");
     if (h->magic != PAPP2_MAGIC)
         return fail(err, err_len, ESP_ERR_INVALID_ARG, "not a PAPP v2 image (magic %08lx)",
@@ -259,8 +292,8 @@ static esp_err_t load_image(app_t *a, FILE *f, char *err, size_t err_len)
     a->fast_buf = a->fast_sram ? a->fast_sram : a->buf + slow_total;
 
     int64_t t0 = esp_timer_get_time();
-    if (fread(a->buf, 1, h->image_size, f) != h->image_size ||
-        fread(a->fast_buf, 1, h->fast_image_size, f) != h->fast_image_size)
+    if (source->read(source->ctx, a->buf, h->image_size) != h->image_size ||
+        source->read(source->ctx, a->fast_buf, h->fast_image_size) != h->fast_image_size)
         return fail(err, err_len, ESP_ERR_INVALID_SIZE, "short read on image");
     memset(a->buf + h->image_size, 0, slow_total - h->image_size);
     if (fast_total) memset(a->fast_buf + h->fast_image_size, 0, fast_total - h->fast_image_size);
@@ -306,7 +339,7 @@ static esp_err_t load_image(app_t *a, FILE *f, char *err, size_t err_len)
     for (uint32_t done = 0; done < h->relocs_count;) {
         uint32_t n = h->relocs_count - done;
         if (n > BATCH) n = BATCH;
-        if (fread(batch, sizeof(papp2_reloc_t), n, f) != n) {
+        if (source->read(source->ctx, batch, n * sizeof(papp2_reloc_t)) != n * sizeof(papp2_reloc_t)) {
             free(batch);
             return fail(err, err_len, ESP_ERR_INVALID_SIZE, "short read on relocations");
         }
@@ -378,7 +411,8 @@ static void module_load_task(void *p)
         if (!f) j->e = fail(j->err, j->err_len, ESP_ERR_NOT_FOUND, "cannot open %s", j->path);
         else {
             void *iobuf = lx_file_fast_io(f);
-            j->e = load_image(a, f, j->err, j->err_len);
+            image_source_t source = { image_read_file, f };
+            j->e = load_image(a, &source, j->err, j->err_len);
             fclose(f);
             heap_caps_free(iobuf);
         }
@@ -487,25 +521,9 @@ static void watch_idle(bool on)
 #endif
 }
 
-esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
-                        char *err, size_t err_len)
+static esp_err_t start_loaded_app(app_t *a, const char *path, int argc, const char *const *argv,
+                                  char *err, size_t err_len)
 {
-    if (s_state != LX_APP_IDLE)
-        return fail(err, err_len, ESP_ERR_INVALID_STATE, "an app is already running");
-
-    lx_lpram_sweep();           /* low-power RAM IDF gave back (main task stack): never for the app's own memory */
-    app_t *a = calloc(1, sizeof(*a));
-    if (!a) return fail(err, err_len, ESP_ERR_NO_MEM, "out of memory");
-    strlcpy(a->path, path, sizeof(a->path));
-
-    FILE *f = fopen(path, "rb");
-    if (!f) { free(a); return fail(err, err_len, ESP_ERR_NOT_FOUND, "cannot open %s", path); }
-    void *iobuf = lx_file_fast_io(f);
-    esp_err_t e = load_image(a, f, err, err_len);
-    fclose(f);
-    heap_caps_free(iobuf);
-    if (e != ESP_OK) { app_free(a); return e; }
-
     const papp_manifest_t *mf = app_manifest(a);
     uint32_t stack = (mf && mf->main_stack) ? mf->main_stack : DEFAULT_STACK;
     bool psram_stack = stack > MAX_INTERNAL_STACK || (mf && (mf->flags & PAPP_MF_STACK_PSRAM));
@@ -541,6 +559,66 @@ esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
     a->task = xTaskCreateStaticPinnedToCore(app_task, "papp_main", stack / sizeof(StackType_t),
                                             a, APP_TASK_PRIO, a->stack, a->tcb, APP_TASK_CORE);
     return ESP_OK;
+}
+
+esp_err_t lx_app_launch(const char *path, int argc, const char *const *argv,
+                        char *err, size_t err_len)
+{
+    if (s_state != LX_APP_IDLE)
+        return fail(err, err_len, ESP_ERR_INVALID_STATE, "an app is already running");
+    heap_caps_free(s_mem_image);                      /* a card app: no PSRAM build to keep */
+    s_mem_image = NULL;
+    lx_lpram_sweep();
+    app_t *a = calloc(1, sizeof(*a));
+    if (!a) return fail(err, err_len, ESP_ERR_NO_MEM, "out of memory");
+    strlcpy(a->path, path, sizeof(a->path));
+    FILE *f = fopen(path, "rb");
+    if (!f) { free(a); return fail(err, err_len, ESP_ERR_NOT_FOUND, "cannot open %s", path); }
+    void *iobuf = lx_file_fast_io(f);
+    image_source_t source = { image_read_file, f };
+    esp_err_t e = load_image(a, &source, err, err_len);
+    fclose(f);
+    heap_caps_free(iobuf);
+    if (e != ESP_OK) { app_free(a); return e; }
+    return start_loaded_app(a, path, argc, argv, err, err_len);
+}
+
+esp_err_t lx_app_launch_memory(const char *path, void *image, size_t image_len,
+                               int argc, const char *const *argv,
+                               char *err, size_t err_len)
+{
+    if (!image) return fail(err, err_len, ESP_ERR_INVALID_ARG, "no downloaded app image");
+    if (s_state != LX_APP_IDLE) {
+        if (image != s_mem_image) heap_caps_free(image);
+        return fail(err, err_len, ESP_ERR_INVALID_STATE, "an app is already running");
+    }
+    if (image != s_mem_image) {                       /* a new download: it is kept for the run */
+        heap_caps_free(s_mem_image);
+        s_mem_image = image;
+        s_mem_len = image_len;
+    }
+    lx_lpram_sweep();
+    app_t *a = calloc(1, sizeof(*a));
+    if (!a) {
+        heap_caps_free(s_mem_image);
+        s_mem_image = NULL;
+        return fail(err, err_len, ESP_ERR_NO_MEM, "out of memory");
+    }
+    strlcpy(a->path, path, sizeof(a->path));
+    memory_image_t memory = { .data = image, .size = image_len, .offset = 0 };
+    image_source_t source = { image_read_memory, &memory };
+    esp_err_t e = load_image(a, &source, err, err_len);
+    bool complete = memory.offset == image_len;
+    if (e == ESP_OK && !complete)
+        e = fail(err, err_len, ESP_ERR_INVALID_SIZE, "unexpected data after the PAPP2 image");
+    if (e != ESP_OK) {
+        app_free(a);
+        heap_caps_free(s_mem_image);
+        s_mem_image = NULL;
+        return e;
+    }
+    ESP_LOGI(TAG, "loaded %s directly from PSRAM download (%u bytes)", path, (unsigned)image_len);
+    return start_loaded_app(a, path, argc, argv, err, err_len);
 }
 
 bool lx_app_fast_sram(uintptr_t *base, size_t *size)
@@ -607,6 +685,10 @@ static void teardown(int code, bool forced)
     app_free(a);
     s_app = NULL;
     s_cur_path[0] = 0;
+    if (!s_keep_mem && s_mem_image) {                 /* the PSRAM build's run is over */
+        heap_caps_free(s_mem_image);
+        s_mem_image = NULL;
+    }
     s_crash_rec.magic = 0;
     s_state = LX_APP_IDLE;
 
@@ -622,8 +704,11 @@ static void teardown(int code, bool forced)
 static void relaunch(const char *path)
 {
     char err[96];
-    ESP_LOGI(TAG, "relaunching %s", path);
-    if (lx_app_launch(path, 0, NULL, err, sizeof(err)) != ESP_OK)
+    ESP_LOGI(TAG, "relaunching %s%s", path, s_mem_image ? " from its PSRAM download" : "");
+    esp_err_t e = s_mem_image
+        ? lx_app_launch_memory(path, s_mem_image, s_mem_len, 0, NULL, err, sizeof(err))
+        : lx_app_launch(path, 0, NULL, err, sizeof(err));
+    if (e != ESP_OK)
         ESP_LOGE(TAG, "relaunch failed: %s", err);
 }
 
@@ -638,7 +723,9 @@ static void manager_task(void *arg)
                 char path[sizeof(s_app->path)];
                 strlcpy(path, s_app->path, sizeof(path));
                 s_relaunching = true;
+                s_keep_mem = true;                  /* a PSRAM build relaunches from its download */
                 teardown(m.code, false);
+                s_keep_mem = false;
                 relaunch(path);
                 s_relaunching = false;
             } else if (m.code == PAPP_EXIT_OPEN_APP) {

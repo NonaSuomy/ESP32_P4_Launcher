@@ -411,6 +411,9 @@ static module_t s_mods[MAX_MODS];
 static void module_path(int codec, char *buf, size_t n)
 {
     snprintf(buf, n, CODEC_DIR "/%s.papp", codec_file(codec));
+    struct stat st;
+    if (stat(buf, &st) != 0)
+        snprintf(buf, n, "/usb/launcher/codecs/%s.papp", codec_file(codec));
 }
 
 /* The module for codec, loaded on first use (s_dec_lock held) */

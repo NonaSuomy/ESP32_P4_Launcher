@@ -1,7 +1,7 @@
 /*
  * Online app catalogue: reads apps.json from the "apps" release and installs an
  * app (its .papp, checked against the SHA-256 in the catalogue, and its icon) on
- * the SD card. The new file is written beside the old one and only replaces it
+ * removable storage. The new file is written beside the old one and only replaces it
  * once complete, so a failed download leaves the installed app as it was.
  *
  * apps.json: {"format":1, "folders":{"Emulators":{"icon":url}, ...},
@@ -18,8 +18,8 @@
  * kept in /sd/config/pads the same way (0.38+; files the catalogue doesn't name are left alone).
  * community lists apps shared without their source (community/ in the repository),
  * not reviewed: they come after the project's apps and always go to the Community folder.
- * codecs are the CODC modules (/sd/launcher/codecs/<name>.papp): an app's "needs":["h264"]
- * installs them with it, and reading the catalogue updates the ones already on the card.
+ * codecs are CODC modules (normally /sd/launcher/codecs/<name>.papp): an app's "needs":["h264"]
+ * installs them with it, and reading the catalogue updates the ones already on storage.
  * category and description (launcher 0.26+) are what the Store shows. The apps' icons
  * are kept in /sd/launcher/store/<id>.png for the Store's list.
  */
@@ -52,6 +52,7 @@ static const char *TAG = "lx_appstore";
 #define GAMENAMES_FILE NEOGEO_DIR "/gamenames.txt"
 #define ICON_DIR      "/sd/launcher/store"
 #define MAX_CODECS    4
+#define STREAM_MAX    (24 * 1024 * 1024)
 
 static volatile lx_appstore_state_t s_state;
 static volatile int s_percent;
@@ -64,13 +65,31 @@ static volatile bool s_pads_updated;
 static EXT_RAM_BSS_ATTR struct { char name[16], url[192], sha256[65]; long size; } s_codecs[MAX_CODECS];
 static int s_ncodecs;
 
+static void codec_path(char *path, size_t len, const char *name)
+{
+    struct stat st;
+    const char *root = stat("/sd", &st) == 0 ? "/sd/launcher/codecs" : "/usb/launcher/codecs";
+    snprintf(path, len, "%s/%s.papp", root, name);
+}
+
 static struct {
     int index;
     char papp[160], icon[160], folder_icon[160];
 } s_job;
+static struct {
+    int index;
+    void *image;
+    size_t image_len;
+} s_stream;
 
 lx_appstore_state_t lx_appstore_state(void) { return s_state; }
-void lx_appstore_reset(void)                 { s_state = LX_APPSTORE_IDLE; }
+void lx_appstore_reset(void)
+{
+    if (s_stream.image) heap_caps_free(s_stream.image);
+    s_stream.image = NULL;
+    s_stream.image_len = 0;
+    s_state = LX_APPSTORE_IDLE;
+}
 int lx_appstore_percent(void)                { return s_percent; }
 const char *lx_appstore_error(void)          { return s_error; }
 int lx_appstore_count(void)                  { return s_count; }
@@ -96,6 +115,110 @@ static void copy_str(char *dst, size_t len, cJSON *o, const char *key)
 }
 
 static bool download(const char *url, const char *path, const char *sha, long size, bool progress);
+
+static void stream_task(void *arg)
+{
+    (void)arg;
+    const lx_appstore_app_t *e = &s_apps[s_stream.index];
+    if (e->size <= 0 || e->size > STREAM_MAX || strlen(e->sha256) != 64) {
+        fail("App cannot be launched from memory (invalid size or checksum).");
+        vTaskDelete(NULL);
+        return;
+    }
+    void *image = heap_caps_aligned_alloc(64, (size_t)e->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *chunk = heap_caps_aligned_alloc(64, CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    esp_http_client_handle_t c = image && chunk ? lx_http_new(e->url) : NULL;
+    if (!image || !chunk || !c) {
+        if (image) heap_caps_free(image);
+        if (chunk) heap_caps_free(chunk);
+        if (c) esp_http_client_cleanup(c);
+        fail("Not enough memory to launch this app from PSRAM.");
+        vTaskDelete(NULL);
+        return;
+    }
+    int status = lx_http_open(c, s_why, sizeof(s_why));
+    bool ok = status == 200;
+    if (status > 0 && status != 200) snprintf(s_why, sizeof(s_why), "HTTP %d", status);
+    int64_t content_length = esp_http_client_get_content_length(c);
+    if (ok && content_length >= 0 && content_length != e->size) {
+        ok = false;
+        snprintf(s_why, sizeof(s_why), "wrong file size");
+    }
+    mbedtls_sha256_context hash;
+    mbedtls_sha256_init(&hash);
+    mbedtls_sha256_starts(&hash, 0);
+    size_t received = 0;
+    unsigned stalled = 0;
+    while (ok && received < (size_t)e->size) {
+        size_t want = (size_t)e->size - received;
+        if (want > CHUNK) want = CHUNK;
+        int n = esp_http_client_read(c, (char *)chunk, (int)want);
+        if (n > 0) {
+            memcpy((uint8_t *)image + received, chunk, (size_t)n);
+            mbedtls_sha256_update(&hash, chunk, (size_t)n);
+            received += (size_t)n;
+            stalled = 0;
+            s_percent = (int)(received * 100 / (size_t)e->size);
+        } else if ((n == 0 || n == -ESP_ERR_HTTP_EAGAIN) &&
+                   !esp_http_client_is_complete_data_received(c) && ++stalled < 1500) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } else {
+            ok = false;
+            snprintf(s_why, sizeof(s_why), "%s", n < 0 ? "connection lost" : "incomplete response");
+        }
+    }
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&hash, digest);
+    mbedtls_sha256_free(&hash);
+    if (c) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    heap_caps_free(chunk);
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    if (ok && strcasecmp(hex, e->sha256) != 0) {
+        ok = false;
+        snprintf(s_why, sizeof(s_why), "SHA-256 mismatch");
+    }
+    if (!ok) {
+        heap_caps_free(image);
+        char text[sizeof(s_error)];
+        snprintf(text, sizeof(text), "%.24s: PSRAM launch failed (%.40s)", e->name, s_why);
+        fail(text);
+    } else {
+        s_stream.image = image;
+        s_stream.image_len = (size_t)e->size;
+        s_percent = 100;
+        s_state = LX_APPSTORE_DONE;
+        ESP_LOGI(TAG, "verified %s in PSRAM (%u bytes)", e->id, (unsigned)e->size);
+    }
+    vTaskDelete(NULL);
+}
+
+void lx_appstore_stream(int i)
+{
+    if (s_state != LX_APPSTORE_IDLE || !s_apps || i < 0 || i >= s_count) return;
+    if (s_stream.image) heap_caps_free(s_stream.image);
+    s_stream.index = i;
+    s_stream.image = NULL;
+    s_stream.image_len = 0;
+    s_percent = 0;
+    s_state = LX_APPSTORE_BUSY;
+    s_error[0] = s_why[0] = 0;
+    if (xTaskCreate(stream_task, "lx_appstream", 8192, NULL, 3, NULL) != pdPASS)
+        fail("Could not start the PSRAM download.");
+}
+
+bool lx_appstore_take_stream(void **image, size_t *image_len)
+{
+    if (!image || !image_len || !s_stream.image || s_state != LX_APPSTORE_DONE) return false;
+    *image = s_stream.image;
+    *image_len = s_stream.image_len;
+    s_stream.image = NULL;
+    s_stream.image_len = 0;
+    return true;
+}
 
 /* SHA-256 (hex) of a file, "" if there is none */
 static void file_sha(const char *path, char hex[65])
@@ -167,7 +290,7 @@ static bool codec_sync(int i, bool only_update, bool progress)
 {
     char path[80], have[65];
     struct stat st;
-    snprintf(path, sizeof(path), LX_APPSTORE_CODEC_DIR "/%s.papp", s_codecs[i].name);
+    codec_path(path, sizeof(path), s_codecs[i].name);
     bool there = stat(path, &st) == 0;
     if (only_update && !there) return true;
     if (there && st.st_size == s_codecs[i].size) {
@@ -188,7 +311,7 @@ long lx_appstore_codec_bytes(const lx_appstore_app_t *a)
     for (char *save, *n = strtok_r(needs, ",", &save); n; n = strtok_r(NULL, ",", &save))
         for (int i = 0; i < s_ncodecs; i++) {
             if (strcmp(s_codecs[i].name, n) != 0) continue;
-            snprintf(path, sizeof(path), LX_APPSTORE_CODEC_DIR "/%s.papp", n);
+            codec_path(path, sizeof(path), n);
             if (stat(path, &st) != 0 || st.st_size != s_codecs[i].size) bytes += s_codecs[i].size;
         }
     return bytes;
@@ -376,7 +499,7 @@ static bool download(const char *url, const char *path, const char *sha, long si
         mbedtls_sha256_update(&ctx, buf, n);
         if (fwrite(buf, 1, n, f) != (size_t)n) {
             ok = false;
-            snprintf(s_why, sizeof(s_why), "SD card write failed");
+            snprintf(s_why, sizeof(s_why), "storage write failed");
         }
         got += n;
         if (progress && size) s_percent = (int)(got * 100 / size);

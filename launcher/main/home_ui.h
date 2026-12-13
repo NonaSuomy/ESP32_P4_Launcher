@@ -5,6 +5,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include "lvgl.h"
 
 #define APPS_DIR      "/sd/apps"
@@ -47,4 +48,5 @@ void ui_focus_drop(void);                                   /* nothing focused (
 
 void show_home(void);
 void home_launch(const char *path);                         /* starts the .papp from the home task */
+void home_launch_memory(const char *path, void *image, size_t image_len); /* takes ownership */
 bool home_show_dev(void);                                   /* Settings -> Show developer apps */
