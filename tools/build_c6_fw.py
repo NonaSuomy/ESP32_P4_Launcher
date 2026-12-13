@@ -3,7 +3,7 @@
 Builds the ESP32-C6 Wi-Fi chip firmware (esp_hosted "network_adapter") that matches a board's launcher,
 from the esp_hosted copy the launcher build downloaded, so both sides run the same version.
 
-    python tools/build_c6_fw.py [--board guition_p4_7]      (in the ESP-IDF environment: tools/idf_env.ps1)
+    python tools/build_c6_fw.py [--board waveshare_p4_rpi_dsi]      (in the ESP-IDF environment: tools/idf_env.ps1)
 
 The launcher's own extension goes in: c6_ext/ (ESP-NOW for apps, the ESPN interface), so the image's
 version is the esp_hosted version + "-lx<n>" (n = LXEN_EXT_VERSION, components/lx_net/include/lx_espnow_proto.h).
@@ -30,6 +30,12 @@ PROTO = os.path.join(ROOT, "components", "lx_net", "include", "lx_espnow_proto.h
 def ext_version():
     """The launcher extension's version (LXEN_EXT_VERSION)"""
     return int(re.search(r"#define\s+LXEN_EXT_VERSION\s+(\d+)", open(PROTO).read()).group(1))
+
+
+# A launcher on esp_hosted 3.x keeps installing the C6 firmware built on this 2.x version (3.x hosts speak
+# to 2.x co-processors; the extension in c6_ext/ is written for 2.12). Same value: LX_C6_FW_VERSION,
+# components/lx_net/CMakeLists.txt.
+C6_FW_FOR_3X = "2.12.13"
 
 
 def c6_version(hosted):
@@ -71,21 +77,32 @@ def add_extension(work):
 
 
 def pinned_version(board):
-    """esp_hosted version a board pins in its idf_component.yml"""
+    """esp_hosted version a board pins in its idf_component.yml ("x.y.z" or a version: line below it)"""
     text = open(os.path.join(ROOT, "boards", board, "board", "idf_component.yml")).read()
-    m = re.search(r'espressif/esp_hosted:\s*"?([0-9.]+)', text)
+    m = re.search(r'espressif/esp_hosted:\s*(?:\n\s*version:\s*)?"?([0-9]+[.][0-9.]+)', text)
     return m.group(1) if m else None
+
+
+def c6_hosted_version(board):
+    """esp_hosted version of the C6 firmware a board's launcher installs (None: no esp_hosted)"""
+    v = pinned_version(board)
+    return C6_FW_FOR_3X if v and int(v.split(".")[0]) >= 3 else v
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--board", default="guition_p4_7")
+    ap.add_argument("--board", default="waveshare_p4_rpi_dsi")   # retired, still pins 2.12.13 (the 3.x boards keep that C6 firmware)
     args = ap.parse_args()
-    want = pinned_version(args.board)
+    want = c6_hosted_version(args.board)
     if not want:
         raise SystemExit(f"{args.board} doesn't use esp_hosted")
-    have = re.search(r"^version:\s*([0-9.]+)", open(os.path.join(HOSTED, "idf_component.yml")).read(), re.M).group(1)
+    have = None
+    if os.path.isfile(os.path.join(HOSTED, "idf_component.yml")):
+        have = re.search(r"^version:\s*([0-9.]+)", open(os.path.join(HOSTED, "idf_component.yml")).read(), re.M).group(1)
     if have != want:
+        if want != pinned_version(args.board):      # a 3.x board: its C6 firmware is built from a 2.x copy
+            raise SystemExit(f"{args.board} installs the C6 firmware on esp_hosted {want}; launcher/managed_components "
+                             f"has {have}: configure a board that pins {want} first (e.g. waveshare_p4_rpi_dsi) and use --board with it")
         raise SystemExit(f"launcher/managed_components has esp_hosted {have}, {args.board} pins {want}: "
                          f"configure that board first (idf.py -B build_{args.board} -DLX_BOARD={args.board} reconfigure)")
 

@@ -28,6 +28,17 @@ set(SDKCONFIG "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.${LX_BOARD}")
 # options this project doesn't have (ESP_HOSTED_HOST_USB_*), and the configure step fails.
 # Versions are pinned per board anyway (boards/<id>/board/idf_component.yml).
 set(ENV{IDF_COMPONENT_CHECK_NEW_VERSION} 0)
+# Boards on esp_hosted 3.x use a local copy (override_path in their idf_component.yml): the component
+# manager can't unpack 3.x on Windows (examples with paths over 260 characters). tools/fetch_esp_hosted.py
+# fills third_party/espressif__esp_hosted (not in git) and does nothing when it is already there.
+file(READ "${LX_ROOT}/boards/${LX_BOARD}/board/idf_component.yml" LX_BOARD_DEPS)
+if(LX_BOARD_DEPS MATCHES "third_party/espressif__esp_hosted")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    execute_process(COMMAND ${Python3_EXECUTABLE} "${LX_ROOT}/tools/fetch_esp_hosted.py" RESULT_VARIABLE LX_EH_RES)
+    if(NOT LX_EH_RES EQUAL 0)
+        message(FATAL_ERROR "tools/fetch_esp_hosted.py failed")
+    endif()
+endif()
 # The image's version is what the SD update compares
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LX_ROOT}/components/lx_common/include/lx_common.h")
 file(STRINGS "${LX_ROOT}/components/lx_common/include/lx_common.h" LX_VER_LINE REGEX "LX_LAUNCHER_VERSION")

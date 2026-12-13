@@ -4,7 +4,8 @@
  * 2026 "New Panel" (every v3-chip board, some v1 ones; detect_panel): table and timing from Guition's
  * JC1060P470C_I_W_Y New_Panel demo (esp_lcd_jd9165.c), as EspControl uses them, plus COLMOD 0x55
  * (without it: faint vertical lines; 0x77 gives a flickering bottom edge). The V1 settings on it
- * give a white screen with a vertical noise band.
+ * give a white screen with a vertical noise band. The V1 panel also comes on Y boards (#119), wired like
+ * the 2026 one: there it gets COLMOD + INVOFF, hsync pulse 20 and a GPIO 5 reset pulse (k_panel_v1y).
  */
 #include "board_internal.h"
 #include "board_pins.h"
@@ -60,24 +61,37 @@ static const jd9165_lcd_init_cmd_t s_init_new[] = {
     CMD_DELAY(0x29, 20),    /* DISPON */
 };
 
+/* V1 panel table, without SLPOUT / DISPON (s_init_v1 and s_init_v1y add them) */
+#define INIT_V1_TABLE \
+    CMD(0x30, 0x00), CMD(0xF7, 0x49, 0x61, 0x02, 0x00), CMD(0x30, 0x01), CMD(0x04, 0x0C), CMD(0x05, 0x00), \
+    CMD(0x06, 0x00), CMD(0x0B, 0x11), CMD(0x17, 0x00), CMD(0x20, 0x04), CMD(0x1F, 0x05), CMD(0x23, 0x00), \
+    CMD(0x25, 0x19), CMD(0x28, 0x18), CMD(0x29, 0x04), CMD(0x2A, 0x01), CMD(0x2B, 0x04), CMD(0x2C, 0x01), \
+    CMD(0x30, 0x02), CMD(0x01, 0x22), CMD(0x03, 0x12), CMD(0x04, 0x00), CMD(0x05, 0x64), CMD(0x0A, 0x08), \
+    CMD(0x0B, 0x0A, 0x1A, 0x0B, 0x0D, 0x0D, 0x11, 0x10, 0x06, 0x08, 0x1F, 0x1D), \
+    CMD(0x0C, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D), \
+    CMD(0x0D, 0x16, 0x1B, 0x0B, 0x0D, 0x0D, 0x11, 0x10, 0x07, 0x09, 0x1E, 0x1C), \
+    CMD(0x0E, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D), \
+    CMD(0x0F, 0x16, 0x1B, 0x0D, 0x0B, 0x0D, 0x11, 0x10, 0x1C, 0x1E, 0x09, 0x07), \
+    CMD(0x10, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D), \
+    CMD(0x11, 0x0A, 0x1A, 0x0D, 0x0B, 0x0D, 0x11, 0x10, 0x1D, 0x1F, 0x08, 0x06), \
+    CMD(0x12, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D), \
+    CMD(0x14, 0x00, 0x00, 0x11, 0x11), CMD(0x18, 0x99), CMD(0x30, 0x06), \
+    CMD(0x12, 0x36, 0x2C, 0x2E, 0x3C, 0x38, 0x35, 0x35, 0x32, 0x2E, 0x1D, 0x2B, 0x21, 0x16, 0x29), \
+    CMD(0x13, 0x36, 0x2C, 0x2E, 0x3C, 0x38, 0x35, 0x35, 0x32, 0x2E, 0x1D, 0x2B, 0x21, 0x16, 0x29), \
+    CMD(0x30, 0x0A), CMD(0x02, 0x4F), CMD(0x0B, 0x40), CMD(0x12, 0x3E), CMD(0x13, 0x78), CMD(0x30, 0x0D), \
+    CMD(0x0D, 0x04), CMD(0x10, 0x0C), CMD(0x11, 0x0C), CMD(0x12, 0x0C), CMD(0x13, 0x0C), CMD(0x30, 0x00), \
+
 static const jd9165_lcd_init_cmd_t s_init_v1[] = {
-    CMD(0x30, 0x00), CMD(0xF7, 0x49, 0x61, 0x02, 0x00), CMD(0x30, 0x01), CMD(0x04, 0x0C), CMD(0x05, 0x00),
-    CMD(0x06, 0x00), CMD(0x0B, 0x11), CMD(0x17, 0x00), CMD(0x20, 0x04), CMD(0x1F, 0x05), CMD(0x23, 0x00),
-    CMD(0x25, 0x19), CMD(0x28, 0x18), CMD(0x29, 0x04), CMD(0x2A, 0x01), CMD(0x2B, 0x04), CMD(0x2C, 0x01),
-    CMD(0x30, 0x02), CMD(0x01, 0x22), CMD(0x03, 0x12), CMD(0x04, 0x00), CMD(0x05, 0x64), CMD(0x0A, 0x08),
-    CMD(0x0B, 0x0A, 0x1A, 0x0B, 0x0D, 0x0D, 0x11, 0x10, 0x06, 0x08, 0x1F, 0x1D),
-    CMD(0x0C, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D),
-    CMD(0x0D, 0x16, 0x1B, 0x0B, 0x0D, 0x0D, 0x11, 0x10, 0x07, 0x09, 0x1E, 0x1C),
-    CMD(0x0E, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D),
-    CMD(0x0F, 0x16, 0x1B, 0x0D, 0x0B, 0x0D, 0x11, 0x10, 0x1C, 0x1E, 0x09, 0x07),
-    CMD(0x10, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D),
-    CMD(0x11, 0x0A, 0x1A, 0x0D, 0x0B, 0x0D, 0x11, 0x10, 0x1D, 0x1F, 0x08, 0x06),
-    CMD(0x12, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D, 0x0D),
-    CMD(0x14, 0x00, 0x00, 0x11, 0x11), CMD(0x18, 0x99), CMD(0x30, 0x06),
-    CMD(0x12, 0x36, 0x2C, 0x2E, 0x3C, 0x38, 0x35, 0x35, 0x32, 0x2E, 0x1D, 0x2B, 0x21, 0x16, 0x29),
-    CMD(0x13, 0x36, 0x2C, 0x2E, 0x3C, 0x38, 0x35, 0x35, 0x32, 0x2E, 0x1D, 0x2B, 0x21, 0x16, 0x29),
-    CMD(0x30, 0x0A), CMD(0x02, 0x4F), CMD(0x0B, 0x40), CMD(0x12, 0x3E), CMD(0x13, 0x78), CMD(0x30, 0x0D),
-    CMD(0x0D, 0x04), CMD(0x10, 0x0C), CMD(0x11, 0x0C), CMD(0x12, 0x0C), CMD(0x13, 0x0C), CMD(0x30, 0x00),
+    INIT_V1_TABLE
+    CMD_DELAY(0x11, 120),   /* SLPOUT */
+    CMD_DELAY(0x29, 20),    /* DISPON */
+};
+
+/* The V1 panel on a Y board (#119): as test-119i ran it there, COLMOD and INVOFF as ESPHome sends them */
+static const jd9165_lcd_init_cmd_t s_init_v1y[] = {
+    INIT_V1_TABLE
+    CMD(0x3A, 0x55),        /* COLMOD 16-bit */
+    CMD_DELAY(0x20, 0),     /* INVOFF */
     CMD_DELAY(0x11, 120),   /* SLPOUT */
     CMD_DELAY(0x29, 20),    /* DISPON */
 };
@@ -93,6 +107,12 @@ typedef struct {
 static const panel_t k_panel_v1 __attribute__((unused)) = {   /* v3 builds: never detected */
     "V1", s_init_v1, sizeof(s_init_v1) / sizeof(s_init_v1[0]), BOARD_LCD_RST_GPIO_V1,
     54, 40, 160, 160, 10, 23, 12,
+};
+/* V1 panel on a Y board (reset on GPIO 0 like the 2026 panel): what test-119i ran there, hsync pulse 20 as
+ * ESPHome's configs for the board; the reset pin given to the driver is GPIO 27, as there */
+static const panel_t k_panel_v1y __attribute__((unused)) = {
+    "V1 (Y board)", s_init_v1y, sizeof(s_init_v1y) / sizeof(s_init_v1y[0]), BOARD_LCD_RST_GPIO_V1,
+    54, 20, 160, 160, 10, 23, 12,
 };
 static const panel_t k_panel_new = {
     "new", s_init_new, sizeof(s_init_new) / sizeof(s_init_new[0]), BOARD_LCD_RST_GPIO_NEW,
@@ -138,8 +158,10 @@ static void backlight_init(void)
 /*
  * Which panel: both are JD9165s and read the same (zero) IDs, but they reset on different pins: the V1
  * panel on GPIO 27, the 2026 "New Panel" on GPIO 0. With GPIO 0 held low the new panel stops answering
- * (Read Display ID times out); the V1 panel keeps answering. A v1.x-chip board can have either; the
- * v3.x-chip boards (BOARD_CHIP_V3) all have the new one.
+ * (Read Display ID times out); the V1 panel keeps answering. That is really the board's wiring (Y board:
+ * panel reset on GPIO 0), and a Y board can have the V1 panel too (#119): its factory register defaults
+ * tell which. A v1.x-chip board can have any of the three; the v3.x-chip boards (BOARD_CHIP_V3) all have
+ * the new one.
  */
 static bool s_is_y;
 
@@ -147,6 +169,37 @@ bool board_is_y(void)
 {
     return s_is_y;
 }
+
+#ifndef BOARD_CHIP_V3
+/* One register of the panel's vendor pages: page select 0x30 + the 0xF7 unlock that every init table
+ * sends first, page 0 again after. Reads only (#119: the 2026 and V1 panels told apart on Y boards) */
+static void panel_reg(esp_lcd_panel_io_handle_t io, uint8_t page, uint8_t reg, uint8_t *val)
+{
+    static const uint8_t unlock[4] = { 0x49, 0x61, 0x02, 0x00 };
+    uint8_t pg = 0x00;
+    esp_lcd_panel_io_tx_param(io, 0x30, &pg, 1);
+    esp_lcd_panel_io_tx_param(io, 0xF7, unlock, 4);
+    pg = page;
+    esp_lcd_panel_io_tx_param(io, 0x30, &pg, 1);
+    if (esp_lcd_panel_io_rx_param(io, reg, val, 1) != ESP_OK) *val = 0;
+    pg = 0x00;
+    esp_lcd_panel_io_tx_param(io, 0x30, &pg, 1);
+}
+
+/* The V1 panel on a Y board: GPIO 5 pulsed low as its reset, as test-119i did there (Guition's I_W_Y Arduino
+ * demo and ESPHome's configs use GPIO 5). Open drain, never driven high, then an input again */
+static void pulse_gpio5(void)
+{
+    gpio_set_level(5, 1);
+    gpio_config_t g5 = { .pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE };
+    gpio_config(&g5);
+    gpio_set_level(5, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(5, 1);
+    gpio_reset_pin(5);
+    vTaskDelay(pdMS_TO_TICKS(150));
+}
+#endif
 
 static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
 {
@@ -163,27 +216,43 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     for (int i = 0; i < 2; i++) gpio_set_level(pins[i], 1);
     vTaskDelay(pdMS_TO_TICKS(150));
     /* After a software restart the running panel keeps answering even with its reset held low, so
-     * only a power-on detects; other resets reuse the answer kept in RTC memory */
+     * only a power-on detects; other resets reuse the answer kept in RTC memory (bits 0-1: 0 = V1,
+     * 1 = new, 2 = V1 on a Y board; the marker's low bits are 0) */
     static RTC_NOINIT_ATTR uint32_t s_detected;
-    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~1u) == 0x9165A5A0u) {
-        const panel_t *pn = (s_detected & 1) ? &k_panel_new : &k_panel_v1;
+    const panel_t *const kinds[3] = { &k_panel_v1, &k_panel_new, &k_panel_v1y };
+    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~3u) == 0x9165A5A0u && (s_detected & 3u) < 3) {
+        const panel_t *pn = kinds[s_detected & 3u];
         gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);
+        if (pn == &k_panel_v1y) pulse_gpio5();
         return pn;
     }
     uint8_t id[3];
-    const panel_t *pn = &k_panel_v1;
+    int kind = 0;
     if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) {
         ESP_LOGW(TAG, "panel does not answer: V1 settings");
     } else {
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
         esp_log_level_set("lcd.dsi", ESP_LOG_NONE);     /* the timeout is the answer here */
-        if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) pn = &k_panel_new;
+        if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) kind = 1;
         esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
+        if (kind == 1) {
+            /* GPIO 0 resets it: a Y board, which can have either panel (#119). Their factory register
+             * defaults differ: page 1 reg 0x0D = D8 and page 0x0A reg 2 = 6F on the V1 panel, 99 / 4F
+             * on the 2026 one */
+            vTaskDelay(pdMS_TO_TICKS(120));
+            uint8_t r0d = 0, r02 = 0;
+            panel_reg(io, 0x01, 0x0D, &r0d);
+            panel_reg(io, 0x0A, 0x02, &r02);
+            if (r0d == 0xD8 && r02 == 0x6F) kind = 2;
+            ESP_LOGI(TAG, "Y board, panel registers %02X %02X: %s panel", r0d, r02, kind == 2 ? "V1" : "2026");
+        }
     }
+    const panel_t *pn = kinds[kind];
     gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);   /* not ours */
-    s_detected = 0x9165A5A0u | (pn == &k_panel_new);
+    if (pn == &k_panel_v1y) pulse_gpio5();
+    s_detected = 0x9165A5A0u | (uint32_t)kind;
     return pn;
 #endif
 }
@@ -208,7 +277,7 @@ esp_err_t bsp_display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi_cfg, &io), TAG, "DBI io");
 
     const panel_t *pn = detect_panel(io);
-    s_is_y = pn == &k_panel_new;
+    s_is_y = pn != &k_panel_v1;           /* GPIO 0 = panel reset: Y wiring (amp GPIO 11, mic 48) */
     esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
         .dpi_clock_freq_mhz = pn->pclk_mhz,

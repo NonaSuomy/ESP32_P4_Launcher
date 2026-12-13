@@ -47,6 +47,7 @@ static char s_error[96];
 
 const char *lx_c6_version(void)        { return s_version; }
 const char *lx_c6_host_version(void)   { return LX_HOSTED_VERSION; }
+const char *lx_c6_fw_version(void)     { return LX_C6_FW_VERSION; }
 int lx_c6_update_percent(void)         { return s_percent; }
 const char *lx_c6_update_error(void)   { return s_error; }
 
@@ -122,8 +123,8 @@ bool lx_c6_check_image(const char *path, char *version, size_t vlen, char *why, 
         return false;
     }
     int a, b, c, e;
-    if (!major_minor(version, &a, &b) || !major_minor(LX_HOSTED_VERSION, &c, &e) || a != c || b != e) {
-        snprintf(why, wlen, "Firmware %s doesn't match this launcher (%s)", version, LX_HOSTED_VERSION);
+    if (!major_minor(version, &a, &b) || !major_minor(LX_C6_FW_VERSION, &c, &e) || a != c || b != e) {
+        snprintf(why, wlen, "Firmware %s doesn't match this launcher (%s)", version, LX_C6_FW_VERSION);
         return false;
     }
     if (size <= 0 || size > MAX_IMAGE) {

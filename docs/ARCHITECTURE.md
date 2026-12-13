@@ -641,8 +641,12 @@ role on every link it accepts (Accept Connection Request, role 0): Bluedroid acc
 as slave, and a second one then put the board in two piconets. Counterfeit CSR8510 dongles (0A12:0001, HCI revision = LMP subversion 0x1d86) say
 their last features page is 0 while setting the extended-features bit; Bluedroid reads LE host support from
 page 1, so the transport reports page 1 and answers it itself (SSP, LE, LE + BR/EDR host bits). An unplugged
-dongle gets every further command refused at once, so the stack shuts down without timeouts. Realtek dongles
-need a firmware download, not done yet.
+dongle gets every further command refused at once, so the stack shuts down without timeouts. A Realtek
+RTL8761B(U) dongle starts from an incomplete ROM controller: after HCI Reset, `rtl_load` reads its version
+(Realtek, LMP subversion 0x8761, HCI revision 0x000B = still on ROM), its ROM version (0xFC6D), picks that ROM's
+patch from linux-firmware's `rtl8761bu_fw.bin` (epatch v1, as Linux's btrtl.c), appends `rtl8761bu_config.bin`
+and sends it with 0xFC20 in 252-byte pieces, into the controller's RAM (every power-up). Other Realtek chips
+need other files, not included.
 
 **Speaker** (`lx_bt_speaker.c`, Settings → Speaker on the home screen). Scan (general inquiry, ~13 s; audio
 devices by class of device first), pick, pair (SSP "just works", legacy PIN 0000), A2DP source with

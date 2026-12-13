@@ -19,7 +19,7 @@
  */
 #include "sdkconfig.h"
 
-#if CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID && CONFIG_BT_HID_HOST_ENABLED
+#if LX_BT_BLUEDROID && CONFIG_BT_HID_HOST_ENABLED
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1090,7 +1090,7 @@ int lx_bt_pads_list(lx_bt_pad_t *out, int max)
 
 const char *lx_bt_pads_error(void) { return s_err; }
 
-#elif CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID   /* Bluedroid without HID host */
+#elif LX_BT_BLUEDROID   /* Bluedroid without HID host */
 
 #include "lx_bt_priv.h"
 void lx_bt_pads_init(void) {}

@@ -3,10 +3,15 @@ dependencies:
   espressif/esp_codec_dev: "1.5.11"
   espressif/esp_lcd_st7796: "1.5.0"
   # Wi-Fi companion: ESP32-C6 on SDIO slot 1 (pins in sdkconfig.board). Waveshare's own
-  # examples use esp_hosted 1.4 on IDF 5.x; this is the 1.4 pair the Tab5 port proved
-  espressif/esp_wifi_remote: "0.8.5"
-  espressif/esp_hosted: "1.4.0"
+  # examples use esp_hosted 1.4 (the C6's firmware); the launcher's side is 3.1 with the same esp_wifi_remote as the other boards
+  espressif/esp_wifi_remote: "1.6.5"
+  # esp_hosted 3.1.0 from third_party/espressif__esp_hosted (tools/fetch_esp_hosted.py, run by launcher/CMakeLists.txt);
+  # 3.x hosts speak to 0.0.6+ co-processors, so the C6 keeps its firmware
+  espressif/esp_hosted:
+    version: "3.1.0"
+    override_path: "../../../third_party/espressif__esp_hosted"
   # Pulled in by the packages above, pinned too so every build is the same
   espressif/eppp_link: "1.1.6"
   espressif/esp_serial_slave_link: "1.1.2"
   espressif/cmake_utilities: "0.5.3"
+  espressif/wifi_remote_over_eppp: "0.3.3"
