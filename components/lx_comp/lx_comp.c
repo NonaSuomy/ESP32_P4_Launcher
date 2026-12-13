@@ -34,6 +34,7 @@ struct lx_surface {
     lx_scale_t scale;
     int nbuf, cur;
     uint16_t *buf[MAX_BUFFERS];
+    size_t alloc;                 /* bytes of each buffer, past the picture's own rows: see create */
     lx_rect_t dst;                /* landscape rect on the display */
     float sx, sy;                 /* quantised PPA scale factors   */
     uint32_t frames;
@@ -208,7 +209,12 @@ lx_surface_t *lx_comp_surface_create(int w, int h, lx_scale_t scale, int buffers
     s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_INTERNAL);
     if (!s) goto out;
     s->w = w; s->h = h; s->scale = scale; s->nbuf = buffers;
-    size_t bytes = ((size_t)w * h * 2 + 63) & ~(size_t)63;
+    /* Sixteen rows more than the picture, never shown: the JPEG engine writes whole 16-row blocks,
+     * so a 1024x600 picture in 4:2:0 comes out 608 rows high. With the room there, the codec decodes
+     * a whole picture straight into the app's buffer instead of into its own and copying it over,
+     * which on a P4 was 40 ms of every 50. */
+    size_t bytes = ((size_t)w * (((size_t)h + 15) & ~(size_t)15) * 2 + 63) & ~(size_t)63;
+    s->alloc = bytes;
     for (int i = 0; i < buffers; i++) {
         s->buf[i] = heap_caps_aligned_calloc(64, 1, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
         if (!s->buf[i]) {
@@ -271,6 +277,26 @@ void lx_comp_destroy_all(void)
     if (s_surface) destroy_locked(s_surface);
     xSemaphoreGive(s_lock);
     xSemaphoreGive(s_yuv_lock);
+}
+
+size_t lx_comp_buffer_room(const void *p, size_t *visible)
+{
+    size_t room = 0, seen = 0;
+    if (visible) *visible = 0;
+    if (!s_lock || !p) return 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    lx_surface_t *s = s_surface;
+    for (int i = 0; s && i < s->nbuf; i++) {
+        uintptr_t b = (uintptr_t)s->buf[i], q = (uintptr_t)p, pic = (size_t)s->w * s->h * 2;
+        if (q >= b && q < b + pic) {
+            room = s->alloc - (q - b);
+            seen = pic - (q - b);
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (visible) *visible = seen;
+    return room;
 }
 
 uint16_t *lx_comp_lock(lx_surface_t *s, int *stride_px)
