@@ -7,9 +7,12 @@
  * Threads: lx_usbh pumps the client's events (completions arrive there); app calls submit and
  * block on a semaphore per endpoint, in 50 ms slices so an exit request, an unplug or close() ends
  * the wait. Each endpoint takes one transfer at a time; different endpoints run side by side.
+ * Launcher services can also run a continuous isochronous IN stream (lx_svc_usbh_iso_start:
+ * several transfers queued, requeued from their completions on lx_usbh).
  */
 #include "lx_services.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -30,12 +33,26 @@ static const char *TAG = "lx_usbh";
 typedef struct {
     usb_transfer_t *t;                   /* grown as needed, freed on close */
     size_t cap;
+    int isoc_packets;
     SemaphoreHandle_t done;              /* given by the completion callback */
     SemaphoreHandle_t busy;              /* one transfer at a time on it */
     volatile bool fin;                   /* the submitted transfer completed */
     volatile bool inflight;              /* one is submitted */
     uint8_t ep;
 } pipe_t;
+
+#define ISO_STREAM_URBS 3
+
+typedef struct iso_stream {
+    struct papp_usb_dev *d;
+    uint8_t ep;
+    volatile bool run;                   /* requeue completions */
+    int outstanding;                     /* transfers submitted and not back (s_stream_mux) */
+    SemaphoreHandle_t idle;              /* given when outstanding drops to 0 */
+    lx_usbh_iso_cb_t cb;
+    void *ctx;
+    usb_transfer_t *t[ISO_STREAM_URBS];
+} iso_stream_t;
 
 struct papp_usb_dev {
     bool used;
@@ -44,9 +61,11 @@ struct papp_usb_dev {
     uint8_t addr;
     usb_device_handle_t h;
     uint16_t claimed;                    /* bit per interface 0..15 */
-    uint16_t mps[16][2];                 /* [endpoint number][0 out, 1 in] of claimed interfaces */
+    uint16_t mps[16][2];                 /* [endpoint number][0 out, 1 in] */
+    uint8_t type[16][2];                 /* USB_TRANSFER_TYPE_* for claimed endpoints */
     SemaphoreHandle_t lock;              /* makes pipes, claims and releases */
     pipe_t pipe[PIPES];
+    iso_stream_t *stream;                /* lx_svc_usbh_iso_start */
 };
 
 static int pipe_index(uint8_t ep) { return (ep & 0x0F) ? (ep & 0x0F) | (ep & 0x80 ? 16 : 0) : 0; }
@@ -178,33 +197,53 @@ static uint32_t usbh_generation(void)
 }
 
 /* Gets a submitted transfer back without its completion: flushed (EP0's cannot be: waited out). */
-static void abandon(papp_usb_dev_t *d, pipe_t *p)
+static bool abandon(papp_usb_dev_t *d, pipe_t *p)
 {
+    /* An isochronous URB has a fixed, short run of scheduled packets and cannot be
+     * halted/flushed like bulk endpoints. Wait for its completion before freeing it. */
+    if (p->isoc_packets) {
+        for (int i = 0; i < 40 && !p->fin; i++)
+            xSemaphoreTake(p->done, pdMS_TO_TICKS(SLICE_MS));
+        if (!p->fin) {
+            ESP_LOGE(TAG, "isochronous endpoint 0x%02x did not complete within 2 s; keeping its buffer alive",
+                     p->ep);
+            return false;
+        }
+        p->inflight = false;
+        return true;
+    }
     if (p->ep & 0x0F) {
         usb_host_endpoint_halt(d->h, p->ep);
         usb_host_endpoint_flush(d->h, p->ep);
     }
     for (int i = 0; i < 40 && !p->fin; i++) xSemaphoreTake(p->done, pdMS_TO_TICKS(SLICE_MS));
     if (p->ep & 0x0F) usb_host_endpoint_clear(d->h, p->ep);
+    if (!p->fin) {
+        ESP_LOGE(TAG, "endpoint 0x%02x did not stop within 2 s; keeping its buffer alive", p->ep);
+        return false;
+    }
     p->inflight = false;
+    return true;
 }
 
-static void free_dev(papp_usb_dev_t *d)
+static bool free_dev(papp_usb_dev_t *d)
 {
+    if (d->stream && !lx_svc_usbh_iso_stop(d)) return false;   /* keep the stream's buffers alive */
     for (int i = 0; i < PIPES; i++) {
         pipe_t *p = &d->pipe[i];
-        if (p->inflight && d->h) abandon(d, p);       /* its thread was killed mid-transfer */
-        if (p->t) usb_host_transfer_free(p->t);
-        if (p->done) vSemaphoreDelete(p->done);
-        if (p->busy) vSemaphoreDelete(p->busy);
+        if (p->inflight && d->h && !abandon(d, p)) return false; /* keep callback state/buffer alive */
+        if (p->t) { usb_host_transfer_free(p->t); p->t = NULL; }
+        if (p->done) { vSemaphoreDelete(p->done); p->done = NULL; }
+        if (p->busy) { vSemaphoreDelete(p->busy); p->busy = NULL; }
     }
     if (d->h) {
         for (int i = 0; i < 16; i++)
             if (d->claimed & (1u << i)) usb_host_interface_release(s_client, d->h, (uint8_t)i);
         usb_host_device_close(s_client, d->h);
     }
-    if (d->lock) vSemaphoreDelete(d->lock);
+    if (d->lock) { vSemaphoreDelete(d->lock); d->lock = NULL; }
     memset(d, 0, sizeof(*d));
+    return true;
 }
 
 static papp_usb_dev_t *usbh_open(uint8_t addr, int *err)
@@ -260,7 +299,7 @@ static void usbh_close(papp_usb_dev_t *d)
         for (int i = 0; i < PIPES; i++)
             if (d->pipe[i].busy) xSemaphoreTake(d->pipe[i].busy, portMAX_DELAY);
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        free_dev(d);
+        if (!free_dev(d)) ESP_LOGE(TAG, "USB device %u remains allocated after transfer teardown timeout", d->addr);
         xSemaphoreGive(s_lock);
     }
     SVC_LEAVE();
@@ -297,8 +336,12 @@ static void note_endpoints(papp_usb_dev_t *d, uint8_t intf, uint8_t alt, uint8_t
     for (int e = 0; e < id->bNumEndpoints; e++) {
         int eoff = off;
         const usb_ep_desc_t *ep = usb_parse_endpoint_descriptor_by_index(id, e, cd->wTotalLength, &eoff);
-        if (ep && (!endpoint_filter || ep->bEndpointAddress == endpoint_filter))
-            d->mps[ep->bEndpointAddress & 0x0F][ep->bEndpointAddress & 0x80 ? 1 : 0] = ep->wMaxPacketSize & 0x7FF;
+        if (ep && (!endpoint_filter || ep->bEndpointAddress == endpoint_filter)) {
+            const unsigned number = ep->bEndpointAddress & 0x0F;
+            const unsigned direction = ep->bEndpointAddress & 0x80 ? 1 : 0;
+            d->mps[number][direction] = ep->wMaxPacketSize & 0x7FF;
+            d->type[number][direction] = ep->bmAttributes & 0x03;
+        }
     }
 }
 
@@ -369,15 +412,17 @@ static void on_done(usb_transfer_t *t)
 }
 
 /* The pipe's transfer with at least n bytes of buffer (grown as needed). */
-static usb_transfer_t *buffer(pipe_t *p, size_t n)
+static usb_transfer_t *buffer(pipe_t *p, size_t n, int isoc_packets)
 {
-    if (n <= p->cap && p->t) return p->t;
+    if (n <= p->cap && p->t && p->isoc_packets == isoc_packets) return p->t;
     if (p->t) usb_host_transfer_free(p->t);
     p->t = NULL;
     p->cap = 0;
+    p->isoc_packets = 0;
     size_t want = n < 64 ? 64 : n;
-    if (usb_host_transfer_alloc(want, 0, &p->t) != ESP_OK) { p->t = NULL; return NULL; }
+    if (usb_host_transfer_alloc(want, isoc_packets, &p->t) != ESP_OK) { p->t = NULL; return NULL; }
     p->cap = want;
+    p->isoc_packets = isoc_packets;
     return p->t;
 }
 
@@ -428,7 +473,7 @@ static int usbh_control(papp_usb_dev_t *d, uint8_t type, uint8_t req, uint16_t v
     SVC_ENTER();
     xSemaphoreTake(p->busy, portMAX_DELAY);
     int r;
-    usb_transfer_t *t = buffer(p, sizeof(usb_setup_packet_t) + len);
+    usb_transfer_t *t = buffer(p, sizeof(usb_setup_packet_t) + len, 0);
     if (!t) {
         r = PAPP_E_NOMEM;
     } else {
@@ -463,14 +508,15 @@ static int usbh_transfer(papp_usb_dev_t *d, uint8_t ep, void *data, size_t len, 
     if (d->gone || d->closing) return PAPP_E_RESET;
     const bool in = ep & 0x80;
     const uint16_t mps = d->mps[ep & 0x0F][in ? 1 : 0];
-    if (!mps) return PAPP_E_ARG;                       /* not an endpoint of a claimed interface */
+    if (!mps || d->type[ep & 0x0F][in ? 1 : 0] == USB_TRANSFER_TYPE_ISOCHRONOUS)
+        return PAPP_E_ARG;                             /* use transfer_iso for isochronous endpoints */
     pipe_t *p = pipe_for(d, ep);
     if (!p) return PAPP_E_NOMEM;
     SVC_ENTER();
     xSemaphoreTake(p->busy, portMAX_DELAY);
     int r;
     const size_t n = in ? usb_round_up_to_mps(len ? len : 1, mps) : len;   /* INs in whole packets */
-    usb_transfer_t *t = buffer(p, n);
+    usb_transfer_t *t = buffer(p, n, 0);
     if (!t) {
         r = PAPP_E_NOMEM;
     } else {
@@ -491,6 +537,78 @@ static int usbh_transfer(papp_usb_dev_t *d, uint8_t ep, void *data, size_t len, 
     xSemaphoreGive(p->busy);
     SVC_LEAVE();
     return r;
+}
+
+static int usbh_transfer_iso(papp_usb_dev_t *d, uint8_t ep, void *data,
+                             papp_usb_iso_packet_t *packets, uint16_t packet_count,
+                             uint32_t timeout_ms)
+{
+    if (!valid(d) || !(ep & 0x80) || !(ep & 0x0F) || !data || !packets ||
+        packet_count == 0 || packet_count > 32) return PAPP_E_ARG;
+    if (d->gone || d->closing) return PAPP_E_RESET;
+    const unsigned number = ep & 0x0F;
+    const uint16_t mps = d->mps[number][1];
+    if (!mps || d->type[number][1] != USB_TRANSFER_TYPE_ISOCHRONOUS) return PAPP_E_ARG;
+
+    size_t total = 0;
+    for (uint16_t i = 0; i < packet_count; ++i) {
+        if (!packets[i].bytes || packets[i].bytes > mps ||
+            total > 8192u - packets[i].bytes) return PAPP_E_ARG;
+        total += packets[i].bytes;
+    }
+    pipe_t *p = pipe_for(d, ep);
+    if (!p) return PAPP_E_NOMEM;
+    SVC_ENTER();
+    xSemaphoreTake(p->busy, portMAX_DELAY);
+    int result = PAPP_E_IO;
+    usb_transfer_t *t = NULL;
+    if (p->inflight) {
+        result = PAPP_E_TIMEOUT;
+    } else {
+        t = buffer(p, total, packet_count);
+        if (!t) result = PAPP_E_NOMEM;
+    }
+    if (t) {
+        memset(t->data_buffer, 0, total);
+        for (uint16_t i = 0; i < packet_count; ++i) {
+            t->isoc_packet_desc[i].num_bytes = packets[i].bytes;
+            t->isoc_packet_desc[i].actual_num_bytes = 0;
+            t->isoc_packet_desc[i].status = USB_TRANSFER_STATUS_ERROR;
+            packets[i].actual_bytes = 0;
+            packets[i].status = PAPP_E_IO;
+        }
+        t->num_bytes = (int)total;
+        t->bEndpointAddress = ep;
+        esp_err_t err = submit(d, p);
+        if (err != ESP_OK) {
+            result = err == ESP_ERR_INVALID_STATE ? PAPP_E_IO : PAPP_E_ARG;
+        } else {
+            result = wait(d, p, timeout_ms);
+            if (result >= 0) {
+                size_t offset = 0;
+                size_t moved = 0;
+                for (uint16_t i = 0; i < packet_count; ++i) {
+                    usb_isoc_packet_desc_t *packet = &t->isoc_packet_desc[i];
+                    const uint16_t requested = packets[i].bytes;
+                    if (packet->status == USB_TRANSFER_STATUS_COMPLETED &&
+                        packet->actual_num_bytes >= 0 && packet->actual_num_bytes <= requested) {
+                        packets[i].actual_bytes = (uint16_t)packet->actual_num_bytes;
+                        packets[i].status = PAPP_E_OK;
+                        moved += packets[i].actual_bytes;
+                    } else {
+                        packets[i].status = packet->status == USB_TRANSFER_STATUS_SKIPPED
+                            ? PAPP_E_TIMEOUT : PAPP_E_IO;
+                    }
+                    memcpy((uint8_t *)data + offset, t->data_buffer + offset, requested);
+                    offset += requested;
+                }
+                result = (int)moved;
+            }
+        }
+    }
+    xSemaphoreGive(p->busy);
+    SVC_LEAVE();
+    return result;
 }
 
 static int usbh_clear_halt(papp_usb_dev_t *d, uint8_t ep)
@@ -529,7 +647,136 @@ const papp_if_usbh_t lx_if_usbh = {
     .clear_halt = usbh_clear_halt,
     .gone = usbh_gone,
     .claim_endpoint = usbh_claim_endpoint,
+    .transfer_iso = usbh_transfer_iso,
 };
+
+/* ── Continuous isochronous IN stream (launcher services only) ───────────────────────────── */
+
+static portMUX_TYPE s_stream_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void stream_back(iso_stream_t *s)          /* a transfer is not requeued */
+{
+    portENTER_CRITICAL(&s_stream_mux);
+    int left = --s->outstanding;
+    portEXIT_CRITICAL(&s_stream_mux);
+    if (left == 0) xSemaphoreGive(s->idle);
+}
+
+static void on_stream_done(usb_transfer_t *t)      /* lx_usbh task */
+{
+    iso_stream_t *s = (iso_stream_t *)t->context;
+    size_t offset = 0;
+    for (int i = 0; i < t->num_isoc_packets; i++) {
+        const usb_isoc_packet_desc_t *pk = &t->isoc_packet_desc[i];
+        if (pk->status == USB_TRANSFER_STATUS_COMPLETED && pk->actual_num_bytes > 0 &&
+            pk->actual_num_bytes <= pk->num_bytes)
+            s->cb(s->ctx, t->data_buffer + offset, (size_t)pk->actual_num_bytes);
+        offset += pk->num_bytes;
+    }
+    const papp_usb_dev_t *d = s->d;
+    if (s->run && !d->gone && !d->closing && t->status != USB_TRANSFER_STATUS_NO_DEVICE &&
+        t->status != USB_TRANSFER_STATUS_CANCELED) {
+        for (int i = 0; i < t->num_isoc_packets; i++) {
+            t->isoc_packet_desc[i].actual_num_bytes = 0;
+            t->isoc_packet_desc[i].status = USB_TRANSFER_STATUS_ERROR;
+        }
+        if (usb_host_transfer_submit(t) == ESP_OK) return;
+        ESP_LOGW(TAG, "isochronous stream 0x%02x: requeue failed", s->ep);
+    }
+    if (s->run) {                                    /* ended by itself: tell the user once */
+        s->run = false;
+        s->cb(s->ctx, NULL, 0);
+    }
+    stream_back(s);
+}
+
+bool lx_svc_usbh_iso_start(papp_usb_dev_t *d, uint8_t ep, uint16_t packet_bytes,
+                           uint16_t packets_per_transfer, lx_usbh_iso_cb_t cb, void *ctx)
+{
+    if (!valid(d) || d->gone || d->closing || d->stream || !cb || !(ep & 0x80) || !(ep & 0x0F) ||
+        !packet_bytes || !packets_per_transfer || packets_per_transfer > 32) return false;
+    const unsigned number = ep & 0x0F;
+    if (d->type[number][1] != USB_TRANSFER_TYPE_ISOCHRONOUS || packet_bytes > d->mps[number][1])
+        return false;
+    iso_stream_t *s = calloc(1, sizeof(*s));
+    if (!s) return false;
+    s->idle = xSemaphoreCreateBinary();
+    s->d = d;
+    s->ep = ep;
+    s->cb = cb;
+    s->ctx = ctx;
+    const size_t total = (size_t)packet_bytes * packets_per_transfer;
+    bool ok = s->idle != NULL;
+    for (int i = 0; ok && i < ISO_STREAM_URBS; i++) {
+        if (usb_host_transfer_alloc(total, packets_per_transfer, &s->t[i]) != ESP_OK) {
+            s->t[i] = NULL;
+            ok = false;
+            break;
+        }
+        usb_transfer_t *t = s->t[i];
+        t->callback = on_stream_done;
+        t->context = s;
+        t->device_handle = d->h;
+        t->bEndpointAddress = ep;
+        t->num_bytes = (int)total;
+        t->timeout_ms = 0;
+        for (int k = 0; k < packets_per_transfer; k++) t->isoc_packet_desc[k].num_bytes = packet_bytes;
+    }
+    if (!ok) {
+        for (int i = 0; i < ISO_STREAM_URBS; i++) if (s->t[i]) usb_host_transfer_free(s->t[i]);
+        if (s->idle) vSemaphoreDelete(s->idle);
+        free(s);
+        return false;
+    }
+    d->stream = s;
+    s->run = true;
+    int queued = 0;
+    for (int i = 0; i < ISO_STREAM_URBS; i++) {
+        portENTER_CRITICAL(&s_stream_mux);
+        s->outstanding++;
+        portEXIT_CRITICAL(&s_stream_mux);
+        if (usb_host_transfer_submit(s->t[i]) == ESP_OK) { queued++; continue; }
+        portENTER_CRITICAL(&s_stream_mux);
+        s->outstanding--;
+        portEXIT_CRITICAL(&s_stream_mux);
+    }
+    if (!queued) {
+        s->run = false;
+        lx_svc_usbh_iso_stop(d);
+        return false;
+    }
+    return true;
+}
+
+bool lx_svc_usbh_iso_stop(papp_usb_dev_t *d)
+{
+    if (!valid(d) || !d->stream) return true;
+    iso_stream_t *s = d->stream;
+    s->run = false;                                  /* completions stop requeueing */
+    bool idle = true;
+    portENTER_CRITICAL(&s_stream_mux);
+    const int left = s->outstanding;
+    portEXIT_CRITICAL(&s_stream_mux);
+    if (left > 0) {
+        int64_t end = esp_timer_get_time() + 2000000;
+        for (;;) {
+            xSemaphoreTake(s->idle, pdMS_TO_TICKS(SLICE_MS));
+            portENTER_CRITICAL(&s_stream_mux);
+            idle = s->outstanding <= 0;
+            portEXIT_CRITICAL(&s_stream_mux);
+            if (idle || esp_timer_get_time() >= end) break;
+        }
+    }
+    if (!idle) {
+        ESP_LOGE(TAG, "isochronous stream 0x%02x did not stop within 2 s; keeping its buffers alive", s->ep);
+        return false;
+    }
+    for (int i = 0; i < ISO_STREAM_URBS; i++) if (s->t[i]) usb_host_transfer_free(s->t[i]);
+    vSemaphoreDelete(s->idle);
+    free(s);
+    d->stream = NULL;
+    return true;
+}
 
 int lx_svc_usbh_end_run(void)
 {
@@ -538,8 +785,9 @@ int lx_svc_usbh_end_run(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 0; i < PAPP_USBH_MAX_DEVS; i++)
         if (s_devs[i].used) {
-            free_dev(&s_devs[i]);                      /* app threads are gone; free_dev abandons what they left */
-            n++;
+            s_devs[i].closing = true;
+            if (free_dev(&s_devs[i])) n++;             /* app threads are gone; bound any transfer they left */
+            else ESP_LOGE(TAG, "USB device %u retained to avoid freeing an active transfer", s_devs[i].addr);
         }
     xSemaphoreGive(s_lock);
     if (n) ESP_LOGI(TAG, "closed %d USB device%s the app left open", n, n == 1 ? "" : "s");

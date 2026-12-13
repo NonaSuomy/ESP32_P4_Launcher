@@ -1,6 +1,6 @@
 # ESP32-P4 Launcher — Architecture
 
-> Status: describes **launcher 0.41.0** (PAPP ABI 2.0). It started as the proposal (draft v0.1,
+> Status: describes **launcher 0.44.0** (PAPP ABI 2.0). It started as the proposal (draft v0.1,
 > 2026-10-29) derived from the PAPP implementation in `C:\ESPIDFprojects\RetroESP32_P4`; §2 and §12 keep
 > that history, the rest follows the code. Where this text and the code differ, the code wins:
 > `components/papp_abi/include/papp_abi.h` (format and interfaces), `components/lx_loader/lx_app.c` (loader,
@@ -294,7 +294,7 @@ This gives DLL-like behaviour (link-by-name, load-time resolution, clear errors)
 function-pointer-table speed and no symbol strings on the device. `SYS.abi_version` reports 2.0
 ("preview"); the interfaces version independently under it.
 
-### 6.2 Interface catalogue (launcher 0.41.0)
+### 6.2 Interface catalogue (launcher 0.44.0)
 
 | ID | Ver. | Interface | Key functions | Notes |
 |---|---|---|---|---|
@@ -305,6 +305,7 @@ function-pointer-table speed and no symbol strings on the device. `SYS.abi_versi
 | `DISP` | 5 | Display / compositor | `info()`, surface create/destroy (RGB565, scale mode, 1 or 2 buffers), `lock`, `present` (vsync), `touch_read`; v3 `present_ext` (app's own buffer; since launcher 0.29.1 copied into the surface's spare buffer); since 0.29.1 a present on a 2-buffer surface returns at once and a launcher task scales and flips while the app draws its next frame (1-buffer surfaces stay synchronous); v4 `blit` (PPA into the surface: RGB565 / ARGB8888 / A8 pictures, scaled in 1/16 steps, quarter turns, mirrors via an SRM pass into a launcher buffer, then blended with colour key and alpha) and `fill` (PPA fill); v5 (launcher 0.37) `blit_yuv` (planar YUV 4:2:0 video frame -> RGB565, scaled, by the PPA; §7.11) | §7.3 |
 | `CODC` | 2 | Codecs | Decoders: open / send / receive / flush / close on a container's packets, out comes YUV 4:2:0 (for `blit_yuv`) or 16-bit PCM; MP3 + AAC built in (esp_audio_codec 2.5.0), H.264 = codec module from the SD card (`/sd/launcher/codecs/h264.papp`, FFmpeg), cores 1 or 2; JPEG info / decode / encode in RGB565 on the P4's JPEG engine | v1 (launcher 0.37); §7.11; H.264 hardware encode later |
 | `AUDI` | 1 | Audio | `output_rate`, stream `open` (rate, channels, format), `write` (blocks while the ring is full), `pause`, `set_gain`, `clear`, `stats` | push only; the launcher mixes + resamples (§7.4) |
+| `MICR` | 1 | Microphone capture | capability/rate hint, exclusive on-demand `open` (reports actual rate), mono S16 `read`, `close` | onboard PDM / codec mic or USB Audio Class 1; automatically closed at app exit; `docs/PAPP_MICROPHONE.md` |
 | `INPT` | 6 | Input | gamepad state (4 players, standard layout), key state + modifiers, event queue; v2 analog, v3 keyboard present, v4 joystick / motion / rumble, v5 wheel range + force feedback, v6 mouse | §7.5 |
 | `UI  ` | 5 | Launcher dialogs | **content browser** (`pick_file`: extensions, start dir, saves), message box; v2 menu; v3 volume; v4 **Wi-Fi picker** (the network chosen becomes the board's saved one; the app never sees the password); v5 `open_app` / `open_store` hand-off (§8.2) | drawn by the launcher (`lx_ui`) over the app |
 | `PWR ` | 1 | Power | battery voltage, current, charge; pause charging (back on at teardown) | boards that measure it (Tab5) |
@@ -313,7 +314,7 @@ function-pointer-table speed and no symbol strings on the device. `SYS.abi_versi
 | `IRQ ` | 1 | Pins, timers, interrupts | free-pin mask, pin config/read/write, pin and timer interrupts on a chosen core, deferred (`wait`) or direct (app's FAST function in the interrupt) | v1 (launcher 0.35); §7.9 |
 | `CAM ` | 2 | Camera | info, open (YUV420 / RGB565 frames), frame / release, `blit` (PPA preview onto a surface), `photo` (hardware JPEG), `record_start` / `stop` / `status` (H.264 hardware encoder -> MP4 on the launcher's tasks, `cfg.audio` = + the microphone as AAC-LC (`info.mic`, bsp_audio_in_*); v1 `papp_rec_cfg_t.w/h` = a smaller recording, PPA-scaled); v2 `control_set` / `control_get` = picture controls (auto / manual exposure, EV, white balance auto / hold, warmth, brightness, contrast, saturation, hue, sharpness: drivers/lx_camdrv/lx_camctl.c in esp_video's ISP pipeline hook) | v2 (launcher 0.39), the Guition 7"; `docs/CAMERA_PLAN.md` |
 | `ESPN` | 1 | ESP-NOW | info (present, MAC, channel), start / stop, set_pmk, add_peer / del_peer (encrypted with an LMK), `send` (queued, returns an id; unicast peers added by themselves, NULL = broadcast), `recv`, `sent` (delivery reports), stats | v1 (launcher 0.39), boards whose C6 runs the launcher's firmware (`...-lx1`); §7.12 |
-| `USBH` | 2 | USB host | open a device the launcher's pad drivers don't hold, claim interfaces, control / bulk / interrupt transfers, `clear_halt`, `gone`; v2 `claim_endpoint` (one endpoint at a time, for channel-limited hosts) | at most 4 devices; closed at teardown |
+| `USBH` | 3 | USB host | open a device the launcher's pad drivers don't hold, claim interfaces, control / bulk / interrupt transfers, `clear_halt`, `gone`; v2 `claim_endpoint`; v3 per-packet isochronous transfers | at most 4 devices; closed at teardown |
 | `HIDD` | 1 | USB HID device | the board's USB-C as the app's own keyboard / mouse | DevLink paused meanwhile; given back at teardown |
 
 Proposed in the first draft and not built: `GFX` (PPA blits and fills became DISP v4 `blit` / `fill`),

@@ -912,6 +912,7 @@ static const papp_iface_hdr_t *const s_registry[] = {
     &s_if_fs.hdr,
     &lx_if_disp.hdr,
     &lx_if_audi.hdr,
+    &lx_if_micr.hdr,
     &lx_if_inpt.hdr,
     &lx_if_thrd.hdr,
     &lx_if_ui.hdr,
@@ -932,6 +933,7 @@ void lx_svc_init(lx_app_log_sink_t log_sink)
 {
     s_log_sink = log_sink;
     s_track_lock = xSemaphoreCreateMutex();
+    lx_svc_mic_init();
     lx_svc_codec_init();
     lx_svc_net_init();
     lx_svc_ble_init();
@@ -1010,9 +1012,10 @@ void lx_svc_end_run(uint32_t *leaked_allocs, uint32_t *leaked_bytes, uint32_t *l
     lx_svc_espn_end_run();      /* ESP-NOW off on the C6, before NET lets the radio go */
     lx_svc_net_end_run();       /* after the threads: none of them is in a call */
     lx_svc_ble_end_run();       /* advertising, connections, GATT table, host */
-    lx_svc_usbh_end_run();      /* USB devices the app left open */
     lx_svc_pwr_end_run();       /* charging back on if the app stopped it */
     lx_svc_cam_end_run();       /* the camera: a recording finished, the stream and its buffers stopped */
+    lx_svc_mic_end_run();       /* microphone RX DMA is on-demand and always stopped at app exit */
+    lx_svc_usbh_end_run();      /* USB devices the app left open, including a USB microphone */
     lx_svc_codec_end_run();     /* JPEG engines and their buffers */
     lx_usbd_end_run();          /* USB-C back to the launcher's USB link */
     lx_ui_reset();              /* a browser the app was killed in */

@@ -129,6 +129,17 @@ void                 papp_audio_set_gain(papp_audio_stream_t *s, int percent);
 void                 papp_audio_clear(papp_audio_stream_t *s);
 void                 papp_audio_stats(papp_audio_stream_t *s, papp_audio_stats_t *out);
 
+/* Optional mono signed-16-bit microphone capture for this app session. */
+const papp_if_micr_t *papp_micr(void);
+bool                  papp_mic_available(void);
+/* sample_rate() is a cheap board/default rate hint (0 if unknown). `sample_rate` from open
+ * is authoritative because USB may fail and the service can fall back to a board microphone. */
+uint32_t              papp_mic_sample_rate(void);
+papp_mic_stream_t    *papp_mic_open(int gain_db, uint32_t *sample_rate);
+size_t                papp_mic_read(papp_mic_stream_t *s, int16_t *mono, size_t frames,
+                                    uint32_t timeout_ms);
+void                  papp_mic_close(papp_mic_stream_t *s);
+
 /* ── Input ──────────────────────────────────────────────────────────────────
  * Poll state (papp_input_gamepad: standard layout, PAPP_BTN_*) or drain
  * events (key/button down/up, device added/removed). HOME belongs to the

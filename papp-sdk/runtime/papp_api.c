@@ -23,6 +23,7 @@ papp_import_t __papp_imports[] = {
     { PAPP_IF_CODC, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* hardware JPEG (0.37+) */
     { PAPP_IF_CAM, 1, PAPP_IMPORT_OPTIONAL, 0 },             /* camera (0.39+, boards with one) */
     { PAPP_IF_ESPN, 1, PAPP_IMPORT_OPTIONAL, 0 },            /* ESP-NOW (0.39+, a C6 with launcher firmware) */
+    { PAPP_IF_MICR, PAPP_IF_MICR_VER, PAPP_IMPORT_OPTIONAL, 0 }, /* microphone capture */
 };
 
 #define SYS ((const papp_if_sys_t *)__papp_imports[0].iface)
@@ -42,6 +43,7 @@ papp_import_t __papp_imports[] = {
 #define CODC ((const papp_if_codc_t *)__papp_imports[14].iface)
 #define CAM  ((const papp_if_cam_t *)__papp_imports[15].iface)
 #define ESPN ((const papp_if_espn_t *)__papp_imports[16].iface)
+#define MICR ((const papp_if_micr_t *)__papp_imports[17].iface)
 
 const papp_if_sys_t *papp_if_sys(void) { return SYS; }
 const papp_if_mem_t *papp_if_mem(void) { return MEM; }
@@ -365,6 +367,14 @@ const papp_if_net_t *papp_net(void) { return NET; }
 
 const papp_if_ble_t *papp_ble(void) { return BLE; }
 const papp_if_usbh_t *papp_usbh(void) { return USBH; }
+const papp_if_micr_t *papp_micr(void) { return MICR; }
+bool papp_mic_available(void) { return MICR && MICR->available(); }
+uint32_t papp_mic_sample_rate(void) { return MICR ? MICR->sample_rate() : 0; }
+papp_mic_stream_t *papp_mic_open(int gain_db, uint32_t *sample_rate)
+{ return MICR ? MICR->open(gain_db, sample_rate) : NULL; }
+size_t papp_mic_read(papp_mic_stream_t *s, int16_t *mono, size_t frames, uint32_t timeout_ms)
+{ return MICR && s ? MICR->read(s, mono, frames, timeout_ms) : 0; }
+void papp_mic_close(papp_mic_stream_t *s) { if (MICR && s) MICR->close(s); }
 const papp_if_pwr_t *papp_pwr(void) { return PWR; }
 const papp_if_hidd_t *papp_hidd(void) { return HIDD; }
 const papp_if_irq_t  *papp_irq(void)  { return IRQ; }

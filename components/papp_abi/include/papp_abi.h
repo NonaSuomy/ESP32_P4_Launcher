@@ -399,6 +399,20 @@ typedef struct {
     void                 (*stats)(papp_audio_stream_t *s, papp_audio_stats_t *out);
 } papp_if_audi_t;
 
+/* ── MICR interface ─────────────────────────────────────────────────────── */
+#define PAPP_IF_MICR      PAPP_FOURCC('M', 'I', 'C', 'R')
+#define PAPP_IF_MICR_VER  1
+typedef struct papp_mic_stream papp_mic_stream_t;
+typedef struct {
+    papp_iface_hdr_t hdr;
+    bool     (*available)(void);
+    uint32_t (*sample_rate)(void);
+    /* On success, returns a stream and writes its actual source rate. */
+    papp_mic_stream_t *(*open)(int gain_db, uint32_t *sample_rate);
+    size_t   (*read)(papp_mic_stream_t *s, int16_t *mono, size_t frames, uint32_t timeout_ms);
+    void     (*close)(papp_mic_stream_t *s);
+} papp_if_micr_t;
+
 /* ── INPT interface ─────────────────────────────────────────────────────── */
 
 #define PAPP_IF_INPT      PAPP_FOURCC('I', 'N', 'P', 'T')
@@ -1069,11 +1083,16 @@ typedef struct {
  * the app leaves open are closed when it exits. The port runs at full speed (12 Mbit/s). */
 
 #define PAPP_IF_USBH      PAPP_FOURCC('U', 'S', 'B', 'H')
-#define PAPP_IF_USBH_VER  2      /* v2: selective endpoint claims */
+#define PAPP_IF_USBH_VER  3      /* v2 selective endpoint claims; v3 isochronous transfers */
 
 #define PAPP_USBH_MAX_DEVS 4             /* open at once                                */
 
 typedef struct papp_usb_dev papp_usb_dev_t;
+typedef struct {
+    uint16_t bytes;
+    uint16_t actual_bytes;
+    int32_t status;
+} papp_usb_iso_packet_t;
 
 typedef struct {
     uint8_t  addr;                       /* bus address: what open() takes              */
@@ -1110,6 +1129,10 @@ typedef struct {
     /* Claims one endpoint at a time, allowing channel-limited hosts to skip unused endpoints.
      * May be called repeatedly for different endpoints on the same interface/alternate setting. */
     int   (*claim_endpoint)(papp_usb_dev_t *d, uint8_t interface, uint8_t alt, uint8_t ep);
+    /* v3: bounded isochronous IN batch; bytes[] are requested packet lengths. */
+    int   (*transfer_iso)(papp_usb_dev_t *d, uint8_t ep, void *data,
+                          papp_usb_iso_packet_t *packets, uint16_t packet_count,
+                          uint32_t timeout_ms);
 } papp_if_usbh_t;
 
 /* ── PWR interface ──────────────────────────────────────────────────────── */

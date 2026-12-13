@@ -9,7 +9,7 @@
  * A smaller recording: the sink first scales the frame with the PPA into a buffer of that size (encoding
  * on another task while the next frame is scaled was tried: no faster, both wait on PSRAM).
  * Sound (cfg.audio, boards with BSP_CAP_MIC): a task of its own reads the microphone (bsp_audio_in_read,
- * mono at bsp_audio_rate()), encodes 1024-sample AAC-LC frames and adds them to the same file.
+ * mono at bsp_audio_in_rate()), encodes 1024-sample AAC-LC frames and adds them to the same file.
  */
 #include <stdio.h>
 #include <string.h>
@@ -52,15 +52,6 @@ __attribute__((weak)) void bsp_camera_stats(uint32_t *frames, uint32_t *dropped)
     if (frames) *frames = 0;
     if (dropped) *dropped = 0;
 }
-/* Boards without a microphone */
-__attribute__((weak)) esp_err_t bsp_audio_in_start(void) { return ESP_ERR_NOT_SUPPORTED; }
-__attribute__((weak)) void bsp_audio_in_stop(void) {}
-__attribute__((weak)) size_t bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
-{
-    (void)mono; (void)frames; (void)timeout_ms;
-    return 0;
-}
-__attribute__((weak)) void bsp_audio_in_gain(int db) { (void)db; }
 __attribute__((weak)) esp_err_t bsp_camera_control_set(int id, int32_t value)
 {
     (void)id; (void)value;
@@ -185,8 +176,15 @@ static void mic_task(void *arg)
     esp_aac_enc_get_frame_size(enc, &in_size, &out_size);
     int16_t *pcm = heap_caps_malloc(MIC_FRAME * 2, MALLOC_CAP_SPIRAM);
     uint8_t *out = heap_caps_malloc(out_size > 0 ? out_size : 2048, MALLOC_CAP_SPIRAM);
-    const int rate = bsp_audio_rate();
-    if (pcm && out && in_size == MIC_FRAME * 2 && bsp_audio_in_start() == ESP_OK) {
+    const int rate = bsp_audio_in_rate();
+    bool mic_claimed = false;
+    bool mic_started = false;
+    if (pcm && out && in_size == MIC_FRAME * 2) {
+        mic_claimed = lx_svc_mic_claim();
+        mic_started = mic_claimed && bsp_audio_in_start() == ESP_OK;
+        if (mic_claimed && !mic_started) lx_svc_mic_release();
+    }
+    if (mic_started) {
         int64_t base = -1;
         uint64_t samples = 0;              /* read so far */
         uint32_t silent = 0;               /* frames the encoder gave nothing for (its delay) */
@@ -220,10 +218,12 @@ static void mic_task(void *arg)
             else if (r == LX_MP4_ERR) break;
         }
         bsp_audio_in_stop();
+        lx_svc_mic_release();
         ESP_LOGI(TAG, "microphone: %llu samples, stack left %u bytes", (unsigned long long)samples,
                  (unsigned)uxTaskGetStackHighWaterMark(NULL));
     } else {
-        ESP_LOGW(TAG, "microphone not started (frame %d bytes)", in_size);
+        ESP_LOGW(TAG, "microphone not started (frame %d bytes, capture %s)", in_size,
+                 mic_claimed ? "unavailable" : "busy or unavailable");
     }
     heap_caps_free(pcm);
     heap_caps_free(out);
@@ -246,7 +246,11 @@ static void mic_end(void)
 static void mic_begin(void)
 {
     esp_aac_enc_config_t cfg = ESP_AAC_ENC_CONFIG_DEFAULT();
-    cfg.sample_rate = bsp_audio_rate();
+    cfg.sample_rate = bsp_audio_in_rate();
+    if (cfg.sample_rate <= 0) {
+        ESP_LOGW(TAG, "microphone has no supported input rate; recording without sound");
+        return;
+    }
     cfg.channel = 1;
     cfg.bitrate = MIC_BITRATE;
     cfg.adts_used = false;

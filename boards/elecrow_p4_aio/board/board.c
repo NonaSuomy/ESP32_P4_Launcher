@@ -36,6 +36,11 @@ static i2c_master_bus_handle_t s_i2c;
 
 esp_err_t bsp_init(void)
 {
+    /* The onboard PDM microphone is a board capability, independent of whether
+     * an app has opened speaker playback yet. Advertise it before PAPP services
+     * query the optional microphone interface. */
+    board_set_cap(BSP_CAP_MIC);
+
     i2c_master_bus_config_t cfg = {
         .i2c_port = BOARD_I2C_PORT,
         .sda_io_num = BOARD_TP_I2C_SDA,

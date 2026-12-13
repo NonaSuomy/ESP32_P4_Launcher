@@ -162,11 +162,19 @@ esp_err_t bsp_audio_in_start(void)
 
 void bsp_audio_in_stop(void)
 {
-    if (!s_rx_on) return;
-    s_rx_on = false;
-    i2s_channel_disable(s_rx);
-    i2s_del_channel(s_rx);
-    s_rx = NULL;
+    if (s_rx_on) {
+        s_rx_on = false;
+        i2s_channel_disable(s_rx);
+        i2s_del_channel(s_rx);
+        s_rx = NULL;
+    }
+    /* MICR gain is temporary; restore the board's normal camera-input level. */
+    bsp_audio_in_gain(BOARD_MIC_GAIN_DB);
+}
+
+int bsp_audio_in_rate(void)
+{
+    return s_codec ? BOARD_AUDIO_RATE : 0;
 }
 
 size_t bsp_audio_in_read(int16_t *mono, size_t frames, uint32_t timeout_ms)
