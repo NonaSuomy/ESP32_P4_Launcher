@@ -21,7 +21,7 @@ if(EXISTS "${LX_EXTRA_LIST}")
         list(APPEND EXTRA_COMPONENT_DIRS "${LX_ROOT}/${d}")
     endforeach()
 endif()
-# A C6 on SDIO with esp_hosted 3.1 gets the shared network profile (boards/sdio_network.defaults): the RX engine,
+# A C6 on SDIO with esp_hosted 3.1 gets the shared network profile (boards/sdio_network.defaults):
 # the C6's Wi-Fi buffers and a TCP window a stream fits in. SPI boards and boards on esp_hosted 2.x do not.
 set(LX_SDKCONFIG_BOARD "${LX_ROOT}/boards/${LX_BOARD}/sdkconfig.board")
 file(READ "${LX_SDKCONFIG_BOARD}" LX_BOARD_CFG)
