@@ -18,6 +18,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "lx_gfx.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -153,6 +154,7 @@ static void to_panel(const lx_rect_t *r, int *px, int *py)
     switch (bsp_info()->display_rot) {
     case 270: *px = s_dh - r->y - r->h; *py = r->x; break;
     case 90:  *px = r->y;               *py = s_dw - r->x - r->w; break;
+    case 180: *px = s_dw - r->x - r->w; *py = s_dh - r->y - r->h; break;
     default:  *px = r->x;               *py = r->y; break;
     }
 }
@@ -700,6 +702,58 @@ lx_rect_t lx_comp_surface_rect(const lx_surface_t *s)
     return s->dst;
 }
 
+/* ── Frame rate counter (HOME menu "Show FPS"): drawn into the panel framebuffer after the PPA,
+ * top left of the screen, so the app's pixels are never copied or touched. Costs nothing when off. */
+static volatile bool s_fps_on;
+static int64_t s_fps_t0;
+static uint32_t s_fps_n;
+static int s_fps_val = -1;
+
+void lx_comp_set_fps(bool on)
+{
+    if (s_fps_on && !on) s_fb_clean[0] = s_fb_clean[1] = false;   /* the box may be in the black border */
+    s_fps_on = on;
+    s_fps_t0 = 0;
+    s_fps_val = -1;
+}
+
+bool lx_comp_fps(void) { return s_fps_on; }
+
+#define CACHE_ALIGN 128           /* covers the P4's 64- and 128-byte cache lines */
+
+static void fps_draw(uint16_t *fb, int64_t now)
+{
+    const bsp_info_t *b = bsp_info();
+    if (!s_fps_t0) { s_fps_t0 = now; s_fps_n = 0; }
+    s_fps_n++;
+    if (now - s_fps_t0 >= 1000000) {
+        s_fps_val = (int)(((int64_t)s_fps_n * 1000000 + (now - s_fps_t0) / 2) / (now - s_fps_t0));
+        s_fps_t0 = now;
+        s_fps_n = 0;
+    }
+    char txt[16];
+    if (s_fps_val < 0) snprintf(txt, sizeof(txt), "-- fps");
+    else snprintf(txt, sizeof(txt), "%d fps", s_fps_val);
+    int scale = s_dw >= 1000 ? 2 : 1;
+    lx_rect_t r = { 4, 4, lx_text_width("000 fps", scale) + 8 * scale, 16 * scale + 4 * scale };
+    int px, py;
+    to_panel(&r, &px, &py);
+    int rows = b->display_rot == 90 || b->display_rot == 270 ? r.w : r.h;
+    /* The rows the box is in: dropped from the cache first (the PPA wrote them behind its back,
+     * and nothing of the CPU's is pending there), written back after */
+    uintptr_t a0 = (uintptr_t)(fb + (size_t)py * b->display_w) & ~(uintptr_t)(CACHE_ALIGN - 1);
+    uintptr_t a1 = ((uintptr_t)(fb + (size_t)(py + rows) * b->display_w) + CACHE_ALIGN - 1) &
+                   ~(uintptr_t)(CACHE_ALIGN - 1);
+    uintptr_t end = (uintptr_t)(fb + (size_t)b->display_w * b->display_h);
+    if (a0 < (uintptr_t)fb || a1 > end) return;
+    esp_cache_msync((void *)a0, a1 - a0, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    lx_canvas_t c;
+    lx_canvas_init(&c, fb, b->display_w, b->display_h, b->display_rot);
+    lx_fill(&c, r.x, r.y, r.w, r.h, 0);
+    lx_text(&c, r.x + 4 * scale, r.y + 2 * scale, txt, LX_RGB(0x40, 0xFF, 0x40), scale);
+    esp_cache_msync((void *)a0, a1 - a0, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+}
+
 /* Wait for the flip, scale src onto the back framebuffer, flip. Called with s_lock. */
 static esp_err_t present_job(lx_surface_t *s, const void *src)
 {
@@ -745,6 +799,7 @@ static esp_err_t present_job(lx_surface_t *s, const void *src)
     esp_err_t err = ppa_do_scale_rotate_mirror(s_srm, &op);
     int64_t t1 = esp_timer_get_time();
     if (err == ESP_OK) {
+        if (s_fps_on) fps_draw(fb, t1);
         bsp_display_show(back);
         if (s->frames++ == 0) s->t_first = t1;
         s->t_ppa += t1 - t0;
@@ -929,7 +984,8 @@ esp_err_t lx_comp_screenshot(char *path, size_t len)
     const uint16_t *px = bsp_display_fb(bsp_display_visible());
     for (int y = h - 1; y >= 0; y--) {
         for (int x = 0; x < w; x++) {
-            row[x] = rot == 270 ? px[x * pw + (h - 1 - y)] : rot == 90 ? px[(w - 1 - x) * pw + y] : px[y * pw + x];
+            row[x] = rot == 270 ? px[x * pw + (h - 1 - y)] : rot == 90 ? px[(w - 1 - x) * pw + y] :
+                     rot == 180 ? px[(h - 1 - y) * pw + (w - 1 - x)] : px[y * pw + x];
         }
         fwrite(row, 1, stride, f);
     }

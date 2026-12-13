@@ -71,7 +71,7 @@ My short list, in order. Change it freely.
 
 | Item | Size | Why / notes |
 |---|---|---|
-| Realtek USB Bluetooth dongles | M | They need a firmware download at start, which isn't done. Common, cheap dongles |
+| Realtek USB Bluetooth dongles (other than RTL8761B) | M | RTL8761B(U) gets its firmware (lx_bt_usb.c rtl_load); RTL8723/8821/8852 dongles need their own files and checks |
 
 ## Network and developer tools
 

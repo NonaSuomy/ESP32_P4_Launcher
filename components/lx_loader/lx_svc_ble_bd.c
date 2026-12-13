@@ -18,7 +18,7 @@
 #include "sdkconfig.h"
 #include "lx_services.h"
 
-#if CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID
+#if LX_BT_BLUEDROID
 
 #include <stdio.h>
 #include <stdlib.h>

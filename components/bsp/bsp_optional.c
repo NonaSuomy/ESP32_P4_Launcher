@@ -37,3 +37,9 @@ __attribute__((weak)) void bsp_audio_in_gain(int db)
 {
     (void)db;
 }
+
+__attribute__((weak)) bool bsp_touch_describe(char *buf, size_t len)
+{
+    if (buf && len) buf[0] = 0;
+    return false;
+}
