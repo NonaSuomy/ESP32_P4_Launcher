@@ -20,6 +20,7 @@ static int archive_add_record(const char *name, const char *path, const char *fi
   if (!catalog_reserve(g_app_count + 1)) return -1;
   const int slot = g_app_count++;
   copy_text(g_names[slot], NAME_BYTES, name);
+  fold_to_ascii(g_names[slot]);   /* shown with ASCII-only fonts */
   copy_text(g_paths[slot], PATH_BYTES, path);
   copy_text(g_archive_filenames[slot], sizeof(g_archive_filenames[slot]), filename);
   g_item_source[slot] = SOURCE_ARCHIVE;

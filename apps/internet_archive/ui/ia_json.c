@@ -111,6 +111,22 @@ static int parse_pax_links(const char *html, int length,
 
 static const char *display_name_for(int index);
 
+static bool json_hex4(const char *json, int length, int at, uint32_t *out)
+{
+  if (at + 4 > length) return false;
+  uint32_t value = 0;
+  for (int i = 0; i < 4; i++) {
+    const char h = json[at + i];
+    value <<= 4;
+    if (h >= '0' && h <= '9') value |= (uint32_t)(h - '0');
+    else if (h >= 'a' && h <= 'f') value |= (uint32_t)(h - 'a' + 10);
+    else if (h >= 'A' && h <= 'F') value |= (uint32_t)(h - 'A' + 10);
+    else return false;
+  }
+  *out = value;
+  return true;
+}
+
 static bool json_string_field(const char *json, int length, const char *key,
                               char *out, size_t capacity)
 {
@@ -148,9 +164,33 @@ static bool json_string_field(const char *json, int length, const char *key,
       if (c == 'n') c = ' ';
       else if (c == 'r' || c == 't') c = ' ';
       else if (c == 'u') {
-        if (cursor + 4 > length) break;
+        uint32_t cp = 0;
+        if (!json_hex4(json, length, cursor, &cp)) break;
         cursor += 4;
-        c = '?';
+        /* A surrogate pair is one code point; a lone surrogate is U+FFFD. */
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+          uint32_t low = 0;
+          if (cursor + 6 <= length && json[cursor] == '\\' && json[cursor + 1] == 'u' &&
+              json_hex4(json, length, cursor + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+            cursor += 6;
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+          } else cp = 0xFFFD;
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) cp = 0xFFFD;
+        char bytes[4];
+        size_t n = 0;
+        if (cp < 0x80) bytes[n++] = (char)cp;
+        else if (cp < 0x800) { bytes[n++] = (char)(0xC0 | (cp >> 6)); bytes[n++] = (char)(0x80 | (cp & 0x3F)); }
+        else if (cp < 0x10000) {
+          bytes[n++] = (char)(0xE0 | (cp >> 12)); bytes[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+          bytes[n++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+          bytes[n++] = (char)(0xF0 | (cp >> 18)); bytes[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+          bytes[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); bytes[n++] = (char)(0x80 | (cp & 0x3F));
+        }
+        if (cp == 0 || used + n >= capacity) continue;   /* never cut a character in half */
+        memcpy(out + used, bytes, n);
+        used += n;
+        continue;
       }
     }
     if (used + 1 < capacity) out[used++] = c;

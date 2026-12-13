@@ -583,6 +583,48 @@ static void copy_text(char *destination, size_t capacity, const char *source)
   destination[i] = '\0';
 }
 
+/* The app's Montserrat fonts have ASCII glyphs only. Names shown in lists
+ * are folded in place: accented Latin letters lose the accent (U+00C0..017F),
+ * curly quotes, dashes, ellipsis and no-break space become ASCII, anything
+ * else becomes '?'. The result is never longer than the UTF-8 input. */
+static uint32_t utf8_next(const char **cursor)
+{
+  const unsigned char *s = (const unsigned char *)*cursor;
+  uint32_t cp = s[0];
+  const int extra = cp >= 0xF0 && cp < 0xF5 ? 3 : cp >= 0xE0 && cp < 0xF0 ? 2 :
+                    cp >= 0xC2 && cp < 0xE0 ? 1 : 0;
+  if (cp < 0x80 || extra == 0) { *cursor += 1; return cp < 0x80 ? cp : 0xFFFD; }
+  cp &= 0x3F >> extra;
+  for (int i = 1; i <= extra; i++) {
+    if ((s[i] & 0xC0) != 0x80) { *cursor += i; return 0xFFFD; }
+    cp = (cp << 6) | (s[i] & 0x3F);
+  }
+  *cursor += extra + 1;
+  return cp;
+}
+
+static void fold_to_ascii(char *text)
+{
+  static const char latin1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+  static const char latin_a[] = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+  if (text == NULL) return;
+  const char *in = text;
+  char *out = text;
+  while (*in != '\0') {
+    const uint32_t cp = utf8_next(&in);
+    if (cp < 0x80) *out++ = (char)cp;
+    else if (cp >= 0xC0 && cp <= 0xFF) *out++ = latin1[cp - 0xC0];
+    else if (cp >= 0x100 && cp <= 0x17F) *out++ = latin_a[cp - 0x100];
+    else if (cp == 0xA0) *out++ = ' ';
+    else if (cp == 0x2018 || cp == 0x2019) *out++ = '\'';
+    else if (cp == 0x201C || cp == 0x201D) *out++ = '"';
+    else if (cp == 0x2013 || cp == 0x2014) *out++ = '-';
+    else if (cp == 0x2026) { *out++ = '.'; *out++ = '.'; *out++ = '.'; }
+    else *out++ = '?';
+  }
+  *out = '\0';
+}
+
 /* Keep credentials and session tokens from lingering in stack buffers. A
  * volatile byte loop prevents the compiler from removing the wipe as dead
  * stores. */
