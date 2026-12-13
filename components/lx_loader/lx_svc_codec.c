@@ -131,9 +131,11 @@ static int codc_jpeg_decode(const void *jpg, size_t len, uint16_t *out, int stri
      * rows of the picture the decode is about to cover anyway. Then there is nothing to copy: a whole
      * 1024x600 picture copied took 40 ms on a P4, four times the decode. The size handed to the engine
      * is exactly what it writes, because it drops the cache over all of it before it starts, and a
-     * rectangle drawn by the CPU just below would otherwise lose what it had not yet written back. */
+     * rectangle drawn by the CPU just below would otherwise lose what it had not yet written back.
+     * A width the blocks overshoot (w % 16 == 8 in 4:2:0 / 4:2:2) is copied: the extra columns would
+     * land in the next row. */
     size_t need = (size_t)pw * ph * 2, visible = 0;
-    size_t room = ((uintptr_t)out & 63) == 0 && stride == pw ? lx_comp_buffer_room(out, &visible) : 0;
+    size_t room = ((uintptr_t)out & 63) == 0 && stride == w && w == pw ? lx_comp_buffer_room(out, &visible) : 0;
     bool direct = room >= need && (ph == h || visible <= (size_t)stride * h * 2) && (need & 63) == 0;
     if (e == ESP_OK && !direct && !grow(&s_out, &s_out_size, need, false, false)) e = ESP_ERR_NO_MEM;
     if (e == ESP_OK) {
