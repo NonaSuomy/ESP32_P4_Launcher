@@ -1,0 +1,25 @@
+{
+  "name": "muedit",
+  "title": "muEdit",
+  "version": "1.4.12",
+  "description": "Touch/controller text editor with monospaced line numbers, SD file picking, find, selection, cut/copy/paste, and undo/redo.",
+  "author": "NonaSuomy",
+  "category": "Tool",
+  "license": "GPL-3.0-or-later",
+  "about": "μedit is a native PAPP2 text editor for the P4 Launcher. Browse and edit SD-card text files with touch, controller, USB keyboard, USB mouse or keyboard touchpad. Includes wrapped-line-aware zero-padded line numbers in a monospaced font, find, select all, cut/copy/paste, undo/redo, insert/overwrite, and an on-screen keyboard. Uses P4 Launcher services and LVGL.",
+  "changelog": "1.4.12: Raise the editor viewport 3 px farther above the footer. 1.4.11: Raise the editor viewport 7 px farther above the footer. 1.4.9: Hide footer labels while the on-screen keyboard is open so its bottom row stays clear. 1.4.8: Register and focus the main on-screen keyboard so D-pad/left-stick navigation works; keep the new transparent 88×88 icon. 1.4.7: Add D-pad/left-stick navigation across the on-screen keyboard and add the transparent 88×88 editor icon. 1.4.6: Make the launcher dashboard title font-safe, map Plus/Minus and controller shortcuts without B/Y conflicts, add left-stick D-pad navigation, and improve selected-text contrast. 1.4.5: Add visible controller focus and D-pad navigation across toolbar rows and into the editor; center μEdit in the bottom bar. 1.4.4: Center μEdit in the bottom bar and keep the path/status labels in side regions. 1.4.3: Rename the project μedit and change its app ID to tool.muedit. 1.4.2: Add controller glyph badges to toolbar actions and use the Launcher-style deadzone, acceleration, and precise right-stick mouse movement. 1.4.1: Match the gutter's scroll position and wrap measurements to the textarea's actual viewport. 1.4.0: Match the original monospaced editor and zero-padded line numbers; replace the launcher overwrite menu with a mouse/touch/controller-friendly in-app dialog, and keep the pointer above modal screens. 1.3.0: Add a scrolling line-number gutter that leaves continuation rows blank for wrapped lines. 1.2.0: Add toolbar actions and physical-keyboard shortcuts for cut, select all, open, new, and save as; confirm before overwriting an existing file. 1.1.6: Set the PAPP display as LVGL default and attach the mouse cursor after screen activation, matching the Internet Archive PAPP. 1.1.5: Poll USB mouse and touchpad reports from the app loop and feed cached motion/click state to LVGL. 1.1.4: Bind LVGL input devices to the PAPP display and poll mouse input at 16 ms cadence. 1.1.3: Add mouse input diagnostics. 1.1.2: Fix cursor registration order at startup. 1.1.1: Match launcher mouse/touchpad gain and split mouse/touch inputs. 1.1.0: Find, text selection, clipboard, bounded undo/redo, insert/overwrite typing, and line/column status. 1.0.0: Initial P4 Launcher PAPP2 port.",
+  "controls": [
+    "Touch: place the text caret, select toolbar actions, and use the on-screen keyboard",
+    "Controller D-pad or left stick: move toolbar focus, on-screen keyboard focus, and text caret; Down enters the editor and Up from its first line returns to the toolbar. A activates focus; right stick moves the pointer",
+    "Controller: Plus/Start saves; Minus/Select opens; Y pastes; L1 Find; L2 Undo; R2 Redo; R1 selection mode; L3 Cut; R3 Select All; Capture copies; X keyboard; B Exit (asks before losing unsaved changes)",
+    "USB keyboard: type/move caret; Ctrl+N/O/S/Shift+S new/open/save/save-as; Ctrl+F find; Ctrl+A/X/C/V select/cut/copy/paste; Ctrl+Z/Y undo/redo",
+    "Exit prompts to save unsaved changes"
+  ],
+  "canvas": true,
+  "build": "lvgl",
+  "native_papp2": {
+    "build_script": "build.py",
+    "entry_source": "main.c",
+    "description": "PAPP2 text editor using the launcher's filesystem, display, touch and controller APIs with the repository-pinned LVGL."
+  }
+}
