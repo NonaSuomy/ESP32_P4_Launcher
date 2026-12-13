@@ -19,7 +19,7 @@ extern "C" {
 __attribute__((section(".papp_manifest"), used))
 extern const papp_manifest_t __papp_manifest = {
     .magic=PAPP_MANIFEST_MAGIC, .sdk_version=PAPP_SDK_VERSION,
-    .id="emu.wonderswan", .name="WonderSwan", .version=PAPP_APP_VERSION,
+    .id="emu.ws", .name="WonderSwan", .version=PAPP_APP_VERSION,
     .main_stack=32768
 };
 }
