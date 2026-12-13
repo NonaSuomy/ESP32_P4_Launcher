@@ -42,6 +42,7 @@ static const char *TAG = "lx_ui";
 #define MAX_ENTRIES   8192
 #define PATH_LEN      256
 #define SEARCH_LEN    32
+#define ISO_LIST_CAP  512
 
 /* Layout (landscape logical pixels; text is the 8x16 font at scale 2) */
 #define HDR_H     56
@@ -468,17 +469,41 @@ static void load_tab(void)
     S.pool_len = 0;
     S.nview = 0;
     if (S.tab == TAB_ALL) {
-        DIR *d = opendir(S.dir);
-        if (d) {
-            struct dirent *de;
-            while ((de = readdir(d))) {
-                if (de->d_name[0] == '.') continue;
-                bool dir = de->d_type == DT_DIR;
-                if (dir && (S.cfg->flags & PAPP_PICK_NO_DIRS_F)) continue;
-                if (!dir && !ext_ok(de->d_name)) continue;
-                if (!add_ent(de->d_name, dir ? E_DIR : 0, true)) break;
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info(&usb);
+        if (S.on_usb && usb.present && !usb.mounted) {
+            /* Optical media is exposed as a read-only ISO9660 tree at /usb. Keep
+             * the temporary entry array in PSRAM; disc directories can be large. */
+            lx_usbdisk_iso_entry_t *disc = ps_alloc(ISO_LIST_CAP * sizeof(*disc));
+            if (disc) {
+                size_t count = 0;
+                esp_err_t err = lx_usbdisk_iso_list(S.dir, disc, ISO_LIST_CAP, &count);
+                if (err == ESP_OK || err == ESP_ERR_NO_MEM) {
+                    for (size_t i = 0; i < count; i++) {
+                        bool dir = disc[i].is_dir;
+                        if (dir && (S.cfg->flags & PAPP_PICK_NO_DIRS_F)) continue;
+                        if (!dir && !ext_ok(disc[i].name)) continue;
+                        if (!add_ent(disc[i].name, dir ? E_DIR : 0, true)) break;
+                    }
+                } else {
+                    ESP_LOGW(TAG, "could not list optical media at %s: %s", S.dir,
+                             esp_err_to_name(err));
+                }
+                heap_caps_free(disc);
             }
-            closedir(d);
+        } else {
+            DIR *d = opendir(S.dir);
+            if (d) {
+                struct dirent *de;
+                while ((de = readdir(d))) {
+                    if (de->d_name[0] == '.') continue;
+                    bool dir = de->d_type == DT_DIR;
+                    if (dir && (S.cfg->flags & PAPP_PICK_NO_DIRS_F)) continue;
+                    if (!dir && !ext_ok(de->d_name)) continue;
+                    if (!add_ent(de->d_name, dir ? E_DIR : 0, true)) break;
+                }
+                closedir(d);
+            }
         }
         for (int i = 0; i < S.n; i++) S.ents[i].name = S.pool + S.ents[i].off;
     } else {
@@ -551,7 +576,12 @@ static bool drive_switch_ok(void)
     if (S.on_usb) return true;
     lx_usbdisk_info_t u;
     lx_usbdisk_info(&u);
-    return u.mounted;
+    if (u.mounted) return true;
+    if (!u.present) return false;
+    lx_usbdisk_iso_entry_t probe;
+    size_t count = 0;
+    esp_err_t err = lx_usbdisk_iso_list(LX_USBDISK_PATH, &probe, 1, &count);
+    return err == ESP_OK || err == ESP_ERR_NO_MEM;
 }
 
 /* "/sd/roms/nes" <-> "/usb/roms/nes" (or "/usb" when the drive has no such folder) */
@@ -660,7 +690,9 @@ static void draw_list_body(void)
         snprintf(pos, sizeof(pos), "%d / %d", S.nview ? S.sel + 1 : 0, S.nview);
         lx_text(c, MARGIN, fy + 8, pos, C_DIM, 2);
         int bx = c->w - MARGIN;
-        s_fbtn[0].label = S.on_usb ? "SD card" : "USB";
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info(&usb);
+        s_fbtn[0].label = S.on_usb ? "SD card" : (usb.mounted ? "USB" : "Disc");
         for (int k = N_FBTN - 1; k >= 0; k--) {
             if (s_fbtn[k].act == A_DRIVE && !drive_switch_ok()) { s_fbtn[k].w = 0; continue; }
             s_fbtn[k].w = lx_text_width(s_fbtn[k].label, 2) + 24;

@@ -9,6 +9,7 @@
  */
 #include "lx_services.h"
 #include "lx_usbd.h"
+#include "lx_usbdisk.h"
 
 #include <stdio.h>
 #include <time.h>
@@ -16,6 +17,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <stdlib.h>
 #include "esp_random.h"
 #include <strings.h>
 
@@ -577,6 +579,63 @@ static bool read_only(const char *mode)
     return mode && mode[0] == 'r' && !strchr(mode, '+');
 }
 
+typedef struct {
+    lx_usbdisk_iso_file_t file;
+    uint32_t position;
+} optical_file_t;
+
+static ssize_t optical_file_read(void *cookie, char *buffer, size_t length)
+{
+    optical_file_t *file = cookie;
+    size_t read_bytes = 0;
+    if (lx_usbdisk_iso_read_at(&file->file, file->position, buffer, length,
+                               &read_bytes) != ESP_OK) return -1;
+    file->position += (uint32_t)read_bytes;
+    return (ssize_t)read_bytes;
+}
+
+static int optical_file_seek(void *cookie, off_t *offset, int whence)
+{
+    optical_file_t *file = cookie;
+    const int64_t base = whence == SEEK_SET ? 0 :
+                         whence == SEEK_CUR ? file->position :
+                         whence == SEEK_END ? file->file.size : -1;
+    const int64_t target = base + *offset;
+    if (base < 0 || target < 0 || (uint64_t)target > file->file.size) return -1;
+    file->position = (uint32_t)target;
+    *offset = (off_t)target;
+    return 0;
+}
+
+static int optical_file_close(void *cookie)
+{
+    free(cookie);
+    return 0;
+}
+
+static FILE *optical_file_open(const char *path)
+{
+    optical_file_t *cookie = calloc(1, sizeof(*cookie));
+    if (!cookie) return NULL;
+    if (lx_usbdisk_iso_open(path, &cookie->file) != ESP_OK) {
+        free(cookie);
+        return NULL;
+    }
+    FILE *f = fopencookie(cookie, "rb", (cookie_io_functions_t){
+        .read = optical_file_read,
+        .seek = optical_file_seek,
+        .close = optical_file_close,
+    });
+    if (!f) {
+        free(cookie);
+        return NULL;
+    }
+    /* Keep the device reads in useful chunks; unbuffered stdio can trigger a
+     * separate SCSI read for every byte requested by a consumer. */
+    (void)setvbuf(f, NULL, _IOFBF, 8192);
+    return f;
+}
+
 /* â”€â”€ FS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 static papp_file_t *fs_open(const char *path, const char *mode)
@@ -584,6 +643,10 @@ static papp_file_t *fs_open(const char *path, const char *mode)
     SVC_ENTER();
     FILE *f = fopen(path, mode);
     bool fast_io = true;
+    if (!f && read_only(mode) && lx_usbdisk_is_path(path)) {
+        f = optical_file_open(path);
+        fast_io = false;
+    }
     if (!f && read_only(mode)) f = zip_open(path, &fast_io);
     if (f && !file_track(f, fast_io)) {
         fclose(f);
@@ -648,6 +711,10 @@ static long fs_size(const char *path)
     struct stat st;
     SVC_ENTER();
     long r = stat(path, &st) == 0 ? (long)st.st_size : -1;
+    if (r < 0 && lx_usbdisk_is_path(path)) {
+        lx_usbdisk_iso_file_t file;
+        if (lx_usbdisk_iso_open(path, &file) == ESP_OK) r = (long)file.size;
+    }
     if (r < 0) {                                /* a zipped ROM under its virtual name */
         char zip[300];
         lx_zip_member_t m;
@@ -675,7 +742,13 @@ static int fs_mkdir(const char *path)
 
 /* FS v2: stat, rename, rmdir and directories. Directories are tracked like files and
  * closed at the end of the run. */
-static DIR *s_dirs[PAPP_FS_MAX_DIRS];
+#define ISO_DIR_CAP 512
+typedef struct {
+    DIR *native;
+    lx_usbdisk_iso_entry_t *iso_entries;
+    size_t iso_count, iso_index;
+} fs_dir_t;
+static fs_dir_t *s_dirs[PAPP_FS_MAX_DIRS];
 
 static int fs_stat(const char *path, papp_stat_t *out)
 {
@@ -687,6 +760,22 @@ static int fs_stat(const char *path, papp_stat_t *out)
         out->is_dir = S_ISDIR(st.st_mode);
         out->size = out->is_dir ? 0 : (int64_t)st.st_size;
         out->mtime = (int64_t)st.st_mtime;
+    } else if (r != 0 && out && lx_usbdisk_is_path(path)) {
+        lx_usbdisk_iso_file_t file;
+        if (lx_usbdisk_iso_open(path, &file) == ESP_OK) {
+            memset(out, 0, sizeof(*out));
+            out->size = file.size;
+            r = 0;
+        } else {
+            lx_usbdisk_iso_entry_t probe;
+            size_t count = 0;
+            esp_err_t err = lx_usbdisk_iso_list(path, &probe, 1, &count);
+            if (err == ESP_OK || err == ESP_ERR_NO_MEM) {
+                memset(out, 0, sizeof(*out));
+                out->is_dir = 1;
+                r = 0;
+            }
+        }
     }
     SVC_LEAVE();
     return r == 0 ? 0 : -1;
@@ -711,11 +800,30 @@ static int fs_rmdir(const char *path)
 static papp_dir_t *fs_opendir(const char *path)
 {
     SVC_ENTER();
-    DIR *d = NULL;
+    fs_dir_t *d = NULL;
     int slot = -1;
     for (int i = 0; i < PAPP_FS_MAX_DIRS && slot < 0; i++)
         if (!s_dirs[i]) slot = i;
-    if (slot >= 0 && (d = opendir(path)) != NULL) s_dirs[slot] = d;
+    if (slot >= 0) {
+        d = calloc(1, sizeof(*d));
+        if (d) {
+            d->native = opendir(path);
+            if (!d->native && lx_usbdisk_is_path(path)) {
+                d->iso_entries = heap_caps_calloc(ISO_DIR_CAP, sizeof(*d->iso_entries),
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (d->iso_entries) {
+                    esp_err_t err = lx_usbdisk_iso_list(path, d->iso_entries, ISO_DIR_CAP,
+                                                        &d->iso_count);
+                    if (err != ESP_OK && err != ESP_ERR_NO_MEM) {
+                        heap_caps_free(d->iso_entries);
+                        d->iso_entries = NULL;
+                    }
+                }
+            }
+            if (d->native || d->iso_entries) s_dirs[slot] = d;
+            else { free(d); d = NULL; }
+        }
+    }
     SVC_LEAVE();
     return (papp_dir_t *)d;
 }
@@ -723,23 +831,33 @@ static papp_dir_t *fs_opendir(const char *path)
 static int dir_slot(papp_dir_t *d)
 {
     for (int i = 0; d && i < PAPP_FS_MAX_DIRS; i++)
-        if (s_dirs[i] == (DIR *)d) return i;
+        if (s_dirs[i] == (fs_dir_t *)d) return i;
     return -1;
 }
 
 static int fs_readdir(papp_dir_t *d, papp_dirent_t *out)
 {
-    if (dir_slot(d) < 0 || !out) return -1;
+    int slot = dir_slot(d);
+    if (slot < 0 || !out) return -1;
     SVC_ENTER();
     int r = 0;
-    struct dirent *e;
-    while ((e = readdir((DIR *)d)) != NULL) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    fs_dir_t *handle = s_dirs[slot];
+    if (handle->native) {
+        struct dirent *e;
+        while ((e = readdir(handle->native)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            memset(out, 0, sizeof(*out));
+            strlcpy(out->name, e->d_name, sizeof(out->name));
+            out->is_dir = e->d_type == DT_DIR;
+            r = 1;
+            break;
+        }
+    } else if (handle->iso_index < handle->iso_count) {
+        const lx_usbdisk_iso_entry_t *entry = &handle->iso_entries[handle->iso_index++];
         memset(out, 0, sizeof(*out));
-        strlcpy(out->name, e->d_name, sizeof(out->name));
-        out->is_dir = e->d_type == DT_DIR;
+        strlcpy(out->name, entry->name, sizeof(out->name));
+        out->is_dir = entry->is_dir;
         r = 1;
-        break;
     }
     SVC_LEAVE();
     return r;
@@ -750,7 +868,9 @@ static void fs_closedir(papp_dir_t *d)
     int i = dir_slot(d);
     if (i < 0) return;
     SVC_ENTER();
-    closedir(s_dirs[i]);
+    if (s_dirs[i]->native) closedir(s_dirs[i]->native);
+    heap_caps_free(s_dirs[i]->iso_entries);
+    free(s_dirs[i]);
     s_dirs[i] = NULL;
     SVC_LEAVE();
 }
@@ -868,7 +988,13 @@ void lx_svc_end_run(uint32_t *leaked_allocs, uint32_t *leaked_bytes, uint32_t *l
         }
 
     for (int i = 0; i < PAPP_FS_MAX_DIRS; i++)
-        if (s_dirs[i]) { closedir(s_dirs[i]); s_dirs[i] = NULL; nf++; }
+        if (s_dirs[i]) {
+            if (s_dirs[i]->native) closedir(s_dirs[i]->native);
+            heap_caps_free(s_dirs[i]->iso_entries);
+            free(s_dirs[i]);
+            s_dirs[i] = NULL;
+            nf++;
+        }
     for (int i = 0; i < MAX_FILES; i++) {
         if (s_files[i]) {
             fclose(s_files[i]);
