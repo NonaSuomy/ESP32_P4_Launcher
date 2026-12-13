@@ -409,7 +409,7 @@ static bool item_state(const item_t *it, char *buf, int len)
         return false;
     }
     if (it->cat >= 0 && queued(it->cat)) { snprintf(buf, len, "Waiting"); return false; }
-    if (!it->path[0]) { snprintf(buf, len, "Launch"); return true; }
+    if (!it->path[0]) { snprintf(buf, len, "Get"); return true; }
     if (has_update(it)) { snprintf(buf, len, "Update"); return true; }
     snprintf(buf, len, it->cat >= 0 || !s_cat_ok ? "Installed" : "On the card");
     return false;
