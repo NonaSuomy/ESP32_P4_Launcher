@@ -9,6 +9,13 @@ CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_1=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
+# esp_hosted 2.x: C6 on SDIO
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+# esp_hosted's transport buffer pools (about 62 KB) in DMA-capable PSRAM, internal RAM only as a fallback.
+# They are made by its boot constructor, before the scheduler starts, when a v1.x chip has only the RAM
+# below 0x4ff3afc0 (the rest holds the start-up stacks): 0.39.0 on the 7" v1.x left no room for FreeRTOS's
+# timer task there and stopped at boot (assert in vApplicationGetTimerTaskMemory).
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
 # ESP32-C6 on SDIO with the Function EV board wiring: CLK 18, CMD 19, D0-D3 14-17, reset 54
 CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y
 # esp_hosted 2.12 takes its SDIO buffer pools from internal RAM; keep them small

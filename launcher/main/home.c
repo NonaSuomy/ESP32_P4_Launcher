@@ -89,7 +89,7 @@ static int s_napps;             /* entries in s_apps */
 static int s_apps_cap;          /* entries allocated; grows by APPS_STEP */
 static int s_ninstalled;        /* of them, apps */
 static char s_folder[MAX_NAME + 8];     /* folder on screen, "" = main page */
-static char s_files_app[160];   /* the Files app: opened by the SD card panel, not a tile */
+static char s_files_app[160];   /* also opened by the SD card panel */
 static char s_last[160];        /* last launched .papp */
 
 static lv_display_t *s_disp;
@@ -114,6 +114,16 @@ static temperature_sensor_handle_t s_tsens;
 static char s_launch[160];      /* set by a click; launched by the task loop */
 static int s_volume = 60, s_brightness = 100;
 static bool s_show_dev;          /* show PAPP_MF_HIDDEN apps */
+static bool s_bat_fitted;        /* BSP_CAP_BATTERY_ASK boards: Settings says a battery is fitted */
+static lv_obj_t *s_bat_switch;
+
+/* The battery reading, or -1: none, or a board that can't tell and Settings says there's none */
+static int home_battery_mv(void)
+{
+    uint32_t caps = bsp_info()->caps;
+    if (!(caps & BSP_CAP_BATTERY) || ((caps & BSP_CAP_BATTERY_ASK) && !s_bat_fitted)) return -1;
+    return bsp_battery_mv();
+}
 static lv_obj_t *s_dev_switch;
 static lv_obj_t *s_auto_btn, *s_auto_val;     /* Settings: the app started at boot */
 static void on_auto_click(lv_event_t *ev);
@@ -227,8 +237,6 @@ static bool scan_app(const char *dir, const char *parent)
             e->hidden = m.flags & PAPP_MF_HIDDEN;
             if (strcmp(m.id, "tool.files") == 0) {
                 snprintf(s_files_app, sizeof(s_files_app), "%s", e->path);
-                found = true;
-                break;
             }
         } else {
             snprintf(e->name, sizeof(e->name), "%.*s", (int)(n - 5), fe->d_name);
@@ -1117,6 +1125,18 @@ static void on_dev_switch(lv_event_t *ev)
     refresh_info();
 }
 
+static void on_bat_switch(lv_event_t *ev)
+{
+    s_bat_fitted = lv_obj_has_state(s_bat_switch, LV_STATE_CHECKED);
+    nvs_handle_t h;
+    if (nvs_open("launcher", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "battery", s_bat_fitted);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    refresh_info();
+}
+
 /* ── Wi-Fi screens ───────────────────────────────────────────── */
 
 static lv_obj_t *s_wifi_btn, *s_wifi_scr, *s_wifi_status, *s_wifi_list, *s_wifi_tz, *s_wifi_chip;
@@ -1819,18 +1839,31 @@ static void build_settings(void)
     lv_obj_set_pos(at, 330, 14);
     s_auto_btn = lv_button_create(dev);
     lv_obj_set_pos(s_auto_btn, 460, 6);
-    lv_obj_set_size(s_auto_btn, 280 + s_dx, 40);
+    /* A board that can't tell whether a battery is fitted asks here (the 7": s_dx = 224 leaves room) */
+    const bool bat_ask = (bsp_info()->caps & BSP_CAP_BATTERY_ASK) && s_dx >= 200;
+    lv_obj_set_size(s_auto_btn, bat_ask ? 280 : 280 + s_dx, 40);
     lv_obj_set_style_bg_color(s_auto_btn, C_BLUE, 0);
     lv_obj_set_style_outline_width(s_auto_btn, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_auto_btn, C_ACCENT, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(s_auto_btn, 3, LV_STATE_FOCUSED);
     s_auto_val = label(s_auto_btn, &lv_font_montserrat_20, C_TEXT, "");
-    lv_obj_set_width(s_auto_val, 260 + s_dx);
+    lv_obj_set_width(s_auto_val, bat_ask ? 260 : 260 + s_dx);
     lv_label_set_long_mode(s_auto_val, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_auto_val, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_auto_val);
     lv_obj_add_event_cb(s_auto_btn, on_auto_click, LV_EVENT_CLICKED, NULL);
     autostart_show();
+    if (bat_ask) {
+        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_BATTERY_FULL " Battery"), 760, 14);
+        s_bat_switch = lv_switch_create(dev);
+        lv_obj_set_pos(s_bat_switch, 760 + 128, 10);
+        lv_obj_set_style_bg_color(s_bat_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_width(s_bat_switch, 3, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_color(s_bat_switch, C_ACCENT, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_pad(s_bat_switch, 6, LV_STATE_FOCUSED);
+        if (s_bat_fitted) lv_obj_add_state(s_bat_switch, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(s_bat_switch, on_bat_switch, LV_EVENT_VALUE_CHANGED, NULL);
+    }
     lv_obj_set_style_bg_color(s_dev_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
     lv_obj_set_style_outline_width(s_dev_switch, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_dev_switch, C_ACCENT, LV_STATE_FOCUSED);
@@ -1905,7 +1938,7 @@ static void refresh_info(void)
     uint64_t total = 0, free_b = 0;
     bool card = !s_sd_busy && bsp_sdcard_mounted() && esp_vfs_fat_info("/sd", &total, &free_b) == ESP_OK;
     char buf[512], batt[48] = "", sdl[64];
-    int mv = bsp_battery_mv();
+    int mv = home_battery_mv();
     bsp_power_t pw;
     if (bsp_power_read(&pw) == ESP_OK)                     /* the whole pack and its current */
         snprintf(batt, sizeof(batt), "   Battery %.2f V %+d mA", pw.pack_mv / 1000.0, pw.ma);
@@ -1916,13 +1949,15 @@ static void refresh_info(void)
     if (bits && card) snprintf(bus, sizeof(bus), "  (%d-bit%s)", bits, ff_sdmmc_bus_fell_back() ? ", 4-bit failed" : "");
     if (card) snprintf(sdl, sizeof(sdl), "%.1f GB free of %.1f GB", free_b / 1e9, total / 1e9);
     else snprintf(sdl, sizeof(sdl), "not mounted");
+    char touch[56] = "", t[40];        /* the touch controller's own resolution tells panel batches apart */
+    if (bsp_touch_describe(t, sizeof(t))) snprintf(touch, sizeof(touch), ",  touch %s", t);
     snprintf(buf, sizeof(buf),
-             "Board         %s\n"
+             "Board         %s%s\n"
              "Launcher      v%s   (app ABI %s, ESP-IDF %s)\n"
              "Memory        %u KB internal free,  %u KB PSRAM free\n"
              "SD card       %s,  %d apps%s%s\n"
              "Input         %s",
-             b->name, LX_LAUNCHER_VERSION, LX_ABI_STRING, esp_get_idf_version(),
+             b->name, touch, LX_LAUNCHER_VERSION, LX_ABI_STRING, esp_get_idf_version(),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              sdl, s_ninstalled, bus, batt, "");
@@ -2191,6 +2226,7 @@ static void settings_focus_list(void)
     focus_add(s_bri_slider);
     focus_add(s_dev_switch);
     focus_add(s_auto_btn);
+    if (s_bat_switch) focus_add(s_bat_switch);
     focus_add(s_map_btn);
     focus_add(s_wifi_btn);
     if (s_bt_btn) focus_add(s_bt_btn);
@@ -2705,7 +2741,7 @@ static void update_status(lv_timer_t *t)
         papp_gamepad_t g;
         pads += lx_input_gamepad(i, &g);
     }
-    int bat = (bsp_info()->caps & BSP_CAP_BATTERY) ? bsp_battery_mv() : -1;
+    int bat = home_battery_mv();
     bsp_power_t pw;
     const bool measured = bsp_power_read(&pw) == ESP_OK;   /* a board that says when it charges (Tab5) */
     if (bat >= BAT_MV_MIN && bat <= BAT_MV_MAX) {           /* a cell is fitted */
@@ -2940,7 +2976,7 @@ static bool c6_offer(void)
 /* The release's C6 firmware, when it is another version than the chip runs and fits this launcher */
 static bool c6_online_wanted(void)
 {
-    const char *v = lx_update_online_c6_version(), *host = lx_c6_host_version();
+    const char *v = lx_update_online_c6_version(), *host = lx_c6_fw_version();
     int a, b, c, d;
     return v[0] && lx_c6_update_supported() && strcmp(v, lx_c6_version()) != 0 &&
            sscanf(v, "%d.%d", &a, &b) == 2 && sscanf(host, "%d.%d", &c, &d) == 2 && a == c && b == d;
@@ -3435,6 +3471,11 @@ static void poll_keys(void)
             focus_move(dx, dy);
         } else if (ok && lv_screen_active() == s_pw_scr && s_pw_mode != PW_WIFI) {
             pw_accept();
+        } else if (ok && s_focused && lv_obj_check_type(s_focused, &lv_switch_class)) {
+            /* a sent CLICKED doesn't toggle an LVGL switch (only a real press does) */
+            if (lv_obj_has_state(s_focused, LV_STATE_CHECKED)) lv_obj_remove_state(s_focused, LV_STATE_CHECKED);
+            else lv_obj_add_state(s_focused, LV_STATE_CHECKED);
+            lv_obj_send_event(s_focused, LV_EVENT_VALUE_CHANGED, NULL);
         } else if (ok && s_focused) {
             lv_obj_send_event(s_focused, LV_EVENT_CLICKED, NULL);
         } else if (menu && s_focused && !s_menu && lv_obj_get_parent(s_focused) == s_grid) {
@@ -3872,6 +3913,7 @@ esp_err_t home_start(void)
         if (nvs_get_u8(h, "volume", &v) == ESP_OK) s_volume = v;
         if (nvs_get_u8(h, "bright", &v) == ESP_OK) s_brightness = v;
         if (nvs_get_u8(h, "devapps", &v) == ESP_OK) s_show_dev = v;
+        if (nvs_get_u8(h, "battery", &v) == ESP_OK) s_bat_fitted = v;
         nvs_close(h);
     }
 

@@ -12,6 +12,19 @@ file(STRINGS "${hosted_dir}/idf_component.yml" hosted_line REGEX "^version:")
 string(REGEX MATCH "[0-9]+" hosted_major "${hosted_line}")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_HOSTED_MAJOR=${hosted_major})
 
+# Bluetooth host on the P4 with the controller on the C6: esp_hosted 2.x enables it per stack
+# (ESP_HOSTED_ENABLE_BT_*), 3.x has one switch (ESP_HOSTED_HOST_FEAT_BT) and the stack is IDF's choice
+if(CONFIG_ESP_HOSTED_HOST_FEAT_BT OR CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID OR CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE)
+    if(CONFIG_BT_BLUEDROID_ENABLED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_BT_BLUEDROID=1)
+        # Realtek RTL8761B(U) USB dongles: firmware sent at start (lx_bt_usb.c), third_party/rtl_bt/README.md
+        target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../third_party/rtl_bt/rtl8761bu_fw.bin" BINARY)
+        target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../third_party/rtl_bt/rtl8761bu_config.bin" BINARY)
+    elseif(CONFIG_BT_NIMBLE_ENABLED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_BT_NIMBLE=1)
+    endif()
+endif()
+
 # Test aid: idf.py -DLX_BT_TESTPAD=1 builds a launcher that poses as a BLE gamepad (lx_bt_testpad.c)
 if(LX_BT_TESTPAD)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_BT_TESTPAD=1)

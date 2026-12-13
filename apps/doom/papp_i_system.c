@@ -45,6 +45,8 @@ static const doom_keymap_t keymap[] = {
     {PAPP_INPUT_Y,      &key_map},
     {PAPP_INPUT_START,  &key_use},
     {PAPP_INPUT_SELECT, &key_weapontoggle},
+    {PAPP_INPUT_L,      &key_strafeleft},      /* the shoulder buttons step sideways, as they do in Quake */
+    {PAPP_INPUT_R,      &key_straferight},
 };
 
 #define NUM_KEYS (sizeof(keymap) / sizeof(keymap[0]))
@@ -89,7 +91,8 @@ int I_GetTimeMS(void)
 
 int I_GetTime(void)
 {
-    return I_GetTimeMS() * TICRATE * realtic_clock_rate / 100000;
+    /* 64-bit: in int, ms * 35 * 100 wraps after ~10 minutes of uptime */
+    return (int)((int64_t)I_GetTimeMS() * TICRATE * realtic_clock_rate / 100000);
 }
 
 void I_uSleep(unsigned long usecs)

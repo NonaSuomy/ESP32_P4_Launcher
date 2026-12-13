@@ -15,6 +15,7 @@
 #include "lx_usbdisk.h"
 #include "lx_net.h"
 #include "home.h"
+#include "crash_report.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -138,6 +139,7 @@ static void sd_retry_task(void *arg)
         ESP_LOGW(TAG, "SD card still not mounted: %s", esp_err_to_name(err));
     }
     ESP_LOGI(TAG, "SD card mounted");
+    crash_report_save();
     vTaskDelete(NULL);
 }
 
@@ -148,6 +150,11 @@ void app_main(void)
         ESP_LOGW(TAG, "before the panic: %u failed allocation(s), last %u bytes caps 0x%x in %s; internal free %u, largest %u",
                  (unsigned)s_failed.n, (unsigned)s_failed.size, (unsigned)s_failed.caps, s_failed.task,
                  (unsigned)s_failed.free_int, (unsigned)s_failed.largest_int);
+    if (s_failed.magic == 0x4641494C) {
+        crash_alloc_t a = { s_failed.n, s_failed.size, s_failed.caps, s_failed.free_int, s_failed.largest_int, "" };
+        memcpy(a.task, s_failed.task, sizeof(a.task));
+        crash_report_note_alloc(&a);
+    }
     memset(&s_failed, 0, sizeof(s_failed));
     crumb_report();
     heap_caps_register_failed_alloc_callback(failed_alloc);
@@ -187,13 +194,15 @@ void app_main(void)
         ESP_LOGW(TAG, "no audio");
 
     crumb("sd");
-    if (bsp_sdcard_mount("/sd") != ESP_OK) {
+    bool sd_ok = bsp_sdcard_mount("/sd") == ESP_OK;
+    if (!sd_ok) {
         ESP_LOGE(TAG, "no SD card — DevLink file commands will fail");
-        xTaskCreate(sd_retry_task, "sd_retry", 4096, NULL, 2, NULL);
+        xTaskCreate(sd_retry_task, "sd_retry", 6144, NULL, 2, NULL);   /* + crash_report_save */
     }
 
     crumb("app_init");
     ESP_ERROR_CHECK(lx_app_init(lx_devlink_app_log, on_app_exit));
+    if (sd_ok) crash_report_save();     /* after lx_app_init: it reads the crash record */
     crumb("input");
     if (lx_input_init(on_system_input) != ESP_OK)
         ESP_LOGE(TAG, "input init failed — DevLink injection only");

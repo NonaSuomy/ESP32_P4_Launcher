@@ -10,7 +10,7 @@
 #include "freertos/semphr.h"
 #include "sdkconfig.h"
 
-#if LX_HOSTED_MAJOR >= 2 && CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER
+#if LX_HOSTED_MAJOR >= 2 && (CONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER || CONFIG_ESP_HOSTED_HOST_FEAT_PEER_DATA)
 #include "esp_hosted.h"
 #define HAVE_PEER_DATA 1
 #endif
