@@ -22,7 +22,7 @@
 #include "sdkconfig.h"
 #include "esp_attr.h"     /* EXT_RAM_BSS_ATTR */
 
-#if CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID
+#if LX_BT_BLUEDROID
 
 #include <stdio.h>
 #include <string.h>
@@ -358,9 +358,14 @@ static void found(esp_bt_gap_cb_param_t *p)
             if (n) snprintf(name, sizeof(name), "%.*s", len, (const char *)n);
         }
     }
-    bool audio = esp_bt_gap_is_valid_cod(cod) &&
+    /* A/V major class with minor 0x12 (Gaming/Toy) = a gamepad with an audio jack
+       (NVIDIA Shield controller), not a speaker */
+    uint32_t major = esp_bt_gap_get_cod_major_dev(cod), minor = (cod >> 2) & 0x3f;
+    bool hid = major == ESP_BT_COD_MAJOR_DEV_PERIPHERAL ||
+               (major == ESP_BT_COD_MAJOR_DEV_AV && minor == 0x12);
+    bool audio = !hid && esp_bt_gap_is_valid_cod(cod) &&
                  ((esp_bt_gap_get_cod_srvc(cod) & ESP_BT_COD_SRVC_RENDERING) ||
-                  esp_bt_gap_get_cod_major_dev(cod) == ESP_BT_COD_MAJOR_DEV_AV);
+                  major == ESP_BT_COD_MAJOR_DEV_AV);
     int n = s_nfound, k;
     for (k = 0; k < n; k++) if (!memcmp(s_found[k].addr, p->disc_res.bda, 6)) break;
     if (k == n) {
@@ -373,7 +378,7 @@ static void found(esp_bt_gap_cb_param_t *p)
     if (rssi != -127) s_found[k].rssi = rssi;
     if (cod) {
         s_found[k].audio = audio;
-        s_found[k].hid = esp_bt_gap_get_cod_major_dev(cod) == ESP_BT_COD_MAJOR_DEV_PERIPHERAL;
+        s_found[k].hid = hid;
     }
 }
 

@@ -1,0 +1,2 @@
+# esp_hosted patches: exact bytes (CRLF on checkout breaks git apply)
+third_party/esp_hosted_patches/*.patch -text

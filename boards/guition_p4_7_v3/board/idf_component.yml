@@ -5,7 +5,11 @@ dependencies:
   # Wi-Fi companion: the ESP32-C6 firmware Guition ships on the JC1060P470C pairs with
   # esp_hosted 2.12 (the versions the ESP32_P4_Internet_Radio project runs on this board)
   espressif/esp_wifi_remote: "1.6.5"
-  espressif/esp_hosted: "2.12.13"
+  # esp_hosted 3.1.0 from third_party/espressif__esp_hosted (tools/fetch_esp_hosted.py, run by launcher/CMakeLists.txt);
+  # the C6 keeps the 2.12.13-lx1 firmware (3.x hosts speak to 0.0.6+ co-processors)
+  espressif/esp_hosted:
+    version: "3.1.0"
+    override_path: "../../../third_party/espressif__esp_hosted"
   # Pulled in by the packages above, pinned too so every build is the same
   espressif/eppp_link: "1.1.6"
   espressif/esp_serial_slave_link: "1.1.2"

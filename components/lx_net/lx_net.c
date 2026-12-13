@@ -53,6 +53,8 @@ static const struct { const char *name, *posix; } k_zones[] = {
     { "Chicago", "CST6CDT,M3.2.0,M11.1.0" },
     { "Denver", "MST7MDT,M3.2.0,M11.1.0" },
     { "Los Angeles", "PST8PDT,M3.2.0,M11.1.0" },
+    /* New zones go at the end: the setting is saved as the index (NVS "tz") */
+    { "Moscow", "MSK-3" },
 };
 #define ZONES ((int)(sizeof(k_zones) / sizeof(k_zones[0])))
 

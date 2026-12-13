@@ -796,7 +796,7 @@ static const papp_iface_hdr_t *const s_registry[] = {
     &lx_if_thrd.hdr,
     &lx_if_ui.hdr,
     &lx_if_net.hdr,
-#if (CONFIG_BT_NIMBLE_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE) || (CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID)
+#if (LX_BT_NIMBLE) || (LX_BT_BLUEDROID)
     &lx_if_ble.hdr,
 #endif
     &lx_if_usbh.hdr,
