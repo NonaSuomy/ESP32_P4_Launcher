@@ -3,7 +3,11 @@ dependencies:
   espressif/esp_lcd_ek79007: "2.0.2"
   # Wi-Fi companion: the ESP32-C6 over SPI full duplex (sdkconfig.board)
   espressif/esp_wifi_remote: "1.6.5"
-  espressif/esp_hosted: "2.12.13"
+  # esp_hosted 3.1.0 from third_party/espressif__esp_hosted (tools/fetch_esp_hosted.py, run by launcher/CMakeLists.txt);
+  # 3.x hosts speak to 0.0.6+ co-processors, so the C6 keeps its firmware
+  espressif/esp_hosted:
+    version: "3.1.0"
+    override_path: "../../../third_party/espressif__esp_hosted"
   # Pulled in by the packages above, pinned too so every build is the same
   espressif/eppp_link: "1.1.6"
   espressif/esp_serial_slave_link: "1.1.2"

@@ -70,7 +70,8 @@ static lx_appstore_app_t *s_cat;        /* LX_APPSTORE_MAX, in PSRAM */
 static int s_ncat;
 static bool s_cat_ok;                   /* the catalogue has been read */
 static bool s_fetching, s_changed;
-static int s_queue[LX_APPSTORE_MAX], s_nqueue;
+static int16_t s_queue[LX_APPSTORE_MAX];   /* catalogue indexes; int16_t: it is in internal RAM */
+static int s_nqueue;
 static int s_doing = -1;                /* catalogue index being installed */
 static char s_status_text[128];
 
@@ -245,7 +246,7 @@ static void install_next(void)
 {
     if (s_doing >= 0 || !s_nqueue) return;
     int i = s_queue[0];
-    memmove(s_queue, s_queue + 1, --s_nqueue * sizeof(int));
+    memmove(s_queue, s_queue + 1, --s_nqueue * sizeof(s_queue[0]));
     const lx_appstore_app_t *a = cat_app(i);
     const item_t *it = item_by_cat(i);
     char papp[160], icon[160], ficon[160] = "";

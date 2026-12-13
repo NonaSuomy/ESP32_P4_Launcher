@@ -43,7 +43,7 @@ static const char *TAG = "lx_appstore";
 
 #define CATALOGUE_URL "https://github.com/giltal/ESP32_P4_Launcher/releases/download/apps/apps.json"
 #define URL_OVERRIDE  "/sd/update/apps_url.txt"
-#define CATALOGUE_MAX (64 * 1024)
+#define CATALOGUE_MAX (256 * 1024)     /* apps.json, read into PSRAM: 56 KB with 79 apps */
 #define CHUNK         8192
 #define MAX_FOLDERS   8
 #define GAMEPADS_FILE "/sd/config/gamepads.txt"

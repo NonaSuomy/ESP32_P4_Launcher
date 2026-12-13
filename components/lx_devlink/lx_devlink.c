@@ -15,6 +15,7 @@
 #include "bsp.h"
 #include "lx_input.h"
 #include "lx_net.h"
+#include "lx_usbdisk.h"
 #include "lx_bt.h"
 #include "lx_c6.h"
 
@@ -344,6 +345,11 @@ static void h_info(uint16_t seq)
     jstr(&j, b->id);
     jcat(&j, ",\"board_name\":");
     jstr(&j, b->name);
+    char touch[40];
+    if (bsp_touch_describe(touch, sizeof(touch))) {
+        jcat(&j, ",\"touch\":");
+        jstr(&j, touch);
+    }
     jcat(&j, ",\"caps\":%lu,\"display\":[%u,%u],\"sd\":%s,\"sd_bits\":%d,\"sd_1bit\":%s,\"uptime_ms\":%lld,"
              "\"free_internal\":%u,\"total_internal\":%u,\"min_internal\":%u,\"largest_fast\":%u,\"free_psram\":%u,\"largest_psram\":%u,\"app_state\":\"%s\",\"app\":",
          (unsigned long)b->caps, b->display_w, b->display_h, bsp_sdcard_mounted() ? "true" : "false",
@@ -368,6 +374,17 @@ static void h_info(uint16_t seq)
     const esp_partition_t *run = esp_ota_get_running_partition();      /* slot size 0x680000 = new layout */
     if (run) jcat(&j, ",\"slot\":\"%s\",\"slot_addr\":%lu,\"slot_size\":%lu", run->label,
                   (unsigned long)run->address, (unsigned long)run->size);
+    lx_usbdisk_info_t usb;                  /* a USB drive at /usb (lx_usbdisk) */
+    lx_usbdisk_info(&usb);
+    jcat(&j, ",\"usb_drive\":{\"present\":%s,\"mounted\":%s,\"high_speed\":%s,\"total\":%llu,\"free\":%llu,\"label\":",
+         usb.present ? "true" : "false", usb.mounted ? "true" : "false", usb.high_speed ? "true" : "false",
+         (unsigned long long)usb.total_bytes, (unsigned long long)usb.free_bytes);
+    jstr(&j, usb.label);
+    jcat(&j, ",\"product\":");
+    jstr(&j, usb.product);
+    jcat(&j, ",\"error\":");
+    jstr(&j, usb.error ? usb.error : "");
+    jcat(&j, "}");
     jcat(&j, ",\"time\":%lld,\"rtc\":%lld,\"reset_reason\":%d}", (long long)time(NULL), (long long)rtc,
          (int)esp_reset_reason());
     reply(DL_INFO, seq, j.buf, j.len);

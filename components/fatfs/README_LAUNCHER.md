@@ -1,6 +1,6 @@
 # fatfs (copy of ESP-IDF v5.5.6 components/fatfs, with exFAT on and a 1-bit SD fallback)
 
-This copy overrides IDF's component (it is in EXTRA_COMPONENT_DIRS) and differs from it in two places.
+This copy overrides IDF's component (it is in EXTRA_COMPONENT_DIRS) and differs from it in three places.
 
 ## exFAT (`src/ffconf.h`)
 
@@ -10,6 +10,17 @@ which come formatted as exFAT, did not mount.
 - `#define FF_FS_EXFAT 1`
 - `FF_USE_LABEL` is 0 or 1 instead of `CONFIG_FATFS_USE_LABEL`, which is undefined when the option is
   off: the exFAT code in ff.c uses it in a C expression, where IDF's own build (exFAT off) never does.
+
+## GPT partition tables (`src/ffconf.h`, `diskio/*.c`)
+
+USB drives partitioned with GPT (as Windows and macOS format larger sticks) did not mount: FatFs reads
+GPT only with 64-bit sector numbers (NonaSuomy, PR #115).
+
+- `#define FF_LBA64 1` (needs exFAT, which is on). `LBA_t` becomes 64-bit; IDF's `ff_diskio_impl_t`
+  still passes 32-bit sector numbers to the drivers, enough for 2 TB with 512-byte sectors.
+- `GET_SECTOR_COUNT` in diskio_sdmmc.c, diskio_wl.c and diskio_rawflash.c writes an `LBA_t`, not a
+  `DWORD`: FatFs reads 64 bits there (only f_mkfs / f_fdisk use it, and the launcher formats nothing,
+  but half a value would make f_mkfs pick a wrong size and GPT).
 
 ## 1-bit fallback (`diskio/diskio_sdmmc.c`, `diskio/diskio_sdmmc.h`)
 

@@ -377,6 +377,8 @@ def unrotate(px, pw, ph, rot):
                 v = px[x * pw + (h - 1 - y)]
             elif rot == 90:
                 v = px[(w - 1 - x) * pw + y]
+            elif rot == 180:
+                v = px[(h - 1 - y) * pw + (w - 1 - x)]
             else:
                 v = px[y * pw + x]
             r, g, b = (v >> 11) & 0x1F, (v >> 5) & 0x3F, v & 0x1F

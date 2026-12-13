@@ -227,7 +227,7 @@ static DRESULT ff_sdmmc_ioctl (BYTE pdrv, BYTE cmd, void* buff)
         case CTRL_SYNC:
             return RES_OK;
         case GET_SECTOR_COUNT:
-            *((DWORD*) buff) = card->csd.capacity;
+            *((LBA_t*) buff) = card->csd.capacity;   /* LBA_t: 64-bit with FF_LBA64 */
             return RES_OK;
         case GET_SECTOR_SIZE:
             *((WORD*) buff) = card->csd.sector_size;

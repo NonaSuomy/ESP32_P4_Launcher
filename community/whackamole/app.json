@@ -1,0 +1,7 @@
+{
+  "author": "michaelblostein",
+  "description": "Whack-a-mole in 3D on the e3d engine: tap the moles in a 5 x 5 board before they duck, 60-second rounds",
+  "category": "games",
+  "license": "MIT",
+  "source": "https://github.com/giltal/ESP32_P4_3D_Engine/tree/main/game/whackamole"
+}

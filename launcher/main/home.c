@@ -36,6 +36,7 @@
 #include "lx_c6.h"
 #include "lx_web.h"
 #include "lx_devlink.h"
+#include "lx_usbdisk.h"
 #include "esp_system.h"
 
 #include <ctype.h>
@@ -88,7 +89,7 @@ static int s_napps;             /* entries in s_apps */
 static int s_apps_cap;          /* entries allocated; grows by APPS_STEP */
 static int s_ninstalled;        /* of them, apps */
 static char s_folder[MAX_NAME + 8];     /* folder on screen, "" = main page */
-static char s_files_app[160];   /* the Files app: opened by the SD card panel, not a tile */
+static char s_files_app[160];   /* also opened by the SD card panel */
 static char s_last[160];        /* last launched .papp */
 
 static lv_display_t *s_disp;
@@ -100,10 +101,29 @@ static lv_obj_t *s_clock, *s_date, *s_sd_free, *s_sd_apps, *s_grid, *s_count, *s
 static lv_obj_t *s_sd_title;     /* "SD Card (4-bit)"; orange "(1-bit)" = 4-bit failed (D1-D3 contact) */
 static lv_obj_t *s_sys_cpu, *s_sys_sram, *s_sys_psram, *s_sys_temp, *s_sys_pads, *s_sys_state;
 static lv_obj_t *s_vol_slider, *s_bri_slider, *s_vol_val, *s_bri_val, *s_info;
+static lv_obj_t *s_eject_btn;    /* Settings: Eject USB, shown while a drive is mounted */
+static lv_obj_t *s_sd_btn, *s_sd_btn_text, *s_off_btn;   /* Settings: Unmount / Mount SD, Shut down */
+static lv_obj_t *s_sd_box, *s_sd_box_text;              /* their dialog */
+static volatile bool s_sd_busy;  /* a task mounts / probes the card: the UI leaves /sd alone */
+static void on_sdmount_click(lv_event_t *ev);
+static void on_off_click(lv_event_t *ev);
+static void sd_btn_show(void);
+static uint32_t s_web_seen;      /* file manager + DevLink changes already on the grid */
+static uint32_t files_changed(void);
 static temperature_sensor_handle_t s_tsens;
 static char s_launch[160];      /* set by a click; launched by the task loop */
 static int s_volume = 60, s_brightness = 100;
 static bool s_show_dev;          /* show PAPP_MF_HIDDEN apps */
+static bool s_bat_fitted;        /* BSP_CAP_BATTERY_ASK boards: Settings says a battery is fitted */
+static lv_obj_t *s_bat_switch;
+
+/* The battery reading, or -1: none, or a board that can't tell and Settings says there's none */
+static int home_battery_mv(void)
+{
+    uint32_t caps = bsp_info()->caps;
+    if (!(caps & BSP_CAP_BATTERY) || ((caps & BSP_CAP_BATTERY_ASK) && !s_bat_fitted)) return -1;
+    return bsp_battery_mv();
+}
 static lv_obj_t *s_dev_switch;
 static lv_obj_t *s_auto_btn, *s_auto_val;     /* Settings: the app started at boot */
 static void on_auto_click(lv_event_t *ev);
@@ -217,8 +237,6 @@ static bool scan_app(const char *dir, const char *parent)
             e->hidden = m.flags & PAPP_MF_HIDDEN;
             if (strcmp(m.id, "tool.files") == 0) {
                 snprintf(s_files_app, sizeof(s_files_app), "%s", e->path);
-                found = true;
-                break;
             }
         } else {
             snprintf(e->name, sizeof(e->name), "%.*s", (int)(n - 5), fe->d_name);
@@ -804,6 +822,9 @@ static lv_obj_t *settings_row(lv_obj_t *parent, int y, const char *title, const 
 static lv_obj_t *s_back;
 static void refresh_info(void);
 static void upd_message(const char *title, const char *text);
+static void on_eject_click(lv_event_t *ev);
+static void settings_focus_list(void);
+static bool upd_box_open(void);
 static void show_settings(void);
 
 /* ── Controller mapping ──────────────────────────────────────── */
@@ -1101,6 +1122,18 @@ static void on_dev_switch(lv_event_t *ev)
         nvs_close(h);
     }
     scan_apps();                /* the grid is rebuilt when Settings closes */
+    refresh_info();
+}
+
+static void on_bat_switch(lv_event_t *ev)
+{
+    s_bat_fitted = lv_obj_has_state(s_bat_switch, LV_STATE_CHECKED);
+    nvs_handle_t h;
+    if (nvs_open("launcher", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "battery", s_bat_fitted);
+        nvs_commit(h);
+        nvs_close(h);
+    }
     refresh_info();
 }
 
@@ -1769,6 +1802,28 @@ static void build_settings(void)
     lv_obj_t *t = label(s_settings, &lv_font_montserrat_28, C_TEXT, "Settings");
     lv_obj_set_pos(t, 92, 26);
 
+    /* top right: SD card unmount / mount, and Shut down */
+    s_off_btn = lv_button_create(s_settings);
+    lv_obj_set_size(s_off_btn, 170, 52);
+    lv_obj_set_pos(s_off_btn, 776 + s_dx - 170, 14);
+    lv_obj_set_style_bg_color(s_off_btn, lv_color_hex(0xB03A3A), 0);
+    lv_obj_set_style_outline_width(s_off_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(s_off_btn, C_ACCENT, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(s_off_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_center(label(s_off_btn, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_POWER " Shut down"));
+    lv_obj_add_event_cb(s_off_btn, on_off_click, LV_EVENT_CLICKED, NULL);
+    s_sd_btn = lv_button_create(s_settings);
+    lv_obj_set_size(s_sd_btn, 190, 52);
+    lv_obj_set_pos(s_sd_btn, 776 + s_dx - 170 - 10 - 190, 14);
+    lv_obj_set_style_bg_color(s_sd_btn, C_BLUE, 0);
+    lv_obj_set_style_outline_width(s_sd_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(s_sd_btn, C_ACCENT, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(s_sd_btn, 3, LV_STATE_FOCUSED);
+    s_sd_btn_text = label(s_sd_btn, &lv_font_montserrat_20, C_TEXT, "");
+    lv_obj_center(s_sd_btn_text);
+    lv_obj_add_event_cb(s_sd_btn, on_sdmount_click, LV_EVENT_CLICKED, NULL);
+    sd_btn_show();
+
     s_vol_slider = settings_row(s_settings, 80, "Volume", LV_SYMBOL_VOLUME_MAX, 0, 100, s_volume, &s_vol_val);
     s_bri_slider = settings_row(s_settings, 150, "Brightness", LV_SYMBOL_IMAGE, 10, 100, s_brightness, &s_bri_val);
 
@@ -1784,18 +1839,31 @@ static void build_settings(void)
     lv_obj_set_pos(at, 330, 14);
     s_auto_btn = lv_button_create(dev);
     lv_obj_set_pos(s_auto_btn, 460, 6);
-    lv_obj_set_size(s_auto_btn, 280 + s_dx, 40);
+    /* A board that can't tell whether a battery is fitted asks here (the 7": s_dx = 224 leaves room) */
+    const bool bat_ask = (bsp_info()->caps & BSP_CAP_BATTERY_ASK) && s_dx >= 200;
+    lv_obj_set_size(s_auto_btn, bat_ask ? 280 : 280 + s_dx, 40);
     lv_obj_set_style_bg_color(s_auto_btn, C_BLUE, 0);
     lv_obj_set_style_outline_width(s_auto_btn, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_auto_btn, C_ACCENT, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_pad(s_auto_btn, 3, LV_STATE_FOCUSED);
     s_auto_val = label(s_auto_btn, &lv_font_montserrat_20, C_TEXT, "");
-    lv_obj_set_width(s_auto_val, 260 + s_dx);
+    lv_obj_set_width(s_auto_val, bat_ask ? 260 : 260 + s_dx);
     lv_label_set_long_mode(s_auto_val, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_auto_val, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_auto_val);
     lv_obj_add_event_cb(s_auto_btn, on_auto_click, LV_EVENT_CLICKED, NULL);
     autostart_show();
+    if (bat_ask) {
+        lv_obj_set_pos(label(dev, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_BATTERY_FULL " Battery"), 760, 14);
+        s_bat_switch = lv_switch_create(dev);
+        lv_obj_set_pos(s_bat_switch, 760 + 128, 10);
+        lv_obj_set_style_bg_color(s_bat_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_outline_width(s_bat_switch, 3, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_color(s_bat_switch, C_ACCENT, LV_STATE_FOCUSED);
+        lv_obj_set_style_outline_pad(s_bat_switch, 6, LV_STATE_FOCUSED);
+        if (s_bat_fitted) lv_obj_add_state(s_bat_switch, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(s_bat_switch, on_bat_switch, LV_EVENT_VALUE_CHANGED, NULL);
+    }
     lv_obj_set_style_bg_color(s_dev_switch, C_BLUE, LV_PART_INDICATOR | LV_STATE_CHECKED);
     lv_obj_set_style_outline_width(s_dev_switch, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_dev_switch, C_ACCENT, LV_STATE_FOCUSED);
@@ -1851,6 +1919,16 @@ static void build_settings(void)
     s_info = label(info, &lv_font_montserrat_14, C_DIM, "");
     lv_obj_set_pos(s_info, 18, 10);
     lv_obj_set_style_text_line_space(s_info, 6, 0);
+    s_eject_btn = lv_button_create(info);
+    lv_obj_set_size(s_eject_btn, 150, 40);
+    lv_obj_align(s_eject_btn, LV_ALIGN_TOP_RIGHT, -10, 8);
+    lv_obj_set_style_bg_color(s_eject_btn, C_BLUE, 0);
+    lv_obj_set_style_outline_width(s_eject_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(s_eject_btn, C_ACCENT, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_pad(s_eject_btn, 3, LV_STATE_FOCUSED);
+    lv_obj_center(label(s_eject_btn, &lv_font_montserrat_16, C_TEXT, LV_SYMBOL_EJECT " Eject USB"));
+    lv_obj_add_event_cb(s_eject_btn, on_eject_click, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
     apply_settings();
 }
 
@@ -1858,9 +1936,9 @@ static void refresh_info(void)
 {
     const bsp_info_t *b = bsp_info();
     uint64_t total = 0, free_b = 0;
-    esp_vfs_fat_info("/sd", &total, &free_b);
-    char buf[512], batt[48] = "";
-    int mv = bsp_battery_mv();
+    bool card = !s_sd_busy && bsp_sdcard_mounted() && esp_vfs_fat_info("/sd", &total, &free_b) == ESP_OK;
+    char buf[512], batt[48] = "", sdl[64];
+    int mv = home_battery_mv();
     bsp_power_t pw;
     if (bsp_power_read(&pw) == ESP_OK)                     /* the whole pack and its current */
         snprintf(batt, sizeof(batt), "   Battery %.2f V %+d mA", pw.pack_mv / 1000.0, pw.ma);
@@ -1868,43 +1946,300 @@ static void refresh_info(void)
     /* the SD bus width: "(1-bit, 4-bit failed)" = the card was moved to 1 bit (D1-D3 contact) */
     char bus[32] = "";
     int bits = ff_sdmmc_bus_width();
-    if (bits) snprintf(bus, sizeof(bus), "  (%d-bit%s)", bits, ff_sdmmc_bus_fell_back() ? ", 4-bit failed" : "");
+    if (bits && card) snprintf(bus, sizeof(bus), "  (%d-bit%s)", bits, ff_sdmmc_bus_fell_back() ? ", 4-bit failed" : "");
+    if (card) snprintf(sdl, sizeof(sdl), "%.1f GB free of %.1f GB", free_b / 1e9, total / 1e9);
+    else snprintf(sdl, sizeof(sdl), "not mounted");
+    char touch[56] = "", t[40];        /* the touch controller's own resolution tells panel batches apart */
+    if (bsp_touch_describe(t, sizeof(t))) snprintf(touch, sizeof(touch), ",  touch %s", t);
     snprintf(buf, sizeof(buf),
-             "Board         %s\n"
+             "Board         %s%s\n"
              "Launcher      v%s   (app ABI %s, ESP-IDF %s)\n"
              "Memory        %u KB internal free,  %u KB PSRAM free\n"
-             "SD card       %.1f GB free of %.1f GB,  %d apps%s%s\n"
+             "SD card       %s,  %d apps%s%s\n"
              "Input         %s",
-             b->name, LX_LAUNCHER_VERSION, LX_ABI_STRING, esp_get_idf_version(),
+             b->name, touch, LX_LAUNCHER_VERSION, LX_ABI_STRING, esp_get_idf_version(),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
-             free_b / 1e9, total / 1e9, s_ninstalled, bus, batt, "");
+             sdl, s_ninstalled, bus, batt, "");
     size_t n = strlen(buf);
     lx_input_describe(buf + n, sizeof(buf) - n);
     if (!buf[n]) snprintf(buf + n, sizeof(buf) - n, "no gamepad or keyboard");
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    n = strlen(buf);
+    if (usb.mounted)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s%s%.1f GB free of %.1f GB,  %s speed",
+                 usb.label[0] ? usb.label : usb.product, usb.label[0] || usb.product[0] ? ",  " : "",
+                 usb.free_bytes / 1e9, usb.total_bytes / 1e9, usb.high_speed ? "high" : "full");
+    else if (usb.present)
+        snprintf(buf + n, sizeof(buf) - n, "\nUSB drive     %s: %s", usb.product[0] ? usb.product : "drive",
+                 usb.error ? usb.error : "mounting");
     lv_label_set_text(s_info, buf);
+    if (usb.mounted == lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) {
+        if (usb.mounted) lv_obj_remove_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN);
+        if (lv_screen_active() == s_settings && !upd_box_open() && !s_sd_box) settings_focus_list();   /* not under a dialog */
+    }
 }
 
-static void show_settings(void)
+static void on_eject_click(lv_event_t *ev)
 {
+    esp_err_t e = lx_usbdisk_eject();
     refresh_info();
-    lv_screen_load(s_settings);
+    upd_message(LV_SYMBOL_EJECT "  USB drive",
+                e == ESP_OK ? "The USB drive can be removed now." : "The USB drive did not answer; it may still be busy.");
+}
+
+/* ── SD card: unmount / mount, and Shut down (Settings, top right) ─────────
+ * Unmount: the web file manager stops, the card is unmounted (FatFS writes through: no open file, nothing
+ * left to write) and its power goes off. Then "Wait for a card" (take it out, put it or another in: mounted
+ * again, back to normal) or "Back to launcher" (no card; the button says Mount SD). Mounting runs on a task
+ * (a missing card takes seconds to fail); while it does, the UI leaves /sd alone (s_sd_busy). */
+
+enum { SDJ_NONE, SDJ_MOUNT, SDJ_WAIT };
+static volatile int s_sd_job;            /* running task: SDJ_MOUNT once, SDJ_WAIT until a card is in */
+static volatile bool s_sd_cancel, s_sd_done;
+static volatile esp_err_t s_sd_result;
+static lv_timer_t *s_sd_timer;
+
+static void sd_btn_show(void)
+{
+    if (!s_sd_btn_text) return;
+    lv_label_set_text(s_sd_btn_text, bsp_sdcard_mounted() ? LV_SYMBOL_EJECT " Unmount SD" : LV_SYMBOL_SD_CARD " Mount SD");
+}
+
+static void sd_task(void *arg)
+{
+    if (s_sd_job == SDJ_MOUNT) {
+        s_sd_result = bsp_sdcard_mount("/sd");
+    } else {
+        /* the card has to be seen out before one counts as put in: until then a card found is still the old one */
+        bool seen_out = false;
+        s_sd_result = ESP_ERR_TIMEOUT;
+        while (!s_sd_cancel) {
+            esp_err_t e = bsp_sdcard_mount("/sd");
+            if (e == ESP_OK && seen_out) { s_sd_result = ESP_OK; break; }
+            if (e == ESP_OK) bsp_sdcard_unmount();
+            else seen_out = true;
+            for (int i = 0; i < 10 && !s_sd_cancel; i++) vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+    s_sd_done = true;
+    vTaskDelete(NULL);
+}
+
+static void sd_start(int job)
+{
+    s_sd_job = job;
+    s_sd_cancel = s_sd_done = false;
+    s_sd_busy = true;
+    if (xTaskCreatePinnedToCore(sd_task, "lx_sdmount", 6144, NULL, 3, NULL, 0) != pdPASS) {
+        s_sd_result = ESP_ERR_NO_MEM;
+        s_sd_done = true;
+    }
+}
+
+static void sd_box_close(void)
+{
+    if (s_sd_box) lv_msgbox_close(s_sd_box);
+    s_sd_box = s_sd_box_text = NULL;
+    s_focused = NULL;
+    sd_btn_show();
+    if (lv_screen_active() == s_settings) {
+        show_settings();
+        focus_set(s_sd_btn);
+    }
+}
+
+/* box with up to two buttons; the first is focused */
+static void sd_box(const char *title, const char *text, const char *b1, lv_event_cb_t cb1, const char *b2, lv_event_cb_t cb2)
+{
+    if (s_sd_box) lv_msgbox_close(s_sd_box);
+    s_sd_box = lv_msgbox_create(NULL);
+    lv_msgbox_add_title(s_sd_box, title);
+    s_sd_box_text = lv_msgbox_add_text(s_sd_box, text);
+    lv_obj_set_width(s_sd_box, 560);
+    if (s_focused) lv_obj_remove_state(s_focused, LV_STATE_FOCUSED);
+    focus_clear_list();
+    lv_obj_t *f = NULL;
+    if (b1) { f = lv_msgbox_add_footer_button(s_sd_box, b1); lv_obj_add_event_cb(f, cb1, LV_EVENT_CLICKED, NULL); focus_add(f); }
+    if (b2) { lv_obj_t *o = lv_msgbox_add_footer_button(s_sd_box, b2); lv_obj_add_event_cb(o, cb2, LV_EVENT_CLICKED, NULL); focus_add(o); }
+    if (f) focus_set(f);
+}
+
+static void on_sd_box_ok(lv_event_t *ev) { sd_box_close(); }
+
+static void on_sd_back(lv_event_t *ev)          /* Back to launcher: no card */
+{
+    if (s_sd_job == SDJ_WAIT && !s_sd_done) {
+        s_sd_cancel = true;                     /* the timer closes the box once the task has stopped */
+        lv_label_set_text(s_sd_box_text, "Stopping...");
+        return;
+    }
+    sd_box_close();
+}
+
+static void sd_tick(lv_timer_t *t)
+{
+    if (!s_sd_done) return;
+    lv_timer_delete(s_sd_timer);
+    s_sd_timer = NULL;
+    int job = s_sd_job;
+    s_sd_job = SDJ_NONE;
+    s_sd_busy = false;
+    refresh_info();
+    sd_btn_show();
+    if (s_sd_result == ESP_OK) {
+        ESP_LOGI(TAG, "SD card mounted again");
+        s_web_seen = files_changed() + 1;       /* rescan the apps when home shows (another card, maybe) */
+        sd_box(LV_SYMBOL_SD_CARD "  SD card", "The SD card is mounted.", "OK", on_sd_box_ok, NULL, NULL);
+    } else if (job == SDJ_WAIT && s_sd_cancel) {
+        sd_box_close();                         /* Back to launcher */
+    } else {
+        sd_box(LV_SYMBOL_WARNING "  SD card", "No SD card found. Check that it is in all the way.",
+               "OK", on_sd_box_ok, NULL, NULL);
+    }
+}
+
+static void sd_job_ui(int job)
+{
+    sd_start(job);
+    s_sd_timer = lv_timer_create(sd_tick, 200, NULL);
+}
+
+static void on_sd_wait(lv_event_t *ev)
+{
+    sd_box(LV_SYMBOL_SD_CARD "  SD card", "Waiting for the SD card...\nTake it out and put it (or another one) in.",
+           "Back to launcher", on_sd_back, NULL, NULL);
+    sd_job_ui(SDJ_WAIT);
+}
+
+/* everything that may write to /sd stops; true when the card is unmounted */
+static bool sd_unmount_now(void)
+{
+    if (lx_web_running()) lx_web_stop();
+    esp_err_t e = bsp_sdcard_unmount();
+    s_web_seen = files_changed() + 1;           /* no apps on home until a card is back */
+    refresh_info();
+    sd_btn_show();
+    return e == ESP_OK && !bsp_sdcard_mounted();
+}
+
+static void on_sdmount_click(lv_event_t *ev)
+{
+    if (s_sd_job != SDJ_NONE) return;
+    if (!bsp_sdcard_mounted()) {
+        sd_box(LV_SYMBOL_SD_CARD "  SD card", "Mounting the SD card...", NULL, NULL, NULL, NULL);
+        sd_job_ui(SDJ_MOUNT);
+        return;
+    }
+    if (!sd_unmount_now()) {
+        sd_box(LV_SYMBOL_WARNING "  SD card", "The SD card could not be unmounted.", "OK", on_sd_box_ok, NULL, NULL);
+        return;
+    }
+    sd_box(LV_SYMBOL_SD_CARD "  SD card", "The SD card can be removed now.",
+           "Wait for a card", on_sd_wait, "Back to launcher", on_sd_back);
+}
+
+/* Shut down: drives closed, then the board cuts its power (Tab5 on battery) or the user does */
+static lv_obj_t *s_off_scr;
+
+static void on_off_restart(lv_event_t *ev) { esp_restart(); }
+
+static void off_tick(lv_timer_t *t)
+{
+    static bool dark;
+    uint32_t idle = lv_display_get_inactive_time(NULL);
+    if (!dark && idle > 60000) { bsp_display_backlight(0); dark = true; }        /* screen off after a minute */
+    else if (dark && idle < 1000) { bsp_display_backlight(s_brightness); dark = false; }
+}
+
+static void on_off_go(lv_event_t *ev)
+{
+    if (s_sd_box) lv_msgbox_close(s_sd_box);
+    s_sd_box = s_sd_box_text = NULL;
+    sd_box(LV_SYMBOL_POWER "  Shut down", "Closing the SD card and USB drive...", NULL, NULL, NULL, NULL);
+    lv_refr_now(s_disp);
+    lx_audio_master_volume(0);
+    if (lx_web_running()) lx_web_stop();
+    lx_usbdisk_info_t usb;
+    lx_usbdisk_info(&usb);
+    if (usb.mounted) lx_usbdisk_eject();
+    bsp_sdcard_unmount();
+    ESP_LOGI(TAG, "shut down: drives closed");
+    lv_msgbox_close(s_sd_box);
+    s_sd_box = s_sd_box_text = NULL;
+
+    s_off_scr = lv_obj_create(NULL);
+    lv_obj_remove_flag(s_off_scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(s_off_scr, lv_color_hex(0x000000), 0);
+    lv_obj_t *t = label(s_off_scr, &lv_font_montserrat_28, C_TEXT, LV_SYMBOL_POWER "  Shutting down");
+    lv_obj_align(t, LV_ALIGN_CENTER, 0, -80);
+    s_sd_box_text = label(s_off_scr, &lv_font_montserrat_20, C_DIM, "");
+    lv_obj_set_style_text_align(s_sd_box_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_sd_box_text, LV_ALIGN_CENTER, 0, 0);
+    lv_screen_load(s_off_scr);
+    lv_refr_now(s_disp);
+
+    esp_err_t e = bsp_power_off();              /* returns when the board can't, or runs from USB */
+    ESP_LOGI(TAG, "shut down: power off %s", esp_err_to_name(e));
+    lv_label_set_text(t, LV_SYMBOL_OK "  Safe to switch off");
+    lv_obj_align(t, LV_ALIGN_CENTER, 0, -80);
+    lv_label_set_text(s_sd_box_text,
+                      e == ESP_ERR_NOT_SUPPORTED
+                          ? "The SD card and USB drive are closed.\nSwitch the board off now (a power button may need\na long press, about 10 s) or unplug it."
+                          : "The SD card and USB drive are closed.\nThe board still has power (USB): unplug it.");
+    lv_obj_align(s_sd_box_text, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_t *r = lv_button_create(s_off_scr);
+    lv_obj_set_size(r, 200, 52);
+    lv_obj_align(r, LV_ALIGN_CENTER, 0, 110);
+    lv_obj_set_style_bg_color(r, C_BLUE, 0);
+    lv_obj_set_style_outline_width(r, 3, LV_STATE_FOCUSED);
+    lv_obj_set_style_outline_color(r, C_ACCENT, LV_STATE_FOCUSED);
+    lv_obj_center(label(r, &lv_font_montserrat_20, C_TEXT, LV_SYMBOL_REFRESH " Restart"));
+    lv_obj_add_event_cb(r, on_off_restart, LV_EVENT_CLICKED, NULL);
+    focus_clear_list();
+    focus_add(r);
+    focus_set(r);
+    s_sd_box_text = NULL;
+    lv_timer_create(off_tick, 500, NULL);
+}
+
+static void on_off_click(lv_event_t *ev)
+{
+    if (s_sd_job != SDJ_NONE) return;
+    sd_box(LV_SYMBOL_POWER "  Shut down", "Turn the board off? The SD card and USB drive are closed first.",
+           "Cancel", on_sd_box_ok, "Shut down", on_off_go);
+}
+
+static void settings_focus_list(void)
+{
     focus_clear_list();
     focus_add(s_back);
     focus_add(s_vol_slider);
     focus_add(s_bri_slider);
     focus_add(s_dev_switch);
     focus_add(s_auto_btn);
+    if (s_bat_switch) focus_add(s_bat_switch);
     focus_add(s_map_btn);
     focus_add(s_wifi_btn);
     if (s_bt_btn) focus_add(s_bt_btn);
     focus_add(s_update_btn);
+    if (!lv_obj_has_flag(s_eject_btn, LV_OBJ_FLAG_HIDDEN)) focus_add(s_eject_btn);
+    focus_add(s_sd_btn);
+    focus_add(s_off_btn);
+}
+
+static void show_settings(void)
+{
+    refresh_info();
+    lv_screen_load(s_settings);
+    settings_focus_list();
     for (int i = 0; i < s_nfocus; i++)      /* back from Wi-Fi or a dialog: no ring left on the old one */
         lv_obj_remove_state(s_focusable[i], LV_STATE_FOCUSED);
     focus_set(s_vol_slider);
 }
 
-static uint32_t s_web_seen;     /* file manager + DevLink changes already on the grid */
 
 /* App files changed from outside: web file manager or DevLink (papp_dev put/rm/mv) */
 static uint32_t files_changed(void)
@@ -2347,20 +2682,36 @@ static void update_status(lv_timer_t *t)
         lv_label_set_text(s_date, "Clock not set");
     }
 
+    static uint32_t usb_gen;                                   /* a USB drive came or went: now */
+    if (lx_usbdisk_generation() != usb_gen) {
+        usb_gen = lx_usbdisk_generation();
+        tick = 0;
+    }
     if (tick++ % 10 == 0) {
         uint64_t total = 0, free_b = 0;
         static bool had_card = true;
-        bool card = bsp_sdcard_mounted();
-        if (card && !had_card && lv_screen_active() == s_home) refresh_home();    /* inserted after boot */
+        bool card = !s_sd_busy && bsp_sdcard_mounted();
+        if (card != had_card && lv_screen_active() == s_home) refresh_home();    /* inserted after boot / unmounted */
         had_card = card;
-        if (esp_vfs_fat_info("/sd", &total, &free_b) == ESP_OK) {
+        if (!s_sd_busy && card && esp_vfs_fat_info("/sd", &total, &free_b) == ESP_OK) {
             snprintf(buf, sizeof(buf), "%.1f GB free", free_b / 1e9);
             lv_label_set_text(s_sd_free, buf);
         } else {
             lv_label_set_text(s_sd_free, "not mounted");
         }
         snprintf(buf, sizeof(buf), "%d app%s installed", s_ninstalled, s_ninstalled == 1 ? "" : "s");
+        lv_color_t col = C_DIM;
+        lx_usbdisk_info_t usb;                                 /* a USB drive: its line instead */
+        lx_usbdisk_info(&usb);
+        if (usb.mounted) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %.1f GB free", usb.free_bytes / 1e9);
+            col = C_GREEN;
+        } else if (usb.present && usb.error) {
+            snprintf(buf, sizeof(buf), LV_SYMBOL_USB " %s", usb.error);
+            col = C_ORANGE;
+        }
         lv_label_set_text(s_sd_apps, buf);
+        lv_obj_set_style_text_color(s_sd_apps, col, 0);
         int bits = card ? ff_sdmmc_bus_width() : 0;
         if (bits) snprintf(buf, sizeof(buf), "SD Card (%d-bit)", bits);
         else snprintf(buf, sizeof(buf), "SD Card");
@@ -2384,7 +2735,7 @@ static void update_status(lv_timer_t *t)
         papp_gamepad_t g;
         pads += lx_input_gamepad(i, &g);
     }
-    int bat = (bsp_info()->caps & BSP_CAP_BATTERY) ? bsp_battery_mv() : -1;
+    int bat = home_battery_mv();
     bsp_power_t pw;
     const bool measured = bsp_power_read(&pw) == ESP_OK;   /* a board that says when it charges (Tab5) */
     if (bat >= BAT_MV_MIN && bat <= BAT_MV_MAX) {           /* a cell is fitted */
@@ -2461,6 +2812,8 @@ static void show_crash_notice(void)
 
 static lv_obj_t *s_upd_box, *s_upd_text;
 static volatile bool s_upd_go;
+
+static bool upd_box_open(void) { return s_upd_box != NULL; }
 
 static void upd_close(void)
 {
@@ -2617,7 +2970,7 @@ static bool c6_offer(void)
 /* The release's C6 firmware, when it is another version than the chip runs and fits this launcher */
 static bool c6_online_wanted(void)
 {
-    const char *v = lx_update_online_c6_version(), *host = lx_c6_host_version();
+    const char *v = lx_update_online_c6_version(), *host = lx_c6_fw_version();
     int a, b, c, d;
     return v[0] && lx_c6_update_supported() && strcmp(v, lx_c6_version()) != 0 &&
            sscanf(v, "%d.%d", &a, &b) == 2 && sscanf(host, "%d.%d", &c, &d) == 2 && a == c && b == d;
@@ -2733,17 +3086,17 @@ static void upd_online_tick(void)
     }
 }
 
-static void upd_offer(void)
+static void upd_offer(bool boot)
 {
     char ver[32], text[128];
-    if (lx_update_rolled_back()) {
+    if (boot && lx_update_rolled_back()) {
         upd_message(LV_SYMBOL_WARNING "  Update failed",
                     "The new launcher did not start, so the previous version was restored.");
         return;
     }
     if (!lx_update_available(ver, sizeof(ver))) return;
-    snprintf(text, sizeof(text), "Install launcher %s from the SD card?\nThis version: %s",
-             ver, LX_LAUNCHER_VERSION);
+    snprintf(text, sizeof(text), "Install launcher %s from the %s?\nThis version: %s",
+             ver, lx_update_source(), LX_LAUNCHER_VERSION);
     s_upd_box = lv_msgbox_create(NULL);
     lv_msgbox_add_title(s_upd_box, LV_SYMBOL_DOWNLOAD "  Launcher update");
     s_upd_text = lv_msgbox_add_text(s_upd_box, text);
@@ -3112,6 +3465,11 @@ static void poll_keys(void)
             focus_move(dx, dy);
         } else if (ok && lv_screen_active() == s_pw_scr && s_pw_mode != PW_WIFI) {
             pw_accept();
+        } else if (ok && s_focused && lv_obj_check_type(s_focused, &lv_switch_class)) {
+            /* a sent CLICKED doesn't toggle an LVGL switch (only a real press does) */
+            if (lv_obj_has_state(s_focused, LV_STATE_CHECKED)) lv_obj_remove_state(s_focused, LV_STATE_CHECKED);
+            else lv_obj_add_state(s_focused, LV_STATE_CHECKED);
+            lv_obj_send_event(s_focused, LV_EVENT_VALUE_CHANGED, NULL);
         } else if (ok && s_focused) {
             lv_obj_send_event(s_focused, LV_EVENT_CLICKED, NULL);
         } else if (menu && s_focused && !s_menu && lv_obj_get_parent(s_focused) == s_grid) {
@@ -3484,7 +3842,15 @@ static void home_task(void *arg)
         }
         if (confirmed && !offered && !s_crash_box) {
             offered = true;
-            upd_offer();
+            upd_offer(true);
+        }
+        static uint32_t usb_offered;        /* a USB drive plugged in later: its /usb/update/launcher.bin */
+        if (offered && lx_usbdisk_generation() != usb_offered && !s_upd_box && !s_crash_box &&
+            lv_screen_active() == s_home) {
+            usb_offered = lx_usbdisk_generation();
+            lx_usbdisk_info_t usb;
+            lx_usbdisk_info(&usb);
+            if (usb.mounted) upd_offer(false);
         }
         dim_tick();
         screenshot_tick();
@@ -3541,6 +3907,7 @@ esp_err_t home_start(void)
         if (nvs_get_u8(h, "volume", &v) == ESP_OK) s_volume = v;
         if (nvs_get_u8(h, "bright", &v) == ESP_OK) s_brightness = v;
         if (nvs_get_u8(h, "devapps", &v) == ESP_OK) s_show_dev = v;
+        if (nvs_get_u8(h, "battery", &v) == ESP_OK) s_bat_fitted = v;
         nvs_close(h);
     }
 

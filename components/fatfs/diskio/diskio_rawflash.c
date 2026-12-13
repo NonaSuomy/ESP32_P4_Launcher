@@ -98,7 +98,7 @@ static DRESULT ff_raw_ioctl (BYTE pdrv, BYTE cmd, void *buff)
         case CTRL_SYNC:
             return RES_OK;
         case GET_SECTOR_COUNT:
-            *((DWORD *) buff) = s_sectors_count[pdrv];
+            *((LBA_t *) buff) = s_sectors_count[pdrv];   /* LBA_t: 64-bit with FF_LBA64 */
             return RES_OK;
         case GET_SECTOR_SIZE:
             *((WORD *) buff) = s_sector_size[pdrv];

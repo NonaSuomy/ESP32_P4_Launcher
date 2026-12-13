@@ -209,7 +209,7 @@ typedef struct {
 /* ── FS interface ───────────────────────────────────────────────────────── */
 
 #define PAPP_IF_FS        PAPP_FOURCC('F', 'S', ' ', ' ')
-#define PAPP_IF_FS_VER    2      /* v2: stat, rename, rmdir, directories */
+#define PAPP_IF_FS_VER    3      /* v2: stat, rename, rmdir, directories; v3: filesystem space */
 
 typedef struct papp_file papp_file_t;
 typedef struct papp_dir  papp_dir_t;
@@ -247,6 +247,8 @@ typedef struct {
     papp_dir_t *(*opendir)(const char *path);            /* NULL: missing / no slot */
     int     (*readdir)(papp_dir_t *d, papp_dirent_t *out);   /* 1 an entry, 0 the end ("." and ".." left out) */
     void    (*closedir)(papp_dir_t *d);
+    /* v3. 0 on success; paths are mount points such as "/sd" or "/usb". */
+    int     (*space)(const char *path, uint64_t *total_bytes, uint64_t *free_bytes);
 } papp_if_fs_t;
 
 /* ── DISP interface ─────────────────────────────────────────────────────── */
@@ -1067,7 +1069,7 @@ typedef struct {
  * the app leaves open are closed when it exits. The port runs at full speed (12 Mbit/s). */
 
 #define PAPP_IF_USBH      PAPP_FOURCC('U', 'S', 'B', 'H')
-#define PAPP_IF_USBH_VER  1
+#define PAPP_IF_USBH_VER  2      /* v2: selective endpoint claims */
 
 #define PAPP_USBH_MAX_DEVS 4             /* open at once                                */
 
@@ -1105,6 +1107,9 @@ typedef struct {
      * The device's halt is the app's to clear (CLEAR_FEATURE through control). */
     int   (*clear_halt)(papp_usb_dev_t *d, uint8_t ep);
     bool  (*gone)(papp_usb_dev_t *d);                      /* unplugged since it was opened  */
+    /* Claims one endpoint at a time, allowing channel-limited hosts to skip unused endpoints.
+     * May be called repeatedly for different endpoints on the same interface/alternate setting. */
+    int   (*claim_endpoint)(papp_usb_dev_t *d, uint8_t interface, uint8_t alt, uint8_t ep);
 } papp_if_usbh_t;
 
 /* ── PWR interface ──────────────────────────────────────────────────────── */

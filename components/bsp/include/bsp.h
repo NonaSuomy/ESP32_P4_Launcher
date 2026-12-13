@@ -31,6 +31,8 @@ extern "C" {
 #define BSP_CAP_CHARGE    (1u << 10)  /* the board can turn its battery's charging on and off: bsp_set_charge */
 #define BSP_CAP_CAMERA    (1u << 11)  /* a camera may be fitted: bsp_camera_init tells whether it answers */
 #define BSP_CAP_MIC       (1u << 12)  /* a microphone: bsp_audio_in_* */
+#define BSP_CAP_BATTERY_ASK (1u << 13) /* bsp_battery_mv can't tell an empty connector from a full cell: the
+                                         launcher shows the battery only when Settings says one is fitted */
 
 typedef struct {
     const char *id;            /* "guition_p4_43"                       */
@@ -41,7 +43,8 @@ typedef struct {
     uint16_t    display_rot;   /* how landscape content maps onto the panel:
                                   0 = as is, 90 / 270 = panel is portrait; a landscape
                                   pixel (x, y) lands at panel (y, W-1-x) for 90 and
-                                  (H-1-y, x) for 270, W x H = landscape size */
+                                  (H-1-y, x) for 270, W x H = landscape size;
+                                  180 = landscape panel mounted upside down: (W-1-x, H-1-y) */
 } bsp_info_t;
 
 /* Early board init (power rails, shared buses). Call once at boot. */
@@ -52,6 +55,9 @@ const bsp_info_t *bsp_info(void);
 /* Mount the SD card FAT filesystem at mount_point (e.g. "/sd"). */
 esp_err_t bsp_sdcard_mount(const char *mount_point);
 bool      bsp_sdcard_mounted(void);
+/* Unmount the card (open files must be closed first) and turn its power off, so it can be taken out;
+ * bsp_sdcard_mount mounts it again. The SDMMC host stays up (the C6 may share it). */
+esp_err_t bsp_sdcard_unmount(void);
 
 /* ── Display ───────────────────────────────────────────────────────────────
  * The panel scans out one of bsp_display_fb_count() RGB565 framebuffers
@@ -88,6 +94,9 @@ typedef struct {
 
 esp_err_t bsp_touch_init(void);
 int       bsp_touch_read(bsp_touch_point_t *pts, int max);   /* -> points down, <0 on error */
+/* What the touch controller says about itself, for Settings and DevLink info, e.g. "GT911 800x480, config v99"
+ * (the resolution in its own configuration: it tells panel batches apart). False when there is none. */
+bool      bsp_touch_describe(char *buf, size_t len);
 
 /* ── Audio ─────────────────────────────────────────────────────────────────
  * The codec runs at one fixed rate (bsp_audio_rate()), 16-bit stereo, set up
@@ -176,6 +185,9 @@ typedef struct {
 } bsp_power_t;
 esp_err_t bsp_power_read(bsp_power_t *out);
 esp_err_t bsp_set_charge(bool on);
+/* Switch the board off, if it can do that itself (Tab5: the power chip's off pulse). Returns only when it
+ * could not: ESP_ERR_NOT_SUPPORTED (the launcher's weak version) or it is still powered (from USB). */
+esp_err_t bsp_power_off(void);
 
 /* ── Camera (boards with BSP_CAP_CAMERA) ─────────────────────────────────────
  * A MIPI-CSI sensor through the ISP. bsp_camera_init sets it up the first time (slow: probes the sensor,

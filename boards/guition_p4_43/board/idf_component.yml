@@ -5,7 +5,11 @@ dependencies:
   # Wi-Fi companion: esp_hosted 2.12, as on the 7" (it still talks to the 2.0 firmware these boards
   # shipped with; Settings > Update then installs the matching C6 firmware from the card)
   espressif/esp_wifi_remote: "1.6.5"
-  espressif/esp_hosted: "2.12.13"
+  # esp_hosted 3.1.0 from third_party/espressif__esp_hosted (tools/fetch_esp_hosted.py, run by launcher/CMakeLists.txt);
+  # the C6 keeps the 2.12.13-lx1 firmware (3.x hosts speak to 0.0.6+ co-processors)
+  espressif/esp_hosted:
+    version: "3.1.0"
+    override_path: "../../../third_party/espressif__esp_hosted"
   # Pulled in by the packages above, pinned too so every build is the same
   espressif/eppp_link: "1.1.6"
   espressif/esp_serial_slave_link: "1.1.2"

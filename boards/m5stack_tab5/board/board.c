@@ -3,6 +3,7 @@
  * Shared I2C bus, the two I/O expanders that switch the board's power rails,
  * SD card and board info here; display, touch, audio and RTC in their own files.
  */
+#include <stdio.h>
 #include "board_internal.h"
 #include "esp_bit_defs.h"
 #include "board_pins.h"
@@ -29,7 +30,11 @@ static bsp_info_t s_info = {
 };
 
 static bool s_sd_mounted;
+static sdmmc_card_t *s_sd_card;          /* for bsp_sdcard_unmount */
+static sd_pwr_ctrl_handle_t s_sd_pwr;
+static char s_sd_mp[16];
 static i2c_master_bus_handle_t s_i2c;
+static i2c_master_dev_handle_t s_iox2;   /* bsp_power_off */
 
 /* PI4IOE5V6408 registers */
 #define IOX_RESET     0x01
@@ -63,6 +68,7 @@ static void expanders_init(void)
         ESP_LOGE(TAG, "I/O expanders missing: no display, sound, Wi-Fi or USB power");
         return;
     }
+    s_iox2 = x2;
     /* IOX1: P1 speaker amp on; P4 is the LCD reset, which takes no 3.3 V push-pull: drive it
      * low for 10 ms, then release it as an input with pull-up */
     iox_set(x1, IOX_RESET, 0xFF);
@@ -189,6 +195,9 @@ esp_err_t bsp_sdcard_mount(const char *mount_point)
             ESP_LOGI(TAG, "SD mounted at %s (%s, %llu MB)", mount_point, card->cid.name,
                      ((uint64_t)card->csd.capacity * card->csd.sector_size) >> 20);
             s_sd_mounted = true;
+            s_sd_card = card;
+            s_sd_pwr = pwr;
+            snprintf(s_sd_mp, sizeof(s_sd_mp), "%s", mount_point);
             board_set_cap(BSP_CAP_SDCARD);
             return ESP_OK;
         }
@@ -206,9 +215,43 @@ esp_err_t bsp_sdcard_mount(const char *mount_point)
     return err;
 }
 
+/* IOX2 P4 = PWROFF_PULSE (M5Stack's Tab5 schematic): pulses tell the power chip to cut the battery.
+ * From USB the board stays on, and this returns. */
+esp_err_t bsp_power_off(void)
+{
+    if (!s_iox2) return ESP_ERR_NOT_SUPPORTED;
+    uint8_t r = IOX_OUT, o = 0;
+    if (i2c_master_transmit_receive(s_iox2, &r, 1, &o, 1, 50) != ESP_OK) return ESP_FAIL;
+    for (int i = 0; i < 5; i++) {
+        iox_set(s_iox2, IOX_OUT, o | (1u << 4));
+        vTaskDelay(pdMS_TO_TICKS(100));
+        iox_set(s_iox2, IOX_OUT, o & ~(1u << 4));
+        vTaskDelay(pdMS_TO_TICKS(400));
+    }
+    return ESP_FAIL;
+}
+
 bool bsp_sdcard_mounted(void)
 {
     return s_sd_mounted;
+}
+
+/* The SDMMC host stays up: the C6 may be on its other slot (SDIO). Only the card goes. */
+static esp_err_t sd_host_keep(void) { return ESP_OK; }
+
+esp_err_t bsp_sdcard_unmount(void)
+{
+    if (!s_sd_mounted) return ESP_OK;
+    s_sd_card->host.flags &= ~SDMMC_HOST_FLAG_DEINIT_ARG;
+    s_sd_card->host.deinit = sd_host_keep;
+    esp_err_t err = esp_vfs_fat_sdcard_unmount(s_sd_mp, s_sd_card);
+    if (err != ESP_OK) ESP_LOGW(TAG, "SD unmount: %s", esp_err_to_name(err));
+    s_sd_card = NULL;
+    s_sd_mounted = false;
+    if (s_sd_pwr) sd_pwr_ctrl_del_on_chip_ldo(s_sd_pwr);    /* card power off; the next mount turns it on */
+    s_sd_pwr = NULL;
+    ESP_LOGI(TAG, "SD unmounted");
+    return err;
 }
 
 /* Pins for apps (IRQ interface), from M5Stack's schematic: the M5-Bus on the back (SPI 5/18/19, Port B

@@ -32,7 +32,8 @@ static const char PAGE[] =
 "body{font:16px system-ui;margin:0;background:#0b1630;color:#fff}main{max-width:760px;margin:auto;padding:16px}"
 "a{color:#3bc9f5;text-decoration:none}li{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #24406e}"
 "li a:first-child{flex:1;word-break:break-all}ul{list-style:none;padding:0}button,input{font:inherit;padding:6px 10px}"
-"small{color:#8fa3bf}</style></head><body><main><h1>P4 Launcher files</h1><p id=path></p>"
+"small{color:#8fa3bf}</style></head><body><main><h1>P4 Launcher files</h1>"
+"<p><button onclick=\"ls('/sd')\">SD card</button> <button onclick=\"ls('/usb')\">USB drive</button></p><p id=path></p>"
 "<p><input type=file id=f multiple> <button onclick=up()>Upload</button> <button onclick=md()>New folder</button></p>"
 "<p id=st></p><ul id=l></ul></main><script>"
 "let pin=prompt('PIN shown on the Wi-Fi screen')||'',cwd='/sd';"
@@ -40,7 +41,7 @@ static const char PAGE[] =
 "const st=t=>document.getElementById('st').textContent=t;"
 "async function ls(p){const r=await fetch(q('ls',p));if(!r.ok){st('Error: '+await r.text());return}"
 "cwd=p;document.getElementById('path').textContent=p;const u=document.getElementById('l');u.textContent='';"
-"if(p!='/sd')add('..',1,0,p.slice(0,p.lastIndexOf('/')));"
+"if(p!='/sd'&&p!='/usb')add('..',1,0,p.slice(0,p.lastIndexOf('/')));"
 "for(const e of await r.json())add(e.n,e.d,e.s,p+'/'+e.n)}"
 "function add(n,d,s,p){const li=document.createElement('li'),a=document.createElement('a');a.textContent=d?n+'/':n;"
 "a.href=d?'#':q('get',p);if(d)a.onclick=()=>{ls(p);return false};else a.download=n;li.append(a);"
@@ -88,7 +89,14 @@ static void url_decode(char *s)
     *o = 0;
 }
 
-/* The PIN and a path inside /sd; on failure the reply is already sent */
+/* A path on the SD card or on a USB drive (lx_usbdisk) */
+static bool root_ok(const char *path, const char *root)
+{
+    size_t n = strlen(root);
+    return strncmp(path, root, n) == 0 && (path[n] == 0 || path[n] == '/');
+}
+
+/* The PIN and a path inside /sd or /usb; on failure the reply is already sent */
 static bool get_path(httpd_req_t *r, char *path)
 {
     char q[PATH_MAX_LEN * 3 + 32], pin[8] = "";
@@ -102,8 +110,8 @@ static bool get_path(httpd_req_t *r, char *path)
         return false;
     }
     url_decode(path);
-    if (strncmp(path, "/sd", 3) != 0 || (path[3] && path[3] != '/') || strstr(path, "..")) {
-        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Outside the SD card");
+    if (!(root_ok(path, "/sd") || root_ok(path, "/usb")) || strstr(path, "..")) {
+        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Outside the SD card and the USB drive");
         return false;
     }
     return true;
@@ -114,7 +122,8 @@ static esp_err_t api_ls(httpd_req_t *r)
     char path[PATH_MAX_LEN], full[PATH_MAX_LEN + 260], esc[520];
     if (!get_path(r, path)) return ESP_OK;
     DIR *d = opendir(path);
-    if (!d) return httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, "No such folder");
+    if (!d) return httpd_resp_send_err(r, HTTPD_404_NOT_FOUND,
+                                       root_ok(path, "/usb") ? "No USB drive, or no such folder" : "No such folder");
     httpd_resp_set_type(r, "application/json");
     httpd_resp_sendstr_chunk(r, "[");
     struct dirent *e;
@@ -205,7 +214,7 @@ static esp_err_t api_rm(httpd_req_t *r)
 {
     char path[PATH_MAX_LEN];
     if (!get_path(r, path)) return ESP_OK;
-    if (strcmp(path, "/sd") == 0 || (remove(path) != 0 && rmdir(path) != 0))
+    if (strcmp(path, "/sd") == 0 || strcmp(path, "/usb") == 0 || (remove(path) != 0 && rmdir(path) != 0))
         return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot delete it (a folder must be empty)");
     ESP_LOGI(TAG, "deleted %s", path);
     s_changes++;

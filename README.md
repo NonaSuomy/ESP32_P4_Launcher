@@ -114,6 +114,10 @@ Think of a `.papp` as a **DLL with a `main()`**:
 
 Two rules keep this portable: apps only see the ABI, and the launcher core only sees `bsp.h`.
 
+For an illustrated walk-through of the whole concept, see [docs/papp_concept.html](docs/papp_concept.html). It
+covers the `.papp` file, how it is loaded, relocated and linked, the interfaces, teardown, the SDK, DevLink and the
+Store, with diagrams. GitHub shows HTML as source, so download the file and open it in a browser.
+
 ## What's included
 
 **Launcher**
@@ -204,8 +208,9 @@ from the same SD card. Which boards can be added, and how: [docs/BOARD_SUPPORT.m
 | Storage | microSD | microSD | microSD |
 | Input | USB host for gamepads and keyboards, optional GPIO button pad, battery pin | USB host for gamepads and keyboards | USB host for gamepads and keyboards |
 
-Community boards, tested by their owners: the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (`waveshare_p4_35`), and the
-Elecrow All-in-one Starter Kit for ESP32-P4 (`elecrow_p4_aio`, not tested yet: [docs/PORT_ELECROW_AIO.md](docs/PORT_ELECROW_AIO.md)).
+Community boards, tested by their owners: the Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (`waveshare_p4_35`), the
+Elecrow All-in-one Starter Kit for ESP32-P4 (`elecrow_p4_aio`, not tested yet: [docs/PORT_ELECROW_AIO.md](docs/PORT_ELECROW_AIO.md)),
+and the Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (`waveshare_p4_7b`, not tested by us: [docs/PORT_WAVESHARE_7B.md](docs/PORT_WAVESHARE_7B.md)).
 
 Retired: the Waveshare ESP32-P4 Module dev kit with a Raspberry Pi Touch Display (V1) or a compatible one
 (`waveshare_p4_rpi_dsi`). A dev kit takes many DSI panels and one image can't know which is connected, so 0.30.0
@@ -232,6 +237,7 @@ have) and a USB cable for the board's USB-Serial-JTAG port.
    | M5Stack Tab5 | `launcher_m5stack_tab5_full.bin` |
    | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `launcher_waveshare_p4_35_full.bin` |
    | Elecrow All-in-one Starter Kit for ESP32-P4 (not tested yet) | `launcher_elecrow_p4_aio_full.bin` |
+   | Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (not tested by us) | `launcher_waveshare_p4_7b_full.bin` |
 
    A full image holds the bootloader, partition table and launcher, so it goes to address 0. The files
    without `_full` are only the launcher, for Settings → Update.
@@ -664,17 +670,20 @@ Include only `papp/papp.h`. The full API, with examples, is in
 | `SYS` | 5 | Logging, time, local time, UTC time, exit, board id, chip revision (v4: picks SIMD code, PIE on v1.x chips, xespv on v3.x), hardware random bytes (v5, also `getentropy`) | `papp_log`, `papp_time_us`, `papp_utc_time`, `papp_exit`, `papp_chip_rev`, `papp_random` |
 | `MEM` | 3 | Tracked allocation from PSRAM, internal or DMA memory; executable code memory for JITs (v2); the slow LP SRAM (v3) | `papp_alloc`, `papp_free`, `papp_code_alloc` |
 | `FS` | 2 | Files, also reachable through stdio with `--libc`; `stat`, `rename`, `rmdir` and folder listing (v2: `opendir`/`readdir`) | `papp_fs()`, `stat`, `opendir` |
-| `DISP` | 4 | Surfaces, scaling, tear-free present, zero-copy present, touch, PPA blits and fills (v4) | `papp_disp_surface_create`, `papp_disp_present`, `papp_disp_blit` |
+| `DISP` | 5 | Surfaces, scaling, tear-free present, zero-copy present, touch, PPA blits and fills (v4), YUV video frames scaled by the PPA (v5) | `papp_disp_surface_create`, `papp_disp_present`, `papp_disp_blit`, `papp_disp_blit_yuv` |
 | `AUDI` | 1 | Push audio streams at any rate, mixed by the launcher | `papp_audio_open`, `papp_audio_write` |
-| `INPT` | 3 | Gamepads, keyboard, events, analog inputs, whether a keyboard is attached (v3) | `papp_input_gamepad`, `papp_input_poll_event`, `papp_input_keyboard` |
+| `INPT` | 6 | Gamepads, keyboard, events, analog inputs, whether a keyboard is attached (v3); joysticks, motion and rumble (v4); wheel range and force feedback (v5); mouse (v6) | `papp_input_gamepad`, `papp_input_poll_event`, `papp_input_rumble`, `papp_input_force`, `papp_input_mouse` |
 | `THRD` | 1 | Up to 16 threads, plus mutexes, semaphores and queues | `papp_thread_create`, `papp_queue_send` |
-| `UI` | 4 | Content browser, message box, menu, volume overlay, Wi-Fi picker | `papp_ui_pick_file`, `papp_ui_menu`, `papp_ui_wifi` |
+| `UI` | 5 | Content browser, message box, menu, volume overlay, Wi-Fi picker; hand-off to another app or to its Store page (v5) | `papp_ui_pick_file`, `papp_ui_menu`, `papp_ui_wifi`, `papp_ui_open_app`, `papp_ui_open_store` |
 | `NET` | 1 | Wi-Fi, sockets, TLS, HTTP(S) | `papp_net()` |
 | `BLE` | 2 | Bluetooth LE central and peripheral; pairing with bonds kept on the SD card, encrypted characteristics, descriptors (v2) | `papp_ble()` |
-| `USBH` | 1 | Raw USB host access: control, bulk and interrupt transfers to devices the launcher's pad drivers don't hold | `papp_usbh()` |
+| `USBH` | 2 | Raw USB host access: control, bulk and interrupt transfers to devices the launcher's pad drivers don't hold; claiming single endpoints (v2) | `papp_usbh()` |
 | `PWR` | 1 | Battery voltage, current and charge; pause charging (Tab5) | `papp_pwr()` |
 | `HIDD` | 1 | The board's USB-C as the app's own USB HID device (keyboard, mouse); DevLink is away meanwhile | `papp_hidd()` |
 | `IRQ` | 1 | The board's free header pins and hardware timers, with interrupts on the core you choose: handled in a thread, or by your own `PAPP_FAST` function inside the interrupt | `papp_irq()`, `papp_irq_thread` |
+| `CODC` | 2 | MP3 and AAC decoders, H.264 through a codec module on the SD card, hardware JPEG decode and encode; demuxer for MP4/MOV/M4A, MP3 and ADTS (v2) | `papp_codc()` |
+| `CAM` | 2 | Camera preview, JPEG photos, H.264 MP4 recording with the microphone; picture controls (v2). Boards with a camera | `papp_cam()` |
+| `ESPN` | 1 | ESP-NOW between boards, through a C6 running the launcher's own C6 firmware | `papp_espn()` |
 
 Interfaces are versioned independently. New functions are only ever appended and the version bumped, and a
 breaking change gets a new id, so older apps keep working. Interfaces can be required or optional: when an
@@ -829,7 +838,7 @@ the board qualifies and open an issue: [docs/BOARD_SUPPORT.md](docs/BOARD_SUPPOR
 launcher/              ESP-IDF project: main.c + home.c (LVGL home screen)
 boards/<id>/           board packages: guition_p4_43 (4.3"), guition_p4_43_v3 (the 4.3" with a v3.x chip),
                        guition_p4_7 (7"), guition_p4_7_v3 (the 7" with a v3.x chip and the 2026 panel), m5stack_tab5,
-                       waveshare_p4_35 (Waveshare 3.5" SPI, needs ESP-IDF >= 5.5.5),
+                       waveshare_p4_35 (Waveshare 3.5" SPI, needs ESP-IDF >= 5.5.5), waveshare_p4_7b (Waveshare 7B),
                        waveshare_p4_rpi_dsi (Waveshare dev kit + RPi DSI display)
 components/
   bsp/                 BSP contract (bsp.h)
@@ -911,5 +920,10 @@ license**. They keep their own licenses, which differ from one another:
 A `.papp` built with one of these components has to follow that component's license too, so check it before
 redistributing a built app. Some of these terms rule out commercial use. Your own apps built on the SDK are
 not affected by them.
+
+The launcher image carries Realtek's RTL8761B Bluetooth firmware (from linux-firmware, sent to a USB dongle with that
+chip at start), Copyright (c) 2010, Realtek Semiconductor Corporation, redistributed unmodified in binary form. Its
+licence, with the copyright notice and disclaimer that come with it, is in
+[third_party/rtl_bt/LICENCE.rtlwifi-firmware.txt](third_party/rtl_bt/LICENCE.rtlwifi-firmware.txt).
 
 Game names, logos and screenshots belong to their respective owners, and no commercial game data is included.

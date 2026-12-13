@@ -15,7 +15,7 @@ extern "C" {
 typedef struct {
     uint16_t *fb;        /* panel framebuffer, native orientation */
     int pw, ph;          /* panel size                            */
-    int rot;             /* 0, 90, 270 (see bsp_info_t)           */
+    int rot;             /* 0, 90, 180, 270 (see bsp_info_t)      */
     int w, h;            /* logical (landscape) size              */
 } lx_canvas_t;
 
