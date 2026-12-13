@@ -51,6 +51,4 @@ static void pax_list_details_units(char *out,size_t cap,const pax_file_stat_t *i
  if(!info){pax_info_append(out,cap,"File details unavailable");return;}
  pax_info_size(out,cap,info->size,unit);pax_info_append(out,cap," | ");pax_info_date(out,cap,info->mtime);
 }
-static void pax_list_details(char *out,size_t cap,const pax_file_stat_t *info)
-{pax_list_details_units(out,cap,info,PAX_SIZE_BYTES);}
 #endif

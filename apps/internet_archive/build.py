@@ -55,7 +55,6 @@ def main() -> int:
     sources = [
         str(NATIVE / "papp2_main.c"),
         str(UI / "main.c"),
-        str(UI / "iso9660_extract.c"),
     ]
     sources = edubuild.lvgl(sources, options)
     papp_build.build("internet_archive", sources, **options)

@@ -19,7 +19,6 @@
 #include "lvgl.h"
 #include "src/misc/cache/lv_image_cache.h"
 #include "src/misc/cache/lv_image_header_cache.h"
-#include "iso9660_extract.h"
 
 /* Font Awesome Free Solid 5.15.4 subset used by the original ESPHome UI.
  * Keep the glyphs compact so they fit the launcher's small icon buttons. */
@@ -39,9 +38,7 @@
 #include "list_sort.h"
 #include "pax_theme_profile.h"
 #include "controller_panel.h"
-#ifdef INTERNET_ARCHIVE_STANDALONE
 #include "papp/papp.h"
-#endif
 
 #define DEFAULT_PANEL_W 800
 #define DEFAULT_PANEL_H 480
@@ -2741,15 +2738,6 @@ static bool extract_ends_with_ci(const char *text, const char *suffix)
   return true;
 }
 
-static const char *extract_find_last_char(const char *text, char wanted)
-{
-  const char *found = NULL;
-  if (text == NULL) return NULL;
-  for (const char *p = text; *p != '\0'; ++p)
-    if (*p == wanted) found = p;
-  return found;
-}
-
 static bool extract_has_char(const char *text, char wanted)
 {
   if (text == NULL) return false;
@@ -2758,536 +2746,10 @@ static bool extract_has_char(const char *text, char wanted)
   return false;
 }
 
-static bool extract_path_join(char *out, size_t capacity,
-                              const char *directory, const char *name)
-{
-  if (!out || !directory || !name || name[0] == '\0') return false;
-  copy_text(out, capacity, directory);
-  if (!append_text_checked(out, capacity, "/") ||
-      !append_text_checked(out, capacity, name)) return false;
-  return true;
-}
-
-static void extract_make_temp_name(const extract_media_t *media, int media_index,
-                                   const char *extension, char *out, size_t capacity)
-{
-  copy_text(out, capacity, g_detail_extract_recipe.archive_dir);
-  append_text(out, capacity, "/.esphomebrew-");
-  for (size_t i = 0; g_detail_name[i] != '\0'; ++i) {
-    if (out[0] == '\0' || strlen(out) + 2 >= capacity) break;
-    const char c = g_detail_name[i];
-    const char safe = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '-' || c == '_') ? c : '_';
-    const size_t used = strlen(out);
-    out[used] = safe;
-    out[used + 1] = '\0';
-  }
-  append_text(out, capacity, "-");
-  append_uint(out, capacity, (uint32_t)media_index);
-  append_text(out, capacity, ".");
-  append_text(out, capacity, extension);
-  (void)media;
-}
-
-static bool extract_is_mounted_path(const char *path)
-{
-  if (g_svc == NULL || g_svc->file_stat == NULL) return false;
-  pax_file_stat_t info = {0};
-  return g_svc->file_stat(path, &info) == 0 && info.is_dir;
-}
-
-static bool extract_create_directory_tree(const char *path)
-{
-  if (g_svc == NULL || g_svc->file_mkdir == NULL ||
-      !(extract_archive_dir_valid(path) || extract_target_path_valid(path)))
-    return false;
-  char directory[PATH_BYTES];
-  copy_text(directory, sizeof(directory), path);
-  for (char *p = directory + 1; ; ++p) {
-    if (*p != '/' && *p != '\0') continue;
-    const char saved = *p;
-    *p = '\0';
-    if (g_svc->file_mkdir(directory) != 0 && !extract_is_mounted_path(directory)) return false;
-    *p = saved;
-    if (saved == '\0') break;
-  }
-  return true;
-}
-
-static bool extract_create_parent_dirs(const char *path)
-{
-  if (!extract_target_path_valid(path)) return false;
-  char parent[PATH_BYTES];
-  copy_text(parent, sizeof(parent), path);
-  char *last_slash = (char *)extract_find_last_char(parent, '/');
-  if (last_slash == NULL || last_slash == parent) return false;
-  *last_slash = '\0';
-  return extract_create_directory_tree(parent);
-}
-
-static bool extract_file_found(const char *path)
-{
-  if (g_svc == NULL || g_svc->file_stat == NULL) return false;
-  pax_file_stat_t info = {0};
-  return g_svc->file_stat(path, &info) == 0 && !info.is_dir;
-}
-
-static bool extract_parse_decimal(const char **cursor, unsigned max_value,
-                                  unsigned *out)
-{
-  if (!cursor || !*cursor || !out || **cursor < '0' || **cursor > '9') return false;
-  unsigned value = 0;
-  while (**cursor >= '0' && **cursor <= '9') {
-    const unsigned digit = (unsigned)(*(*cursor)++ - '0');
-    if (value > (max_value - digit) / 10U) return false;
-    value = value * 10U + digit;
-  }
-  *out = value;
-  return true;
-}
-
-static bool extract_cue_layout(const char *cue_path, const char *cue_entry,
-                               char *bin_entry, size_t bin_entry_size,
-                               iso9660_layout_t *layout)
-{
-  if (g_svc == NULL || g_svc->file_open == NULL || g_svc->file_read == NULL ||
-      g_svc->file_close == NULL || !cue_path || !cue_entry || !bin_entry || !layout)
-    return false;
-  void *file = g_svc->file_open(cue_path, "rb");
-  if (file == NULL) return false;
-  char cue[8192] = {0};
-  size_t bytes = g_svc->file_read(cue, 1, sizeof(cue) - 1, file);
-  char extra;
-  const bool too_large = g_svc->file_read(&extra, 1, 1, file) != 0;
-  (void)g_svc->file_close(file);
-  if (too_large || bytes == 0) return false;
-  cue[bytes] = '\0';
-
-  char current_file[192] = "";
-  char selected_file[192] = "";
-  bool selected_track = false;
-  uint16_t selected_stride = 0;
-  uint16_t selected_payload = 0;
-  uint64_t selected_offset = 0;
-  bool cue_index_found = false;
-  char *line = cue;
-  while (*line != '\0') {
-    char *next = line;
-    while (*next != '\0' && *next != '\n' && *next != '\r') next++;
-    const char saved = *next;
-    *next = '\0';
-    while (*line == ' ' || *line == '\t') line++;
-    const char *value = line;
-    if (extract_char_equal(value[0], 'F') && extract_char_equal(value[1], 'I') &&
-        extract_char_equal(value[2], 'L') && extract_char_equal(value[3], 'E') &&
-        (value[4] == ' ' || value[4] == '\t')) {
-      value += 5;
-      while (*value == ' ' || *value == '\t') value++;
-      char name[192];
-      size_t used = 0;
-      if (*value == '"') {
-        value++;
-        while (*value != '\0' && *value != '"' && used + 1 < sizeof(name))
-          name[used++] = *value++;
-        if (*value != '"') used = 0;
-      } else {
-        while (*value != '\0' && *value != ' ' && *value != '\t' &&
-               used + 1 < sizeof(name)) name[used++] = *value++;
-      }
-      name[used] = '\0';
-      while (*value == ' ' || *value == '\t') value++;
-      if (used > 0 && extract_char_equal(value[0], 'B') &&
-          extract_char_equal(value[1], 'I') && extract_char_equal(value[2], 'N') &&
-          extract_char_equal(value[3], 'A') && extract_char_equal(value[4], 'R') &&
-          extract_char_equal(value[5], 'Y') && extract_relative_path_valid(name))
-        copy_text(current_file, sizeof(current_file), name);
-      else
-        current_file[0] = '\0';
-      selected_track = false;
-    } else if (extract_char_equal(value[0], 'T') && extract_char_equal(value[1], 'R') &&
-               extract_char_equal(value[2], 'A') && extract_char_equal(value[3], 'C') &&
-               extract_char_equal(value[4], 'K') && (value[5] == ' ' || value[5] == '\t')) {
-      value += 5;
-      while (*value == ' ' || *value == '\t') value++;
-      unsigned track_number = 0;
-      if (extract_parse_decimal(&value, 99, &track_number) && track_number > 0) {
-        while (*value == ' ' || *value == '\t') value++;
-        if (extract_char_equal(value[0], 'M') && extract_char_equal(value[1], 'O') &&
-            extract_char_equal(value[2], 'D') && extract_char_equal(value[3], 'E') &&
-            extract_char_equal(value[4], '1') && value[5] == '/') {
-          value += 6;
-          unsigned stride = 0;
-          if (extract_parse_decimal(&value, 2352, &stride) &&
-              (stride == 2048 || stride == 2352) && current_file[0] != '\0') {
-            selected_track = true;
-            selected_stride = (uint16_t)stride;
-            selected_payload = stride == 2352 ? 16 : 0;
-            copy_text(selected_file, sizeof(selected_file), current_file);
-          } else selected_track = false;
-        } else selected_track = false;
-      } else selected_track = false;
-    } else if (selected_track && extract_char_equal(value[0], 'I') &&
-               extract_char_equal(value[1], 'N') && extract_char_equal(value[2], 'D') &&
-               extract_char_equal(value[3], 'E') && extract_char_equal(value[4], 'X') &&
-               (value[5] == ' ' || value[5] == '\t')) {
-      value += 5;
-      while (*value == ' ' || *value == '\t') value++;
-      unsigned index_number = 0, minutes = 0, seconds = 0, frames = 0;
-      if (extract_parse_decimal(&value, 99, &index_number) && index_number == 1 &&
-          (*value == ' ' || *value == '\t')) {
-        while (*value == ' ' || *value == '\t') value++;
-        if (extract_parse_decimal(&value, 999, &minutes) && *value++ == ':' &&
-            extract_parse_decimal(&value, 59, &seconds) && *value++ == ':' &&
-            extract_parse_decimal(&value, 74, &frames)) {
-          const uint64_t cue_frames = ((uint64_t)minutes * 60U + seconds) * 75U + frames;
-          selected_offset = cue_frames * selected_stride;
-          cue_index_found = true;
-          break;
-        }
-        selected_track = false;
-      }
-    }
-    *next = saved;
-    if (saved == '\0') break;
-    line = next + 1;
-    if (saved == '\r' && *line == '\n') line++;
-  }
-  if (!cue_index_found || selected_file[0] == '\0' || selected_stride == 0 ||
-      selected_payload > 16) return false;
-
-  char bin_name[192];
-  if (!extract_relative_path_valid(selected_file)) return false;
-  const char *cue_slash = extract_find_last_char(cue_entry, '/');
-  if (cue_slash != NULL) {
-    const size_t directory_len = (size_t)(cue_slash - cue_entry + 1);
-    if (directory_len + strlen(selected_file) + 1 > sizeof(bin_name)) return false;
-    memcpy(bin_name, cue_entry, directory_len);
-    copy_text(bin_name + directory_len, sizeof(bin_name) - directory_len, selected_file);
-  } else {
-    copy_text(bin_name, sizeof(bin_name), selected_file);
-  }
-  if (!extract_relative_path_valid(bin_name) || strlen(bin_name) >= bin_entry_size) return false;
-  copy_text(bin_entry, bin_entry_size, bin_name);
-  layout->track_offset = selected_offset;
-  layout->sector_size = selected_stride;
-  layout->user_data_offset = selected_payload;
-  return true;
-}
-
 typedef struct {
   const internet_archive_services_t *svc;
   void *stream;
 } extract_io_context_t;
-
-static int extract_io_seek(void *context, long offset, int origin)
-{
-  extract_io_context_t *io = (extract_io_context_t *)context;
-  return io->svc->file_seek(io->stream, offset, origin);
-}
-
-static long extract_io_tell(void *context)
-{
-  extract_io_context_t *io = (extract_io_context_t *)context;
-  return io->svc->file_tell(io->stream);
-}
-
-static size_t extract_io_read(void *buffer, size_t size, size_t count, void *context)
-{
-  extract_io_context_t *io = (extract_io_context_t *)context;
-  return io->svc->file_read(buffer, size, count, io->stream);
-}
-
-static size_t extract_io_write(const void *buffer, size_t size, size_t count,
-                               void *context)
-{
-  extract_io_context_t *io = (extract_io_context_t *)context;
-  return io->svc->file_write(buffer, size, count, io->stream);
-}
-
-static int detail_extract_ui_on_host(void *unused)
-{
-  (void)unused;
-  if (g_detail_status_label != NULL)
-    lv_label_set_text(g_detail_status_label, g_install_status);
-  if (g_detail_progress != NULL) {
-    const int percent = g_install_total == 0 ? 0 :
-        (int)(((uint64_t)g_install_done * 100U) / g_install_total);
-    lv_bar_set_value(g_detail_progress, percent > 100 ? 100 : percent, LV_ANIM_OFF);
-  }
-  for (int i = 0; i < g_detail_file_count; ++i) {
-    detail_file_t *file = &g_detail_files[i];
-    lv_obj_t *label = g_detail_file_state_labels[i];
-    if (label != NULL) {
-      const char *state = file->found ? "FOUND" :
-                          file->download ? "NOT DOWNLOADED" :
-                          file->optional ? "OPTIONAL - NOT FOUND" : "MISSING REQUIRED FILE";
-      const uint32_t color = file->found ? COL_OK :
-                             (file->optional || file->download) ? COL_WARN : COL_ERROR;
-      lv_label_set_text(label, state);
-      lv_obj_set_style_text_color(label, lv_color_hex(color), LV_PART_MAIN);
-    }
-  }
-  if (g_detail_action_count > 3 && g_detail_buttons[3] != NULL) {
-    lv_obj_clear_state(g_detail_buttons[3], LV_STATE_DISABLED);
-    if (g_detail_button_labels[3] != NULL)
-      lv_label_set_text(g_detail_button_labels[3], detail_action_text(3));
-  }
-  return 0;
-}
-
-static void detail_extract_report(const char *status, uint32_t done, uint32_t total)
-{
-  copy_text(g_install_status, sizeof(g_install_status), status);
-  g_install_done = done;
-  g_install_total = total;
-  if (g_svc != NULL && g_svc->ui_call_sync != NULL)
-    (void)g_svc->ui_call_sync(detail_extract_ui_on_host, NULL, 1500);
-}
-
-static bool detail_extract_find_zip(const extract_media_t *media, int media_index,
-                                    char *archive_out, size_t archive_capacity,
-                                    char *image_out, size_t image_capacity,
-                                    iso9660_layout_t *layout_out)
-{
-  if (g_svc == NULL || g_svc->dir_open == NULL || g_svc->dir_read == NULL ||
-      g_svc->dir_close == NULL || g_svc->file_zip_extract_named == NULL ||
-      g_svc->file_remove == NULL || !media || !archive_out || !image_out ||
-      !layout_out) return false;
-  const bool is_iso = strcmp(media->format, "zip-iso9660") == 0;
-  char first_temp[PATH_BYTES];
-  char second_temp[PATH_BYTES];
-  extract_make_temp_name(media, media_index, is_iso ? "iso" : "cue",
-                         first_temp, sizeof(first_temp));
-  extract_make_temp_name(media, media_index, "bin", second_temp, sizeof(second_temp));
-  if (strlen(first_temp) >= sizeof(first_temp) - 1 ||
-      strlen(second_temp) >= sizeof(second_temp) - 1) return false;
-
-  if (!extract_create_directory_tree(g_detail_extract_recipe.archive_dir)) return false;
-  void *directory = g_svc->dir_open(g_detail_extract_recipe.archive_dir);
-  if (directory == NULL) return false;
-  bool found = false;
-  char name[PATH_BYTES];
-  int is_dir = 0;
-  unsigned entries = 0;
-  while (entries++ < 512 && g_svc->dir_read(directory, name, sizeof(name), &is_dir) > 0) {
-    if (is_dir || !extract_ends_with_ci(name, ".zip")) continue;
-    if (media->zip_name[0] != '\0') {
-      size_t i = 0;
-      while (media->zip_name[i] != '\0' && name[i] != '\0' &&
-             extract_char_equal(media->zip_name[i], name[i])) i++;
-      if (media->zip_name[i] != '\0' || name[i] != '\0') continue;
-    }
-    if (!extract_path_join(archive_out, archive_capacity,
-                           g_detail_extract_recipe.archive_dir, name)) continue;
-    (void)g_svc->file_remove(first_temp);
-    (void)g_svc->file_remove(second_temp);
-    uint32_t extracted = 0;
-    if (is_iso) {
-      if (g_svc->file_zip_extract_named(archive_out, media->entry, first_temp,
-                                        EXTRACT_MAX_IMAGE_BYTES, &extracted) != 0)
-        continue;
-      copy_text(image_out, image_capacity, first_temp);
-      *layout_out = (iso9660_layout_t){.track_offset = 0,
-                                       .sector_size = 2048,
-                                       .user_data_offset = 0};
-      found = true;
-      break;
-    }
-
-    if (g_svc->file_zip_extract_named(archive_out, media->entry, first_temp,
-                                      64U * 1024U, &extracted) != 0)
-      continue;
-    char bin_entry[192];
-    iso9660_layout_t cue_layout = {0};
-    if (!extract_cue_layout(first_temp, media->entry, bin_entry, sizeof(bin_entry),
-                            &cue_layout) ||
-        g_svc->file_zip_extract_named(archive_out, bin_entry, second_temp,
-                                      EXTRACT_MAX_IMAGE_BYTES, &extracted) != 0) {
-      (void)g_svc->file_remove(first_temp);
-      (void)g_svc->file_remove(second_temp);
-      continue;
-    }
-    copy_text(image_out, image_capacity, second_temp);
-    *layout_out = cue_layout;
-    found = true;
-    break;
-  }
-  (void)g_svc->dir_close(directory);
-  if (!found) {
-    (void)g_svc->file_remove(first_temp);
-    (void)g_svc->file_remove(second_temp);
-  }
-  return found;
-}
-
-static int detail_extract_one_file(const char *image_path, const char *source,
-                                   const char *target,
-                                   const iso9660_layout_t *layout)
-{
-  if (g_svc == NULL || g_svc->file_open == NULL || g_svc->file_close == NULL ||
-      g_svc->file_seek == NULL || g_svc->file_tell == NULL ||
-      g_svc->file_read == NULL || g_svc->file_write == NULL ||
-      g_svc->file_rename == NULL || g_svc->file_remove == NULL ||
-      !extract_target_path_valid(target)) return -1;
-  if (extract_file_found(target)) return 1;
-  if (!extract_create_parent_dirs(target)) return -2;
-
-  char temporary[PATH_BYTES];
-  copy_text(temporary, sizeof(temporary), target);
-  if (!append_text_checked(temporary, sizeof(temporary), ".esphomebrew-tmp")) return -2;
-  (void)g_svc->file_remove(temporary);
-  void *input = g_svc->file_open(image_path, "rb");
-  if (input == NULL) return -3;
-  if (g_svc->file_seek(input, 0, 2) != 0) {
-    (void)g_svc->file_close(input);
-    return -3;
-  }
-  const long image_size = g_svc->file_tell(input);
-  if (image_size <= 0 || g_svc->file_seek(input, 0, 0) != 0) {
-    (void)g_svc->file_close(input);
-    return -3;
-  }
-  void *output = g_svc->file_open(temporary, "wb");
-  if (output == NULL) {
-    (void)g_svc->file_close(input);
-    return -4;
-  }
-  extract_io_context_t input_context = {.svc = g_svc, .stream = input};
-  extract_io_context_t output_context = {.svc = g_svc, .stream = output};
-  const iso9660_io_t input_io = {
-    .context = &input_context, .seek = extract_io_seek, .tell = extract_io_tell,
-    .read = extract_io_read, .write = extract_io_write,
-  };
-  const iso9660_io_t output_io = {
-    .context = &output_context, .seek = extract_io_seek, .tell = extract_io_tell,
-    .read = extract_io_read, .write = extract_io_write,
-  };
-  uint64_t copied = 0;
-  const int result = iso9660_copy_file(&input_io, &output_io, source, layout, image_size,
-                                       EXTRACT_MAX_FILE_BYTES, &copied);
-  const int output_close = g_svc->file_close(output);
-  (void)g_svc->file_close(input);
-  if (result != 0 || output_close != 0 || copied == 0) {
-    (void)g_svc->file_remove(temporary);
-    return result == -3 ? -5 : -6;
-  }
-  /* Never replace a game file that appeared while the extraction was running. */
-  if (extract_file_found(target) || g_svc->file_rename(temporary, target) != 0) {
-    (void)g_svc->file_remove(temporary);
-    return extract_file_found(target) ? 1 : -7;
-  }
-  return 0;
-}
-
-static bool detail_extract_recipe_run(void)
-{
-  if (!g_detail_extract_recipe.valid || g_svc == NULL ||
-      g_svc->file_zip_extract_named == NULL) {
-    copy_text(g_install_status, sizeof(g_install_status),
-              "No supported ZIP/ISO or ZIP/CUE recipe is available.");
-    return false;
-  }
-  int missing_required = 0;
-  for (int i = 0; i < g_detail_file_count; ++i) {
-    if (g_detail_files[i].found) continue;
-    bool mapped = false;
-    for (int j = 0; j < g_detail_extract_recipe.file_count; ++j)
-      if (strcmp(g_detail_files[i].path,
-                 g_detail_extract_recipe.files[j].target) == 0) mapped = true;
-    if (!g_detail_files[i].optional && !mapped) missing_required++;
-  }
-  detail_extract_report("Looking for installation ZIPs...", 0,
-                        (uint32_t)g_detail_extract_recipe.file_count);
-  uint32_t completed = 0;
-  for (int media_index = 0; media_index < g_detail_extract_recipe.media_count; ++media_index) {
-    const extract_media_t *media = &g_detail_extract_recipe.media[media_index];
-    bool media_needed = false;
-    for (int i = 0; i < media->file_count; ++i) {
-      const extract_file_t *mapping =
-          &g_detail_extract_recipe.files[media->first_file + i];
-      if (!extract_file_found(mapping->target)) media_needed = true;
-    }
-    if (!media_needed) {
-      completed += (uint32_t)media->file_count;
-      detail_extract_report("All mapped files for this disc are already present.",
-                            completed, (uint32_t)g_detail_extract_recipe.file_count);
-      continue;
-    }
-
-    char archive[PATH_BYTES] = "";
-    char image_path[PATH_BYTES] = "";
-    iso9660_layout_t layout = {0};
-    char status[96];
-    copy_text(status, sizeof(status), "Staging a disc image from ZIP...");
-    detail_extract_report(status, completed,
-                          (uint32_t)g_detail_extract_recipe.file_count);
-    if (!detail_extract_find_zip(media, media_index, archive, sizeof(archive),
-                                 image_path, sizeof(image_path), &layout)) {
-      copy_text(status, sizeof(status), "No matching ZIP/CUE image found in recipe folder.");
-      detail_extract_report(status, completed,
-                            (uint32_t)g_detail_extract_recipe.file_count);
-      return false;
-    }
-
-    for (int i = 0; i < media->file_count; ++i) {
-      const extract_file_t *mapping =
-          &g_detail_extract_recipe.files[media->first_file + i];
-      if (extract_file_found(mapping->target)) {
-        for (int required = 0; required < g_detail_file_count; ++required)
-          if (strcmp(g_detail_files[required].path, mapping->target) == 0)
-            g_detail_files[required].found = true;
-        completed++;
-        detail_extract_report("Keeping existing game files; no overwrite performed.",
-                              completed, (uint32_t)g_detail_extract_recipe.file_count);
-        continue;
-      }
-      copy_text(status, sizeof(status), "Extracting required file ");
-      append_uint(status, sizeof(status), completed + 1U);
-      append_text(status, sizeof(status), " of ");
-      append_uint(status, sizeof(status), (uint32_t)g_detail_extract_recipe.file_count);
-      append_text(status, sizeof(status), "...");
-      detail_extract_report(status, completed,
-                            (uint32_t)g_detail_extract_recipe.file_count);
-      const int result = detail_extract_one_file(image_path, mapping->source,
-                                                 mapping->target, &layout);
-      if (result < 0) {
-        copy_text(status, sizeof(status), "Extraction failed for ");
-        append_text(status, sizeof(status), mapping->source);
-        append_text(status, sizeof(status), " (error ");
-        append_uint(status, sizeof(status), (uint32_t)(-result));
-        append_text(status, sizeof(status), ").");
-        detail_extract_report(status, completed,
-                              (uint32_t)g_detail_extract_recipe.file_count);
-        (void)g_svc->file_remove(image_path);
-        return false;
-      }
-      for (int required = 0; required < g_detail_file_count; ++required)
-        if (strcmp(g_detail_files[required].path, mapping->target) == 0)
-          g_detail_files[required].found = true;
-      completed++;
-      detail_extract_report("Extracted file safely; checking the next item...", completed,
-                            (uint32_t)g_detail_extract_recipe.file_count);
-    }
-    (void)g_svc->file_remove(image_path);
-  }
-
-  for (int i = 0; i < g_detail_file_count; ++i)
-    g_detail_files[i].found = extract_file_found(g_detail_files[i].path);
-  if (missing_required == 0)
-    copy_text(g_install_status, sizeof(g_install_status),
-              "Recipe files are ready; existing files were left unchanged.");
-  else {
-    copy_text(g_install_status, sizeof(g_install_status), "Extracted mapped files; ");
-    append_uint(g_install_status, sizeof(g_install_status), (uint32_t)missing_required);
-    append_text(g_install_status, sizeof(g_install_status),
-                " other required file(s) still missing.");
-  }
-  g_install_done = (uint32_t)g_detail_extract_recipe.file_count;
-  g_install_total = (uint32_t)g_detail_extract_recipe.file_count;
-  if (g_svc->ui_call_sync != NULL)
-    (void)g_svc->ui_call_sync(detail_extract_ui_on_host, NULL, 1500);
-  return true;
-}
 
 static int archive_add_record(const char *name, const char *path, const char *filename, int type,
                               uint32_t estimated_size, const pax_file_stat_t *metadata)
@@ -4322,7 +3784,6 @@ static bool archive_offer_emulator_store(const char *app_id)
 {
   if (app_id == NULL || strncmp(app_id, "emu.", 4) != 0 || app_id[4] == '\0') return false;
 
-#ifdef INTERNET_ARCHIVE_STANDALONE
   char prompt[112];
   (void)snprintf(prompt, sizeof(prompt), "No %s emulator is installed. Open it in Store?",
                  strcmp(app_id, "emu.gbc") == 0 ? "Game Boy Color" : "matching");
@@ -4331,10 +3792,6 @@ static bool archive_offer_emulator_store(const char *app_id)
   if (papp_ui_open_store(app_id) == 0) return true;
   copy_text(g_archive_status, sizeof(g_archive_status),
             "Could not open Store. Update P4 Launcher firmware and try again.");
-#else
-  copy_text(g_archive_status, sizeof(g_archive_status),
-            "No matching emulator is installed. Open the Store to install it.");
-#endif
   return false;
 }
 
@@ -4503,37 +3960,25 @@ static bool archive_resolve_queued_rom_path(const pax_rom_profile_t *profile,
 
 static int archive_download_choice(void)
 {
-#ifdef INTERNET_ARCHIVE_STANDALONE
   static const char *const choices[] = { "Download", "Download & Play", "Cancel" };
   const int selected = papp_ui_menu("Internet Archive", choices, 3, 0);
   return selected == 2 ? -1 : selected;
-#else
-  return 0;
-#endif
 }
 
 static int archive_download_open_choice(void)
 {
-#ifdef INTERNET_ARCHIVE_STANDALONE
   static const char *const choices[] = { "Download", "Download & Open", "Cancel" };
   const int selected = papp_ui_menu("Internet Archive", choices, 3, 0);
   return selected == 2 ? -1 : selected;
-#else
-  return 0;
-#endif
 }
 
 static bool archive_confirm_game_download(void)
 {
-#ifdef INTERNET_ARCHIVE_STANDALONE
   static const char *const choices[] = { "Continue", "Cancel" };
   const int selected = papp_ui_menu(
       "Only download games you own or that are legally free to share. Please support the game makers.",
       choices, 2, 1);
   return selected == 0;
-#else
-  return true;
-#endif
 }
 
 static void archive_format_size(char *out, size_t capacity, uint32_t bytes)
@@ -7255,24 +6700,6 @@ static int usb_text_on_host(void *unused)
   return 0;
 }
 
-static void settings_slider_event(lv_event_t *event)
-{
-  if (lv_event_get_code(event) != LV_EVENT_VALUE_CHANGED) return;
-  lv_obj_t *slider = lv_event_get_target(event);
-  int value = 0;
-  if (slider == g_volume_slider) {
-    g_volume_level = lv_slider_get_value(slider);
-    value = g_volume_level;
-    if (g_volume_value != NULL) lv_label_set_text_fmt(g_volume_value, "%d%%", g_volume_level);
-  } else if (slider == g_brightness_slider) {
-    g_brightness_level = lv_slider_get_value(slider);
-    value = g_brightness_level;
-    if (g_brightness_value != NULL) lv_label_set_text_fmt(g_brightness_value, "%d%%", g_brightness_level);
-  }
-  play_ui_sound(PAX_UI_SOUND_VOLUME, (uint8_t)value);
-  g_settings_dirty = true;
-}
-
 static uint32_t c6_progress_percent(const pax_c6_status_t *status)
 {
   uint64_t percent=status->total ? (uint64_t)status->done*100U/status->total : 0;
@@ -7441,15 +6868,6 @@ static void set_auto_brightness(bool enabled)
     g_svc->settings_auto_brightness_set(enabled ? 1 : 0);
 }
 
-static void auto_brightness_event(lv_event_t *event)
-{
-  if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-  toggle_auto_brightness();
-  if (g_auto_brightness_state_label != NULL)
-    lv_label_set_text(g_auto_brightness_state_label, g_auto_brightness_enabled ? "ON" : "OFF");
-  play_ui_sound(PAX_UI_SOUND_CONFIRM, 0);
-}
-
 static void select_source(int source)
 {
   if (source < 0 || source >= SOURCE_COUNT) return;
@@ -7479,9 +6897,7 @@ static void source_button_event(lv_event_t *event)
 {
   if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
   int source = (int)(intptr_t)lv_event_get_user_data(event);
-#ifdef INTERNET_ARCHIVE_STANDALONE
   if (source != SOURCE_ARCHIVE) return;
-#endif
   if (source < 0 || source >= SOURCE_COUNT) return;
   if (g_detail_index >= 0 && g_svc != NULL && g_svc->log_printf != NULL)
     g_svc->log_printf("launcher_ui detail toolbar click: source=%d active=%d\n",
@@ -7585,7 +7001,6 @@ static void archive_queue_action_button_event(lv_event_t *event)
 
 static int toolbar_focus_step(int current, int direction)
 {
-#ifdef INTERNET_ARCHIVE_STANDALONE
   static const int archive_topbar_order[] = {SOURCE_ARCHIVE, 4, 12, 5};
   for (size_t i = 0; i < sizeof(archive_topbar_order) / sizeof(archive_topbar_order[0]); i++) {
     if (archive_topbar_order[i] == current) {
@@ -7594,7 +7009,6 @@ static int toolbar_focus_step(int current, int direction)
       return archive_topbar_order[next];
     }
   }
-#endif
   if (current < SOURCE_COUNT + 2) {
     int next = (current + direction + SOURCE_COUNT + 2) % (SOURCE_COUNT + 2);
     return next;
@@ -7615,25 +7029,6 @@ static int toolbar_focus_step(int current, int direction)
   return order[position];
 }
 
-static void background_dropdown_event(lv_event_t *event)
-{
-  if (g_background_dropdown == NULL) return;
-  if (lv_event_get_code(event) == LV_EVENT_CLICKED) {
-    g_settings_focus = 3;
-    g_background_dropdown_open = lv_dropdown_is_open(g_background_dropdown);
-    g_background_choice = (int)lv_dropdown_get_selected(g_background_dropdown);
-    return;
-  }
-  if (lv_event_get_code(event) != LV_EVENT_VALUE_CHANGED) return;
-  const uint32_t selected = lv_dropdown_get_selected(g_background_dropdown);
-  if (selected > (uint32_t)g_background_count) return;
-  g_background_index = (int)selected - 1;
-  g_background_choice = (int)selected;
-  g_background_dropdown_open = false;
-  play_ui_sound(PAX_UI_SOUND_CONFIRM, 0);
-  g_open_index = -10;
-}
-
 static int background_dropdown_choice_on_host(void *arg)
 {
   const int choice = (int)(intptr_t)arg;
@@ -7645,19 +7040,6 @@ static int background_dropdown_choice_on_host(void *arg)
 static int wifi_choice_action(void)
 {
   return g_wifi_choice==0 ? -80 : g_wifi_choice==1 ? -81 : -1000-(g_wifi_choice-2);
-}
-static void wifi_dropdown_event(lv_event_t *event)
-{
-  if(!g_wifi_dropdown)return;
-  if(lv_event_get_code(event)==LV_EVENT_CANCEL){g_wifi_dropdown_open=false;return;}
-  if(lv_event_get_code(event)==LV_EVENT_CLICKED || lv_event_get_code(event)==LV_EVENT_READY){
-    g_settings_focus=36;g_wifi_dropdown_open=lv_dropdown_is_open(g_wifi_dropdown);
-    g_wifi_choice=(int)lv_dropdown_get_selected(g_wifi_dropdown);
-    if(g_wifi_dropdown_open && g_wifi_scan.state==0)g_open_index=-80;
-  }else if(lv_event_get_code(event)==LV_EVENT_VALUE_CHANGED){
-    g_wifi_choice=(int)lv_dropdown_get_selected(g_wifi_dropdown);g_wifi_dropdown_open=false;
-    g_open_index=wifi_choice_action();
-  }
 }
 static int wifi_dropdown_state_on_host(void *unused)
 {
@@ -7709,20 +7091,12 @@ static void update_archive_s3_credential_display(void)
       "Select to enter secret key" :
       (g_archive_s3_secret_revealed ? g_archive_s3_secret : "********");
   if (g_archive_s3_access_value_label != NULL) {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     lv_label_set_text_fmt(g_archive_s3_access_value_label, "S3 access key: %s", access_text);
-#else
-    lv_label_set_text(g_archive_s3_access_value_label, access_text);
-#endif
     lv_label_set_long_mode(g_archive_s3_access_value_label,
         g_archive_s3_access_revealed ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
   }
   if (g_archive_s3_secret_value_label != NULL) {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     lv_label_set_text_fmt(g_archive_s3_secret_value_label, "S3 secret key: %s", secret_text);
-#else
-    lv_label_set_text(g_archive_s3_secret_value_label, secret_text);
-#endif
     lv_label_set_long_mode(g_archive_s3_secret_value_label,
         g_archive_s3_secret_revealed ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
   }
@@ -7799,24 +7173,6 @@ static lv_obj_t *create_archive_s3_visibility_button(lv_obj_t *parent, int x, in
   return button;
 }
 
-static void app_details_switch_event(lv_event_t *event)
-{
-  if (lv_event_get_code(event) != LV_EVENT_VALUE_CHANGED) return;
-  g_app_details_enabled = g_app_details_switch != NULL &&
-                          lv_obj_has_state(g_app_details_switch, LV_STATE_CHECKED);
-  g_settings_focus = 20;
-  g_open_index = -43;
-}
-
-static void list_switch_event(lv_event_t *event)
-{
-  if(lv_event_get_code(event)!=LV_EVENT_VALUE_CHANGED)return;
-  int option=(int)(intptr_t)lv_event_get_user_data(event);
-  bool enabled=g_list_switches[option] && lv_obj_has_state(g_list_switches[option],LV_STATE_CHECKED);
-  if(option==0)g_hide_pax_extension=enabled;else g_list_file_details=enabled;
-  g_settings_focus=22+option;g_open_index=-48;
-}
-
 static void begin_network_edit(int field)
 {
   if (field < 0 || field > 7) return;
@@ -7863,13 +7219,6 @@ static bool commit_network_edit(void)
   g_network_edit_field = -1;
   g_toolbar_focus = -1;
   return valid;
-}
-
-static const char *network_type_name(int type)
-{
-  if (type == PAX_NETWORK_ETHERNET) return "Ethernet";
-  if (type == PAX_NETWORK_WIFI) return "Wi-Fi";
-  return "Offline";
 }
 
 static void append_storage_size(char *out, size_t capacity, uint64_t bytes)
@@ -7993,7 +7342,6 @@ static void detail_button_event(lv_event_t *event)
  * expose navigation in that same visual order. */
 static int settings_focus_step(int focus, int delta)
 {
-#ifdef INTERNET_ARCHIVE_STANDALONE
   static const uint8_t order[] = {0, 1, 4, 40, 5, 6, 7, 8, 22, 9, 23, 10, 11, 21};
   int position = 0;
   for (int i = 0; i < (int)(sizeof(order) / sizeof(order[0])); i++)
@@ -8002,22 +7350,6 @@ static int settings_focus_step(int focus, int delta)
   int next = (position + delta) % count;
   if (next < 0) next += count;
   return order[next];
-#else
-  static const uint8_t order[SETTINGS_FOCUS_COUNT] = {
-    18, 19, 0, 1, 2, 3, 39, 38, 12, 13, 14, 15, 16, 25, 26, 36, 27, 28, 17,
-    4, 40, 5, 6, 7, 8, 9, 10, 11, 20, 37, 22, 23, 30, 29, 24, 31, 32, 33, 34, 35, 21
-  };
-  int position = 0;
-  for (int i = 0; i < SETTINGS_FOCUS_COUNT; i++) {
-    if (order[i] == focus) {
-      position = i;
-      break;
-    }
-  }
-  int next = (position + delta) % SETTINGS_FOCUS_COUNT;
-  if (next < 0) next += SETTINGS_FOCUS_COUNT;
-  return order[next];
-#endif
 }
 
 static void detail_info_scroll_event(lv_event_t *event)
@@ -8337,17 +7669,6 @@ static void archive_columns_sync_on_host(void)
   memset(g_row_appearance, 0, sizeof(g_row_appearance));
   if (g_list != NULL) lv_obj_update_layout(g_list);
   update_list_scrollbar();
-}
-
-static void append_wifi_summary(char *out, size_t capacity, const pax_wifi_status_t *status)
-{
-  if(status->ssid[0]){append_text(out,capacity," | ");append_text(out,capacity,status->ssid);}
-  if(status->frequency_mhz){
-    append_text(out,capacity,status->frequency_mhz<3000 ? " | 2.4 GHz (" : " | 5 GHz (");
-    append_uint(out,capacity,status->frequency_mhz);append_text(out,capacity," MHz, ch ");
-    append_uint(out,capacity,status->channel);append_text(out,capacity,")");
-  }
-  if(status->security[0]){append_text(out,capacity," | ");append_text(out,capacity,status->security);}
 }
 
 /* The list recycles five row objects, so its scrollbar follows the logical
@@ -8794,41 +8115,22 @@ static int update_selection_on_host(void *arg)
     }
   }
   if(g_archive_collection_value_label){
-#ifdef INTERNET_ARCHIVE_STANDALONE
     lv_label_set_text_fmt(g_archive_collection_value_label,"Collection: %s",g_archive_collection);
-#else
-    label_text_changed(g_archive_collection_value_label,g_archive_collection);
-#endif
   }
   if (g_archive_collection_button != NULL)
     style_button(g_archive_collection_button, g_settings_focus == 4);
   if (g_archive_startup_value_label != NULL) {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     lv_label_set_text_fmt(g_archive_startup_value_label,"Startup listing: %s",
                           g_archive_startup_url[0] ? g_archive_startup_url : "Off");
-#else
-    label_text_changed(g_archive_startup_value_label, g_archive_startup_url[0] ?
-                       g_archive_startup_url : "Select to set; blank disables");
-#endif
   }
   if (g_settings_focus_widgets[40] != NULL)
     style_button(g_settings_focus_widgets[40], g_settings_focus == 40);
   if (g_archive_email_value_label != NULL)
-#ifdef INTERNET_ARCHIVE_STANDALONE
     lv_label_set_text_fmt(g_archive_email_value_label,"Archive email: %s",
                           g_archive_email[0] ? g_archive_email : "Not set");
-#else
-    label_text_changed(g_archive_email_value_label,
-                      g_archive_email[0] != '\0' ? g_archive_email : "Select to enter email");
-#endif
   if (g_archive_password_value_label != NULL)
-#ifdef INTERNET_ARCHIVE_STANDALONE
     lv_label_set_text_fmt(g_archive_password_value_label,"Archive password: %s",
                           g_archive_password[0] ? "********" : "Not set");
-#else
-    label_text_changed(g_archive_password_value_label,
-                      g_archive_password[0] != '\0' ? "********" : "Select to enter password");
-#endif
   update_archive_s3_credential_display();
   if (g_archive_s3_status_label != NULL) {
     label_text_changed(g_archive_s3_status_label, g_archive_s3_status);
@@ -8855,7 +8157,6 @@ static int update_selection_on_host(void *arg)
   if (g_network_dhcp_label != NULL)
     label_text_changed(g_network_dhcp_label, g_network_config.dhcp_enabled ? "ON" : "OFF");
   if (g_network_status_label != NULL) {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     char network_summary[128] = "Wi-Fi status unavailable";
     const papp_if_net_t *native_net = papp_net();
     if (native_net != NULL && native_net->info != NULL) {
@@ -8874,19 +8175,6 @@ static int update_selection_on_host(void *arg)
       }
     }
     label_text_changed(g_network_status_label, network_summary);
-#else
-    char address[20];
-    char network_summary[256];
-    ipv4_to_text(g_network_live.ipv4, address, sizeof(address));
-    copy_text(network_summary, sizeof(network_summary), network_type_name(g_network_live.network_type));
-    append_text(network_summary, sizeof(network_summary), g_network_live.connected ? " | Connected | " : " | No link | ");
-    if(g_network_live.connected)append_text(network_summary,sizeof(network_summary),g_network_live.dhcp_enabled ? "DHCP | " : "Static IPv4 | ");
-    append_text(network_summary, sizeof(network_summary), g_network_live.ipv4 != 0 ? address : "No IPv4 address");
-    if(g_network_live.network_type==PAX_NETWORK_WIFI && g_network_live.connected && g_wifi_available){
-      append_wifi_summary(network_summary,sizeof(network_summary),&g_wifi_status);
-    }
-    label_text_changed(g_network_status_label, network_summary);
-#endif
   }
   uint32_t network_values[4] = {g_network_config.ipv4, g_network_config.netmask,
                                 g_network_config.gateway, g_network_config.dns};
@@ -9328,11 +8616,7 @@ static void sync_keyboard_layout(void)
       (g_archive_columns_layout ? ui_px(19) : 0),pad=ui_px(5),gap=ui_px(4);
   const int keyboard_y=g_canvas_h-touch_keyboard_height(g_canvas_h,ui_px(100))-ui_px(4);
   if(g_settings_panel){
-#ifdef INTERNET_ARCHIVE_STANDALONE
     const int bottom=g_keyboard_open ? keyboard_y-ui_px(4) : g_canvas_h-ui_px(30);
-#else
-    const int bottom=g_keyboard_open ? keyboard_y-ui_px(4) : g_canvas_h-ui_px(10);
-#endif
     lv_obj_set_height(g_settings_panel,bottom-(g_layout_status_h+g_layout_header_h+ui_px(7)));
   }
   if(g_list){
@@ -9544,20 +8828,14 @@ static int build_ui_on_host(void *arg)
   const uint32_t view_icons[6] = {0xf0a0U, 0xf6ffU, 0xf54eU, 0xf187U, 0xf005U, 0xf013U};
   const bool topbar_archive_source = g_source == SOURCE_ARCHIVE;
   for (int i = 0; i < 6; i++) {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     if (i != SOURCE_ARCHIVE && i != 4 && i != 5) continue;
-#endif
     lv_obj_t *button = lv_button_create(topbar);
     g_toolbar_buttons[i] = button;
     lv_obj_set_size(button,view_size,view_size);
-#ifdef INTERNET_ARCHIVE_STANDALONE
     const int visible_index = i == SOURCE_ARCHIVE ? 0 :
                               i == 4 ? 1 :
                               i == 5 && topbar_archive_source ? 3 : 2;
     lv_obj_set_pos(button,ui_px(8)+visible_index*(view_size+view_gap),(status_h-view_size)/2);
-#else
-    lv_obj_set_pos(button,ui_px(8)+i*(view_size+view_gap),(status_h-view_size)/2);
-#endif
     lv_obj_set_style_pad_all(button, 0, LV_PART_MAIN);
     style_button(button, i < SOURCE_COUNT ?
                  (!g_favorites_mode && i == g_source) :
@@ -9570,7 +8848,6 @@ static int build_ui_on_host(void *arg)
     lv_obj_t *icon = create_fa_label(button, view_icons[i], lv_color_hex(COL_TEXT));
     lv_obj_center(icon);
   }
-#ifdef INTERNET_ARCHIVE_STANDALONE
   if (topbar_archive_source) {
     g_toolbar_buttons[12] = lv_button_create(topbar);
     lv_obj_set_size(g_toolbar_buttons[12], view_size, view_size);
@@ -9589,17 +8866,12 @@ static int build_ui_on_host(void *arg)
     lv_obj_set_style_text_color(g_archive_queue_button_count, lv_color_hex(COL_TEXT), LV_PART_MAIN);
     lv_obj_align(g_archive_queue_button_count, LV_ALIGN_TOP_RIGHT, -ui_px(2), 0);
   }
-#endif
 
   lv_obj_t *brand = lv_label_create(topbar);
   int brand_width = ui_px(112);
   const lv_font_t *brand_font = g_canvas_w<800 ? &lv_font_montserrat_12 : &lv_font_montserrat_28;
   lv_point_t brand_size;
-#ifdef INTERNET_ARCHIVE_STANDALONE
   const char *brand_text = "INTERNET ARCHIVE";
-#else
-  const char *brand_text = "ESPHOMEBREW";
-#endif
   lv_text_get_size(&brand_size, brand_text, brand_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
   if (brand_size.x > brand_width) brand_font = &lv_font_montserrat_20;
   lv_label_set_text(brand, brand_text);
@@ -9945,7 +9217,6 @@ static int build_ui_on_host(void *arg)
     const int row_gap = ui_px(4);
     const int first_row_y = ui_px(24);
     const int step_y = row_h + row_gap;
-#ifdef INTERNET_ARCHIVE_STANDALONE
     /* Native PAPP2 apps cannot control the PAX launcher’s brightness, mount
      * state, C6 updater, or static-IP settings. Delegate supported system
      * controls to P4 Launcher and keep this page focused on Archive options. */
@@ -10094,476 +9365,6 @@ static int build_ui_on_host(void *arg)
     tooltip_configure();
     if (g_mouse_cursor != NULL) lv_obj_move_foreground(g_mouse_cursor);
     return 0;
-#else
-    int row_y[49];
-    for (int row = 0; row < 49; row++) {
-      int visual_row = row;
-      if (row < 20) visual_row += 5;
-      else if (row < 25) visual_row -= 20;
-      if(row>=30)visual_row=24+(row-30);
-      else if(visual_row>=24)visual_row+=4;
-      if(row==35)visual_row=32;
-      else if(row==34)visual_row=33;
-      else if(row==28 || row==29)visual_row+=2;
-      if(row>=36)visual_row=row;
-      if(row==29)visual_row=52;
-      /* Network precedes Archive; callback IDs and the later rows stay stable. */
-      if(visual_row>=17 && visual_row<=28)visual_row-=8;
-      else if(visual_row>=9 && visual_row<=16)visual_row+=12;
-      if(visual_row>=30)visual_row++; /* Room for Tooltips after App Details. */
-      row_y[row] = first_row_y + step_y * visual_row;
-      if(visual_row>=18)row_y[row]+=ui_px(18); /* Wi-Fi scan status. */
-      if(visual_row>=29)row_y[row]+=ui_px(12); /* Archive S3 status height. */
-    }
-
-    row_y[47]=row_y[25]+step_y;
-    row_y[48]=row_y[47]+step_y;
-
-    settings_text(panel, "MASTER VOLUME", label_x, row_y[0],
-                  control_x - label_x - ui_px(6), font, false);
-    g_volume_value = lv_label_create(panel);
-    lv_label_set_text_fmt(g_volume_value, "%d%%", g_volume_level);
-    lv_obj_set_style_text_color(g_volume_value, lv_color_hex(COL_MUTED), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_volume_value, font, LV_PART_MAIN);
-    lv_obj_set_width(g_volume_value, control_w);
-    lv_obj_set_style_text_align(g_volume_value, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-    lv_obj_align(g_volume_value, LV_ALIGN_TOP_LEFT, control_x, row_y[0] - ui_px(1));
-    g_volume_slider = lv_slider_create(panel);
-    lv_obj_set_size(g_volume_slider, control_w, ui_px(7));
-    lv_obj_set_pos(g_volume_slider, control_x, row_y[0] + row_h - ui_px(10));
-    lv_slider_set_range(g_volume_slider, 0, 100);
-    lv_slider_set_value(g_volume_slider, g_volume_level, LV_ANIM_OFF);
-    lv_obj_add_event_cb(g_volume_slider, settings_slider_event, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(g_volume_slider, settings_focus_event, LV_EVENT_PRESSED, (void *)(intptr_t)0);
-    g_settings_focus_widgets[0] = g_volume_slider;
-
-    settings_text(panel, "DISPLAY BRIGHTNESS", label_x, row_y[1],
-                  control_x - label_x - ui_px(6), font, false);
-    g_brightness_value = lv_label_create(panel);
-    lv_label_set_text_fmt(g_brightness_value, "%d%%", g_brightness_level);
-    lv_obj_set_style_text_color(g_brightness_value, lv_color_hex(COL_MUTED), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_brightness_value, font, LV_PART_MAIN);
-    lv_obj_set_width(g_brightness_value, control_w);
-    lv_obj_set_style_text_align(g_brightness_value, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-    lv_obj_align(g_brightness_value, LV_ALIGN_TOP_LEFT, control_x, row_y[1] - ui_px(1));
-    g_brightness_slider = lv_slider_create(panel);
-    lv_obj_set_size(g_brightness_slider, control_w, ui_px(7));
-    lv_obj_set_pos(g_brightness_slider, control_x, row_y[1] + row_h - ui_px(10));
-    lv_slider_set_range(g_brightness_slider, 5, 100);
-    lv_slider_set_value(g_brightness_slider, g_brightness_level, LV_ANIM_OFF);
-    lv_obj_add_event_cb(g_brightness_slider, settings_slider_event, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(g_brightness_slider, settings_focus_event, LV_EVENT_PRESSED, (void *)(intptr_t)1);
-    g_settings_focus_widgets[1] = g_brightness_slider;
-
-    settings_text(panel, "AUTO BRIGHTNESS", label_x, row_y[2],
-                  control_x - label_x - ui_px(6), font, false);
-    g_auto_brightness_button = lv_button_create(panel);
-    lv_obj_set_size(g_auto_brightness_button, ui_px(44), ui_px(18));
-    lv_obj_set_pos(g_auto_brightness_button, control_x, row_y[2] + (row_h - ui_px(18)) / 2);
-    style_button(g_auto_brightness_button, g_settings_focus == 2);
-    lv_obj_add_event_cb(g_auto_brightness_button, auto_brightness_event, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(g_auto_brightness_button, settings_focus_event, LV_EVENT_PRESSED,
-                        (void *)(intptr_t)2);
-    g_auto_brightness_state_label = lv_label_create(g_auto_brightness_button);
-    lv_label_set_text(g_auto_brightness_state_label, g_auto_brightness_enabled ? "ON" : "OFF");
-    lv_obj_set_style_text_color(g_auto_brightness_state_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_auto_brightness_state_label, font, LV_PART_MAIN);
-    lv_obj_center(g_auto_brightness_state_label);
-    g_settings_focus_widgets[2] = g_auto_brightness_button;
-
-    settings_text(panel, "BACKGROUND ART", label_x, row_y[3],
-                  control_x - label_x - ui_px(6), font, false);
-    g_background_dropdown = lv_dropdown_create(panel);
-    lv_obj_set_size(g_background_dropdown, control_w, ui_px(18));
-    lv_obj_set_pos(g_background_dropdown, control_x, row_y[3] + (row_h - ui_px(18)) / 2);
-    lv_obj_set_style_bg_color(g_background_dropdown, lv_color_hex(COL_PANEL), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(g_background_dropdown, LV_OPA_60, LV_PART_MAIN);
-    lv_obj_set_style_border_color(g_background_dropdown,
-                                  lv_color_hex(g_settings_focus == 3 ? COL_ACCENT : COL_MUTED), LV_PART_MAIN);
-    lv_obj_set_style_border_width(g_background_dropdown, g_settings_focus == 3 ? 2 : 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(g_background_dropdown, 4, LV_PART_MAIN);
-    lv_obj_set_style_text_color(g_background_dropdown, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_background_dropdown, font, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(g_background_dropdown, lv_color_hex(COL_PANEL), LV_PART_ITEMS);
-    lv_obj_set_style_bg_opa(g_background_dropdown, LV_OPA_70, LV_PART_ITEMS);
-    lv_obj_set_style_border_color(g_background_dropdown, lv_color_hex(COL_MUTED), LV_PART_ITEMS);
-    lv_obj_set_style_border_width(g_background_dropdown, 1, LV_PART_ITEMS);
-    lv_obj_set_style_radius(g_background_dropdown, 4, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(g_background_dropdown, lv_color_hex(COL_TEXT), LV_PART_ITEMS);
-    lv_obj_set_style_text_opa(g_background_dropdown, LV_OPA_COVER, LV_PART_ITEMS);
-    lv_obj_set_style_text_font(g_background_dropdown, font, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(g_background_dropdown, lv_color_hex(COL_SELECTED), LV_PART_SELECTED);
-    lv_obj_set_style_bg_opa(g_background_dropdown, LV_OPA_80, LV_PART_SELECTED);
-    lv_obj_set_style_text_color(g_background_dropdown, lv_color_hex(COL_TEXT), LV_PART_SELECTED);
-    lv_obj_set_style_text_opa(g_background_dropdown, LV_OPA_COVER, LV_PART_SELECTED);
-    lv_dropdown_set_options(g_background_dropdown, g_background_options);
-    lv_dropdown_set_selected(g_background_dropdown, (uint32_t)(g_background_index + 1));
-    lv_dropdown_set_dir(g_background_dropdown, LV_DIR_TOP);
-    lv_dropdown_set_text_static(g_background_dropdown, "");
-    g_background_value_label = lv_label_create(g_background_dropdown);
-    lv_label_set_long_mode(g_background_value_label,
-        g_settings_focus == 3 ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(g_background_value_label, control_w - ui_px(28));
-    lv_obj_set_style_text_color(g_background_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_background_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_background_value_label, LV_ALIGN_LEFT_MID, ui_px(5), 0);
-    lv_obj_add_event_cb(g_background_dropdown, background_dropdown_event, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(g_background_dropdown, background_dropdown_event, LV_EVENT_CLICKED, NULL);
-    g_settings_focus_widgets[3] = g_background_dropdown;
-    g_background_choice = g_background_index + 1;
-    if (g_background_dropdown_open)
-      lv_dropdown_open(g_background_dropdown);
-
-    settings_text(panel, "ARCHIVE COLLECTION (SAVED ON SD)", label_x, row_y[4],
-                  control_x - label_x - ui_px(6), font, false);
-    g_archive_collection_button = settings_button(panel, 4, control_x, row_y[4],
-                                                   control_w, ui_px(18), -13);
-    g_archive_collection_value_label = lv_label_create(g_archive_collection_button);
-    lv_label_set_text(g_archive_collection_value_label, g_archive_collection);
-    lv_label_set_long_mode(g_archive_collection_value_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_archive_collection_value_label, control_w - ui_px(10));
-    lv_obj_set_style_text_color(g_archive_collection_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_collection_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_archive_collection_value_label, LV_ALIGN_LEFT_MID, 0, 0);
-
-    settings_text(panel, "STARTUP LISTING", label_x, row_y[48],
-                  control_x - label_x - ui_px(6), font, false);
-    lv_obj_t *archive_startup_button = settings_button(panel, 40, control_x, row_y[48],
-                                                       control_w, ui_px(18), -84);
-    g_archive_startup_value_label = lv_label_create(archive_startup_button);
-    lv_label_set_text(g_archive_startup_value_label, g_archive_startup_url[0] ?
-                      g_archive_startup_url : "Select to set; blank disables");
-    lv_label_set_long_mode(g_archive_startup_value_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_archive_startup_value_label, control_w - ui_px(10));
-    lv_obj_set_style_text_color(g_archive_startup_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_startup_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_archive_startup_value_label, LV_ALIGN_LEFT_MID, 0, 0);
-
-    settings_text(panel, "ARCHIVE EMAIL", label_x, row_y[5],
-                  control_x - label_x - ui_px(6), font, false);
-    lv_obj_t *archive_email_button = settings_button(panel, 5, control_x, row_y[5],
-                                                     control_w, ui_px(18), -40);
-    g_archive_email_value_label = lv_label_create(archive_email_button);
-    lv_label_set_text(g_archive_email_value_label,
-                      g_archive_email[0] != '\0' ? g_archive_email : "Select to enter email");
-    lv_label_set_long_mode(g_archive_email_value_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_archive_email_value_label, control_w - ui_px(10));
-    lv_obj_set_style_text_color(g_archive_email_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_email_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_archive_email_value_label, LV_ALIGN_LEFT_MID, 0, 0);
-
-    settings_text(panel, "ARCHIVE PASSWORD", label_x, row_y[6],
-                  control_x - label_x - ui_px(6), font, false);
-    lv_obj_t *archive_password_button = settings_button(panel, 6, control_x, row_y[6],
-                                                        control_w, ui_px(18), -41);
-    g_archive_password_value_label = lv_label_create(archive_password_button);
-    lv_label_set_text(g_archive_password_value_label,
-                      g_archive_password[0] != '\0' ? "********" : "Select to enter password");
-    lv_obj_set_style_text_color(g_archive_password_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_password_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_archive_password_value_label, LV_ALIGN_LEFT_MID, 0, 0);
-
-    settings_text(panel, "SESSION", label_x, row_y[7],
-                  control_x - label_x - ui_px(6), font, false);
-    g_archive_auth_status_label = settings_text(panel, g_archive_auth_status, control_x,
-                                                 row_y[7], control_w, font, true);
-
-    settings_text(panel, "ARCHIVE ACCOUNT (SAVED ON SD)", label_x, row_y[8],
-                  control_x - label_x - ui_px(6), font, false);
-    g_archive_login_button = settings_button(panel, 7, control_x, row_y[8],
-                                              control_w, ui_px(18), -42);
-    g_archive_login_button_label = lv_label_create(g_archive_login_button);
-    lv_label_set_text(g_archive_login_button_label, g_archive_authenticated ? "SIGN OUT" : "SIGN IN");
-    lv_obj_set_style_text_color(g_archive_login_button_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_login_button_label, font, LV_PART_MAIN);
-    lv_obj_center(g_archive_login_button_label);
-
-    settings_text(panel, "IA S3 ACCESS KEY", label_x, row_y[9],
-                  control_x - label_x - ui_px(6), font, false);
-    const int key_eye_gap = ui_px(3);
-    const int key_eye_size = ui_px(18);
-    const int key_field_w = control_w - key_eye_size - key_eye_gap;
-    lv_obj_t *archive_s3_access_button = settings_button(panel, 8, control_x, row_y[9],
-                                                         key_field_w, ui_px(18), -44);
-    g_archive_s3_access_value_label = lv_label_create(archive_s3_access_button);
-    lv_obj_set_width(g_archive_s3_access_value_label, key_field_w - ui_px(10));
-    lv_obj_set_style_text_color(g_archive_s3_access_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_s3_access_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_archive_s3_access_value_label, LV_ALIGN_LEFT_MID, 0, 0);
-    (void)create_archive_s3_visibility_button(panel,
-        control_x + key_field_w + key_eye_gap, row_y[9], 0);
-
-    settings_text(panel, "IA S3 SECRET KEY", label_x, row_y[10],
-                  control_x - label_x - ui_px(6), font, false);
-    lv_obj_t *archive_s3_secret_button = settings_button(panel, 9, control_x, row_y[10],
-                                                         key_field_w, ui_px(18), -45);
-    g_archive_s3_secret_value_label = lv_label_create(archive_s3_secret_button);
-    lv_obj_set_width(g_archive_s3_secret_value_label, key_field_w - ui_px(10));
-    lv_obj_set_style_text_color(g_archive_s3_secret_value_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_archive_s3_secret_value_label, font, LV_PART_MAIN);
-    lv_obj_align(g_archive_s3_secret_value_label, LV_ALIGN_LEFT_MID, 0, 0);
-    (void)create_archive_s3_visibility_button(panel,
-        control_x + key_field_w + key_eye_gap, row_y[10], 1);
-
-    lv_obj_t *s3_status_title = settings_text(panel, "S3 STATUS (/sd/config)", label_x, row_y[11],
-                                              control_x - label_x - ui_px(6), font, false);
-    lv_obj_set_pos(s3_status_title, label_x,
-                   row_y[11] + (ui_px(34) - ui_px(18)) / 2);
-    const int key_action_gap = ui_px(4);
-    const int key_status_w = control_w * 38 / 100;
-    const int key_action_w = (control_w - key_status_w - key_action_gap * 2) / 2;
-    g_archive_s3_status_label = settings_text(panel, g_archive_s3_status,
-        control_x, row_y[11], key_status_w,
-        font, true);
-    lv_label_set_long_mode(g_archive_s3_status_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_height(g_archive_s3_status_label, ui_px(34));
-    lv_obj_set_pos(g_archive_s3_status_label, control_x, row_y[11]);
-    lv_obj_t *check_keys_button = settings_button(panel, 10, control_x + key_status_w + key_action_gap,
-        row_y[11] + ui_px(7), key_action_w, ui_px(18), -46);
-    lv_obj_t *check_keys_label = lv_label_create(check_keys_button);
-    lv_label_set_text(check_keys_label, "CHECK");
-    lv_obj_set_style_text_color(check_keys_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(check_keys_label, font, LV_PART_MAIN);
-    lv_obj_center(check_keys_label);
-    lv_obj_t *clear_keys_button = settings_button(panel, 11, control_x + key_status_w + key_action_gap * 2 + key_action_w,
-        row_y[11] + ui_px(7), key_action_w, ui_px(18), -47);
-    lv_obj_t *clear_keys_label = lv_label_create(clear_keys_button);
-    lv_label_set_text(clear_keys_label, "CLEAR");
-    lv_obj_set_style_text_color(clear_keys_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(clear_keys_label, font, LV_PART_MAIN);
-    lv_obj_center(clear_keys_label);
-
-    lv_obj_t *network_heading = lv_label_create(panel);
-    lv_label_set_text(network_heading, "NETWORK");
-    lv_obj_t *bluetooth_button=settings_button(panel,38,control_x,row_y[12],control_w,ui_px(18),-82);
-    lv_obj_t *bluetooth_label=lv_label_create(bluetooth_button);lv_label_set_text(bluetooth_label,"BLUETOOTH DEVICES");lv_obj_center(bluetooth_label);
-
-    lv_obj_set_style_text_color(network_heading, lv_color_hex(COL_ACCENT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(network_heading, font, LV_PART_MAIN);
-    lv_obj_set_pos(network_heading, label_x, row_y[12]);
-    g_network_status_label = settings_text(panel, "", label_x, row_y[13], content_w-label_x-ui_px(8), font, true);
-
-    settings_text(panel, "DHCP", label_x, row_y[14], control_x - label_x - ui_px(6), font, false);
-    g_network_dhcp_button = settings_button(panel, 12, control_x, row_y[14], control_w, ui_px(18), -34);
-    g_network_dhcp_label = lv_label_create(g_network_dhcp_button);
-    lv_obj_set_style_text_color(g_network_dhcp_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_network_dhcp_label, font, LV_PART_MAIN);
-    lv_obj_center(g_network_dhcp_label);
-    g_settings_focus_widgets[12] = g_network_dhcp_button;
-
-    static const char *const network_field_names[4] = {"IP ADDRESS", "SUBNET MASK", "GATEWAY", "DNS SERVER"};
-    static const int network_field_actions[4] = {-30, -31, -32, -33};
-    for (int field = 0; field < 4; field++) {
-      const int row = 15 + field;
-      settings_text(panel, network_field_names[field], label_x, row_y[row],
-                    control_x - label_x - ui_px(6), font, false);
-      lv_obj_t *button = settings_button(panel, 13 + field, control_x, row_y[row],
-                                         control_w, ui_px(18), network_field_actions[field]);
-      g_network_value_labels[field] = lv_label_create(button);
-      lv_obj_set_style_text_color(g_network_value_labels[field], lv_color_hex(COL_TEXT), LV_PART_MAIN);
-      lv_obj_set_style_text_font(g_network_value_labels[field], font, LV_PART_MAIN);
-      lv_obj_align(g_network_value_labels[field], LV_ALIGN_LEFT_MID, 0, 0);
-    }
-    const char *extra_names[4]={"PAX SUPPLY SERVER","WI-FI NAME","WI-FI PASSWORD","CHANGE WI-FI"};
-    for(int item=0;item<4;item++){
-      settings_text(panel,extra_names[item],label_x,row_y[30+item],control_x-label_x-ui_px(6),font,false);
-      lv_obj_t *button=settings_button(panel,25+item,control_x,row_y[30+item],item==1 ? control_w/2-ui_px(2) : control_w,ui_px(18),-62-item);
-      g_network_extra_labels[item]=lv_label_create(button);
-      lv_obj_set_width(g_network_extra_labels[item],(item==1 ? control_w/2 : control_w)-ui_px(12));
-      lv_label_set_long_mode(g_network_extra_labels[item],LV_LABEL_LONG_DOT);
-      lv_obj_set_style_text_font(g_network_extra_labels[item],font,LV_PART_MAIN);
-      lv_obj_set_style_text_color(g_network_extra_labels[item],lv_color_hex(COL_TEXT),LV_PART_MAIN);
-      lv_obj_center(g_network_extra_labels[item]);
-    }
-    g_wifi_dropdown=lv_dropdown_create(panel);
-    lv_obj_set_pos(g_wifi_dropdown,control_x+control_w/2+ui_px(2),row_y[31]+(ui_px(22)-ui_px(18))/2);
-    lv_obj_set_size(g_wifi_dropdown,control_w/2-ui_px(2),ui_px(18));
-    lv_obj_set_style_pad_all(g_wifi_dropdown,ui_px(2),LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_wifi_dropdown,font,LV_PART_MAIN);
-    lv_obj_set_style_bg_color(g_wifi_dropdown,lv_color_hex(COL_PANEL),LV_PART_MAIN);
-    lv_obj_set_style_text_color(g_wifi_dropdown,lv_color_hex(COL_TEXT),LV_PART_MAIN);
-    lv_obj_set_style_bg_color(g_wifi_dropdown,lv_color_hex(COL_PANEL),LV_PART_ITEMS);
-    lv_obj_set_style_text_color(g_wifi_dropdown,lv_color_hex(COL_TEXT),LV_PART_ITEMS);
-    lv_obj_set_style_text_font(g_wifi_dropdown,font,LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(g_wifi_dropdown,lv_color_hex(COL_SELECTED),LV_PART_SELECTED);
-    lv_dropdown_set_dir(g_wifi_dropdown,LV_DIR_TOP);
-    g_settings_focus_widgets[36]=g_wifi_dropdown;
-    lv_obj_add_event_cb(g_wifi_dropdown,wifi_dropdown_event,LV_EVENT_CLICKED,NULL);
-    lv_obj_add_event_cb(g_wifi_dropdown,wifi_dropdown_event,LV_EVENT_READY,NULL);
-    lv_obj_add_event_cb(g_wifi_dropdown,wifi_dropdown_event,LV_EVENT_CANCEL,NULL);
-    lv_obj_add_event_cb(g_wifi_dropdown,wifi_dropdown_event,LV_EVENT_VALUE_CHANGED,NULL);
-    g_wifi_scan_message_label=lv_label_create(panel);
-    lv_obj_set_pos(g_wifi_scan_message_label,control_x,row_y[31]+ui_px(22));
-    lv_obj_set_width(g_wifi_scan_message_label,control_w);
-    lv_label_set_long_mode(g_wifi_scan_message_label,LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(g_wifi_scan_message_label,font,LV_PART_MAIN);
-    lv_obj_set_style_text_color(g_wifi_scan_message_label,lv_color_hex(COL_MUTED),LV_PART_MAIN);
-    (void)update_wifi_picker_on_host(NULL);
-    settings_text(panel, "SAVE NETWORK SETTINGS", label_x, row_y[19],
-                  control_x - label_x - ui_px(6), font, false);
-    g_network_apply_button = settings_button(panel, 17, control_x, row_y[19],
-                                              control_w, ui_px(18), -35);
-    lv_obj_t *apply_label = lv_label_create(g_network_apply_button);
-    lv_label_set_text(apply_label, "APPLY");
-    lv_obj_set_style_text_color(apply_label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(apply_label, font, LV_PART_MAIN);
-    lv_obj_center(apply_label);
-
-    lv_obj_t *storage_heading = lv_label_create(panel);
-    lv_label_set_text(storage_heading, "STORAGE");
-    lv_obj_set_style_text_color(storage_heading, lv_color_hex(COL_ACCENT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(storage_heading, font, LV_PART_MAIN);
-    lv_obj_set_pos(storage_heading, label_x, row_y[20]);
-    settings_text(panel, "SD CARD (/sd)", label_x, row_y[21], control_x - label_x - ui_px(6), font, false);
-    g_storage_status_labels[PAX_STORAGE_SD] = settings_text(panel, "", control_x, row_y[21],
-                                                              control_w, font, true);
-    settings_text(panel, "SD CARD ACCESS", label_x, row_y[22], control_x - label_x - ui_px(6), font, false);
-    g_storage_buttons[PAX_STORAGE_SD] = settings_button(panel, 18, control_x, row_y[22],
-                                                          control_w, ui_px(18), -36);
-    g_storage_button_labels[PAX_STORAGE_SD] = lv_label_create(g_storage_buttons[PAX_STORAGE_SD]);
-    lv_obj_set_style_text_color(g_storage_button_labels[PAX_STORAGE_SD], lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_storage_button_labels[PAX_STORAGE_SD], font, LV_PART_MAIN);
-    lv_obj_center(g_storage_button_labels[PAX_STORAGE_SD]);
-    settings_text(panel, "USB STORAGE (/usb0)", label_x, row_y[23], control_x - label_x - ui_px(6), font, false);
-    g_storage_status_labels[PAX_STORAGE_USB] = settings_text(panel, "", control_x, row_y[23],
-                                                               control_w, font, true);
-    settings_text(panel, "USB STORAGE ACCESS", label_x, row_y[24], control_x - label_x - ui_px(6), font, false);
-    g_storage_buttons[PAX_STORAGE_USB] = settings_button(panel, 19, control_x, row_y[24],
-                                                           control_w, ui_px(18), -37);
-    g_storage_button_labels[PAX_STORAGE_USB] = lv_label_create(g_storage_buttons[PAX_STORAGE_USB]);
-    lv_obj_set_style_text_color(g_storage_button_labels[PAX_STORAGE_USB], lv_color_hex(COL_TEXT), LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_storage_button_labels[PAX_STORAGE_USB], font, LV_PART_MAIN);
-    lv_obj_center(g_storage_button_labels[PAX_STORAGE_USB]);
-    settings_text(panel, "APP DETAILS ON SELECT", label_x, row_y[25],
-                  control_x - label_x - ui_px(6), font, false);
-    g_app_details_switch = lv_switch_create(panel);
-    lv_obj_set_size(g_app_details_switch, ui_px(44), ui_px(18));
-    lv_obj_set_pos(g_app_details_switch, control_x, row_y[25] + (row_h - ui_px(18)) / 2);
-    if (g_app_details_enabled) lv_obj_add_state(g_app_details_switch, LV_STATE_CHECKED);
-    else lv_obj_clear_state(g_app_details_switch, LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(g_app_details_switch, lv_color_hex(COL_PANEL), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(g_app_details_switch, lv_color_hex(COL_OK), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(g_app_details_switch, lv_color_hex(COL_MUTED), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(g_app_details_switch, lv_color_hex(COL_TEXT), LV_PART_KNOB);
-    lv_obj_set_style_border_color(g_app_details_switch,
-        lv_color_hex(g_settings_focus == 20 ? COL_ACCENT : COL_MUTED), LV_PART_MAIN);
-    lv_obj_set_style_border_width(g_app_details_switch, 1, LV_PART_MAIN);
-    lv_obj_add_event_cb(g_app_details_switch, settings_focus_event, LV_EVENT_PRESSED,
-                        (void *)(intptr_t)20);
-    lv_obj_add_event_cb(g_app_details_switch, app_details_switch_event, LV_EVENT_VALUE_CHANGED, NULL);
-    g_settings_focus_widgets[20] = g_app_details_switch;
-    settings_text(panel,"TOOLTIPS",label_x,row_y[47],control_x-label_x-ui_px(6),font,false);
-    lv_obj_t *tips=settings_button(panel,37,control_x,row_y[47],control_w,ui_px(18),-75);
-    g_tooltips_value=lv_label_create(tips);
-    lv_label_set_text(g_tooltips_value,g_tooltips_enabled ? "ON" : "OFF");
-    lv_obj_set_style_text_font(g_tooltips_value,font,LV_PART_MAIN);
-    lv_obj_set_style_text_color(g_tooltips_value,lv_color_hex(COL_TEXT),LV_PART_MAIN);
-    lv_obj_center(g_tooltips_value);
-    const char *list_options[2]={"HIDE .PAX EXTENSION","FILE DETAILS IN LIST"};
-    for(int option=0;option<2;option++){
-      settings_text(panel,list_options[option],label_x,row_y[26+option],control_x-label_x-ui_px(6),font,false);
-      lv_obj_t *toggle=lv_switch_create(panel);g_list_switches[option]=toggle;
-      lv_obj_set_size(toggle,ui_px(44),ui_px(18));
-      lv_obj_set_pos(toggle,control_x,row_y[26+option]+(row_h-ui_px(18))/2);
-      if(option==0 ? g_hide_pax_extension : g_list_file_details)lv_obj_add_state(toggle,LV_STATE_CHECKED);
-      lv_obj_set_style_bg_color(toggle,lv_color_hex(COL_PANEL),LV_PART_MAIN);
-      lv_obj_set_style_bg_color(toggle,lv_color_hex(COL_OK),LV_PART_INDICATOR|LV_STATE_CHECKED);
-      lv_obj_set_style_bg_color(toggle,lv_color_hex(COL_MUTED),LV_PART_INDICATOR);
-      lv_obj_set_style_bg_color(toggle,lv_color_hex(COL_TEXT),LV_PART_KNOB);
-      lv_obj_set_style_border_width(toggle,1,LV_PART_MAIN);
-      lv_obj_set_style_border_color(toggle,lv_color_hex(g_settings_focus==22+option ? COL_ACCENT : COL_MUTED),LV_PART_MAIN);
-      lv_obj_add_event_cb(toggle,settings_focus_event,LV_EVENT_PRESSED,(void *)(intptr_t)(22+option));
-      lv_obj_add_event_cb(toggle,list_switch_event,LV_EVENT_VALUE_CHANGED,(void *)(intptr_t)option);
-      g_settings_focus_widgets[22+option]=toggle;
-    }
-    settings_text(panel,"FILE SIZE UNITS",label_x,row_y[35],control_x-label_x-ui_px(6),font,false);
-    lv_obj_t *size_button=settings_button(panel,30,control_x,row_y[35],control_w,ui_px(18),-68);
-    g_size_value_label=lv_label_create(size_button);lv_label_set_text(g_size_value_label,pax_size_unit_name(g_size_unit));
-    lv_obj_set_style_text_color(g_size_value_label,lv_color_hex(COL_TEXT),LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_size_value_label,font,LV_PART_MAIN);lv_obj_center(g_size_value_label);
-    settings_text(panel,"LIST SORT",label_x,row_y[34],control_x-label_x-ui_px(6),font,false);
-    lv_obj_t *sort_button=settings_button(panel,29,control_x,row_y[34],control_w,ui_px(18),-67);
-    g_sort_value_label=lv_label_create(sort_button);lv_label_set_text(g_sort_value_label,pax_sort_name(g_sort_mode));
-    lv_obj_set_style_text_color(g_sort_value_label,lv_color_hex(COL_TEXT),LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_sort_value_label,font,LV_PART_MAIN);lv_obj_center(g_sort_value_label);
-    settings_text(panel,"THEME",label_x,row_y[28],control_x-label_x-ui_px(6),font,false);
-    lv_obj_t *theme_button=settings_button(panel,24,control_x,row_y[28],control_w,ui_px(18),-49);
-    g_theme_value_label=lv_label_create(theme_button);lv_label_set_text(g_theme_value_label,g_theme.name);
-    lv_obj_set_style_text_color(g_theme_value_label,lv_color_hex(COL_TEXT),LV_PART_MAIN);
-    lv_obj_set_style_text_font(g_theme_value_label,font,LV_PART_MAIN);lv_obj_center(g_theme_value_label);
-    const char *c6_names[3]={"C6 APPROVED SOURCE","VERIFY C6 FIRMWARE","INSTALL VERIFIED C6"};
-    for(int i=0;i<3;i++){
-      settings_text(panel,c6_names[i],label_x,row_y[36+i],control_x-label_x-ui_px(6),font,false);
-      lv_obj_t *button=settings_button(panel,31+i,control_x,row_y[36+i],control_w,ui_px(18),-70-i);
-      g_c6_labels[i]=lv_label_create(button);
-      lv_label_set_text(g_c6_labels[i],i==0 ? g_c6_source : i==1 ? "CHECK FIRMWARE" : "INSTALL & RESTART");
-      lv_obj_set_width(g_c6_labels[i],control_w-ui_px(12));lv_label_set_long_mode(g_c6_labels[i],LV_LABEL_LONG_DOT);
-      lv_obj_set_style_text_font(g_c6_labels[i],font,LV_PART_MAIN);lv_obj_center(g_c6_labels[i]);
-    }
-    g_c6_progress=lv_bar_create(panel);
-    lv_obj_set_pos(g_c6_progress,label_x,row_y[39]+ui_px(6));
-    lv_obj_set_size(g_c6_progress,content_w-label_x-ui_px(8),ui_px(10));
-    lv_bar_set_range(g_c6_progress,0,100);
-    lv_obj_set_style_bg_color(g_c6_progress,lv_color_hex(COL_PANEL),LV_PART_MAIN);
-    lv_obj_set_style_bg_color(g_c6_progress,lv_color_hex(COL_ACCENT),LV_PART_INDICATOR);
-    g_c6_labels[3]=settings_text(panel,"C6 firmware: board-recommended image is selected automatically",label_x,row_y[39]+step_y,content_w-label_x-ui_px(8),font,true);
-    lv_obj_set_height(g_c6_labels[3],ui_px(48));
-    lv_label_set_long_mode(g_c6_labels[3],LV_LABEL_LONG_WRAP);
-    settings_text(panel,"P4 FIRMWARE (GITHUB)",label_x,row_y[43],content_w-label_x-ui_px(8),font,false);
-    for(int i=0;i<2;i++){
-      settings_text(panel,i==0 ? "CHECK THIS DEVICE" : "UPDATE & RESTART",label_x,row_y[44+i],control_x-label_x-ui_px(6),font,false);
-      lv_obj_t *button=settings_button(panel,34+i,control_x,row_y[44+i],control_w,ui_px(18),-73-i);
-      g_firmware_labels[i]=lv_label_create(button);
-      lv_obj_set_width(g_firmware_labels[i],control_w-ui_px(12));lv_label_set_long_mode(g_firmware_labels[i],LV_LABEL_LONG_DOT);
-      lv_obj_set_style_text_font(g_firmware_labels[i],font,LV_PART_MAIN);lv_obj_center(g_firmware_labels[i]);
-    }
-    g_firmware_labels[2]=settings_text(panel,"",label_x,row_y[46],content_w-label_x-ui_px(8),font,true);
-    lv_obj_set_height(g_firmware_labels[2],ui_px(112));lv_label_set_long_mode(g_firmware_labels[2],LV_LABEL_LONG_WRAP);
-    g_settings_message_label = settings_text(panel,g_settings_message,label_x,row_y[29],
-                                              content_w-ui_px(12),font,true);
-
-    settings_text(panel,"CONTROLLERS",label_x,row_y[29]+step_y*2,
-                  content_w-ui_px(12),font,false);
-    lv_obj_t *map_button=settings_button(panel,39,control_x,row_y[29]+step_y*3,control_w,ui_px(18),-83);
-    lv_obj_t *map_label=lv_label_create(map_button);lv_label_set_text(map_label,"SET UP CONTROLLER");lv_obj_center(map_label);
-    settings_text(panel,"ABOUT",label_x,row_y[29]+step_y*5,
-                  content_w-ui_px(12),font,false);
-    settings_text(panel,"Launcher UI " LAUNCHER_UI_VERSION,label_x,row_y[29]+step_y*6,
-                  content_w-ui_px(12),font,true);
-
-    settings_touch_layout(panel,content_w,control_x,control_w,first_row_y,step_y);
-    /* Keep the title/back target visible while the long Settings list scrolls. */
-    const int settings_header_h=settings_target_min+touch_gap_min_for_target(settings_target_min);
-    lv_obj_set_style_pad_top(panel,panel_pad+settings_header_h,LV_PART_MAIN);
-    lv_obj_t *settings_header=lv_obj_create(screen);
-    lv_obj_remove_style_all(settings_header);
-    lv_obj_set_pos(settings_header,margin+1,panel_y+1);
-    lv_obj_set_size(settings_header,panel_w-2,settings_header_h);
-    lv_obj_set_style_bg_color(settings_header,lv_color_hex(COL_PANEL),LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(settings_header,LV_OPA_COVER,LV_PART_MAIN);
-    lv_obj_clear_flag(settings_header,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_parent(heading,settings_header);lv_obj_align(heading,LV_ALIGN_LEFT_MID,ui_px(8),0);
-    lv_obj_set_parent(g_settings_back_button,settings_header);
-    lv_obj_align(g_settings_back_button,LV_ALIGN_RIGHT_MID,-ui_px(8),0);
-    ensure_keyboard(screen);
-    g_footer_label=lv_label_create(screen);
-    lv_label_set_text(g_footer_label,"SETTINGS  A EDIT/SELECT  LEFT/RIGHT ADJUST  B BACK");
-    lv_obj_set_style_text_color(g_footer_label,lv_color_hex(COL_MUTED),LV_PART_MAIN);
-    lv_obj_align(g_footer_label,LV_ALIGN_BOTTOM_MID,0,-ui_px(4));
-    g_last_settings_focus=g_settings_focus;
-    lv_obj_scroll_to_y(panel,0,LV_ANIM_OFF);
-    /* This branch returns before the regular list-page refresh. Populate the
-     * settings controls now so LVGL's default label text ('Text') is never
-     * shown, including immediately after an SD eject/rebuild. */
-    (void)update_selection_on_host(NULL);
-    lv_obj_update_layout(panel);
-    g_svc->log_printf("launcher_ui touch settings: viewport=%dx%d scroll=%d bottom=%d SD=%d volume=%d\n",
-      lv_obj_get_width(panel),lv_obj_get_height(panel),(int)lv_obj_get_scroll_y(panel),(int)lv_obj_get_scroll_bottom(panel),
-      (int)lv_obj_get_y(g_storage_buttons[0]),(int)lv_obj_get_y(g_volume_slider));
-    lv_obj_invalidate(screen);
-    tooltip_configure();
-    return 0;
-#endif
   }
 
   if (g_detail_index >= 0) {
@@ -11807,21 +10608,7 @@ static bool poll_controller(void)
     const int direction = (right_pressed) ? 1 :
                           ((left_pressed) ? -1 : 0);
     if (direction != 0 && g_settings_focus == 0) {
-#ifndef INTERNET_ARCHIVE_STANDALONE
-      g_volume_level += direction * 5;
-      if (g_volume_level < 0) g_volume_level = 0;
-      if (g_volume_level > 100) g_volume_level = 100;
-      g_settings_dirty = true;
-      changed = true;
-#endif
     } else if (direction != 0 && g_settings_focus == 1) {
-#ifndef INTERNET_ARCHIVE_STANDALONE
-      g_brightness_level += direction * 5;
-      if (g_brightness_level < 5) g_brightness_level = 5;
-      if (g_brightness_level > 100) g_brightness_level = 100;
-      g_settings_dirty = true;
-      changed = true;
-#endif
     } else if (direction != 0 && g_settings_focus == 2) {
       set_auto_brightness(direction > 0);
       changed = true;
@@ -11850,7 +10637,6 @@ static bool poll_controller(void)
         g_open_index = -17;
       }
     }
-#ifdef INTERNET_ARCHIVE_STANDALONE
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 0) g_open_index = -86;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 1) g_open_index = -85;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 22) {
@@ -11861,7 +10647,6 @@ static bool poll_controller(void)
       g_archive_s3_secret_revealed = !g_archive_s3_secret_revealed;
       changed = true;
     }
-#endif
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 4) g_open_index = -13;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 40) g_open_index = -84;
     if (a && !g_pad_last[PAX_INPUT_A] && g_settings_focus == 5) g_open_index = -40;
@@ -11996,13 +10781,7 @@ static bool poll_controller(void)
     g_toolbar_focus = g_favorites_mode ? 4 : g_source;
     changed = true;
   } else if (page_up_pressed) {
-#ifndef INTERNET_ARCHIVE_STANDALONE
-    select_source((g_source + SOURCE_COUNT - 1) % SOURCE_COUNT);
-#endif
   } else if (page_down_pressed) {
-#ifndef INTERNET_ARCHIVE_STANDALONE
-    select_source((g_source + 1) % SOURCE_COUNT);
-#endif
   }
   if (g_detail_index < 0 && !g_rom_picker_active && !g_archive_queue_open) {
     if (!g_settings_mode && !g_keyboard_open && !toolbar_was_active && g_toolbar_focus < 0 &&
@@ -12288,11 +11067,7 @@ int app_entry(const internet_archive_services_t *svc)
 
   g_selected = 0;
   g_first_visible = 0;
-#ifdef INTERNET_ARCHIVE_STANDALONE
   g_source = SOURCE_ARCHIVE;
-#else
-  g_source = SOURCE_STORAGE;
-#endif
   g_rom_picker_active = false;
   g_rom_picker_rom_selected = false;
   g_rom_picker_count = 0;
@@ -12723,23 +11498,15 @@ int app_entry(const internet_archive_services_t *svc)
     if (!detail_mode && chosen == -7) {
       g_toolbar_focus = -1;
       g_settings_mode = true;
-#ifdef INTERNET_ARCHIVE_STANDALONE
       g_settings_focus = 0;
-#else
-      g_settings_focus = 18;
-#endif
       g_keyboard_open = false;
       g_network_edit_field = -1;
       g_settings_message[0] = '\0';
       load_archive_credentials();
       load_archive_s3_keys();
-#ifndef INTERNET_ARCHIVE_STANDALONE
-      g_settings_scan_pending=true;g_settings_reload_network=true;
-#endif
       wait_for_input_release();
       continue;
     }
-#ifdef INTERNET_ARCHIVE_STANDALONE
     if (!detail_mode && chosen == -85) {
       (void)papp_ui_volume();
       wait_for_input_release();
@@ -12754,7 +11521,6 @@ int app_entry(const internet_archive_services_t *svc)
       wait_for_input_release();
       continue;
     }
-#endif
     if(!detail_mode && chosen==-75){
       g_tooltips_enabled=!g_tooltips_enabled;
       copy_text(g_settings_message,sizeof(g_settings_message),save_tooltips_preference() ? "Tooltip preference saved on SD card" : "Tooltip preference applied; SD unavailable for saving");
@@ -13060,7 +11826,6 @@ int app_entry(const internet_archive_services_t *svc)
   svc->log_printf("launcher_ui render: builds=%u rows=%u labels=%u styles=%u keyboard=%u metadata=%u\n",g_ui_builds,g_row_updates,g_label_updates,g_button_updates,g_keyboard_transitions,g_metadata_flushes);
   svc->log_printf("launcher_ui I/O: %u jobs, %u cancelled\n",g_io_jobs,g_io_cancelled);
   if (launch_recipe_app) {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     svc->log_printf("Internet Archive: opening Recipe app id=%s with %s\n",
                     RECIPE_APP_ID, g_detail_recipe_path);
     const int result = papp_ui_open_app(RECIPE_APP_ID, g_detail_recipe_path);
@@ -13072,12 +11837,8 @@ int app_entry(const internet_archive_services_t *svc)
       papp_ui_message("Could not open Recipe",
                        "Update P4 Launcher and try opening Recipe again.");
     }
-#else
-    svc->log_printf("Internet Archive: Recipe PAPP2 hand-off is unavailable in this build\n");
-#endif
   } else if (chosen == ARCHIVE_ACTION_PLAY && g_archive_play_app[0] != '\0' &&
       g_archive_play_rom[0] != '\0') {
-#ifdef INTERNET_ARCHIVE_STANDALONE
     svc->log_printf("Internet Archive hand-off: emulator=%s rom=%s\n",
                     g_archive_play_app, g_archive_play_rom);
     const int result = papp_ui_open_app(g_archive_play_app, g_archive_play_rom);
@@ -13093,9 +11854,6 @@ int app_entry(const internet_archive_services_t *svc)
     } else if (result != PAPP_E_OK) {
       papp_ui_message("Could not open download", "The selected app could not open this file. Check that the file format is supported.");
     }
-#else
-    svc->log_printf("Internet Archive: PAPP2 hand-off is not available in this build\n");
-#endif
   } else {
     svc->log_printf("Internet Archive: returning to P4 Launcher\n");
   }
