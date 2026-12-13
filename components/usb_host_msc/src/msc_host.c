@@ -140,7 +140,7 @@ static const usb_intf_desc_t *find_msc_interface(const usb_config_desc_t *config
         const usb_intf_desc_t *ifc_desc = (const usb_intf_desc_t *)next_desc;
 
         if (ifc_desc->bInterfaceClass == USB_CLASS_MASS_STORAGE) {
-            ESP_LOGI(TAG, "MSC candidate iface=%u subclass=0x%02x protocol=0x%02x endpoints=%u",
+            ESP_LOGD(TAG, "MSC candidate iface=%u subclass=0x%02x protocol=0x%02x endpoints=%u",
                      ifc_desc->bInterfaceNumber, ifc_desc->bInterfaceSubClass,
                      ifc_desc->bInterfaceProtocol, ifc_desc->bNumEndpoints);
         }
@@ -355,7 +355,7 @@ static bool is_mass_storage_device(uint8_t dev_addr)
     usb_device_handle_t device;
     const usb_config_desc_t *config_desc;
 
-    ESP_LOGI(TAG, "checking USB device %u for mass storage", dev_addr);
+    ESP_LOGD(TAG, "checking USB device %u for mass storage", dev_addr);
 
     if ( usb_host_device_open(s_msc_driver->client_handle, dev_addr, &device) == ESP_OK) {
         if ( usb_host_get_active_config_descriptor(device, &config_desc) == ESP_OK ) {
@@ -803,9 +803,16 @@ esp_err_t msc_interrupt_transfer(msc_device_t *device, uint8_t *data, size_t siz
     MSC_RETURN_ON_FALSE(device->config.interrupt_in_ep != 0 && size != 0,
                         ESP_ERR_INVALID_ARG);
 
+    /* IN transfers must be a whole number of max-size packets; the status comes in the first bytes */
+    const size_t transfer_size = usb_round_up_to_mps(size, device->config.interrupt_in_mps);
     usb_transfer_t *xfer = device->xfer;
+    if (xfer->data_buffer_size < transfer_size) {
+        MSC_RETURN_ON_ERROR( usb_host_transfer_free(xfer) );
+        MSC_RETURN_ON_ERROR( usb_host_transfer_alloc(transfer_size, 0, &device->xfer) );
+        xfer = device->xfer;
+    }
     xfer->bEndpointAddress = device->config.interrupt_in_ep;
-    xfer->num_bytes = size;
+    xfer->num_bytes = transfer_size;
     xfer->device_handle = device->handle;
     xfer->callback = transfer_callback;
     xfer->timeout_ms = 5000;
@@ -813,10 +820,10 @@ esp_err_t msc_interrupt_transfer(msc_device_t *device, uint8_t *data, size_t siz
 
     MSC_RETURN_ON_ERROR(usb_host_transfer_submit(xfer));
     if (wait_for_transfer_done(xfer) != USB_TRANSFER_STATUS_COMPLETED ||
-        xfer->actual_num_bytes != size) {
+        xfer->actual_num_bytes < size) {
         return ESP_ERR_MSC_INTERNAL;
     }
-    memcpy(data, xfer->data_buffer, xfer->actual_num_bytes);
+    memcpy(data, xfer->data_buffer, size);
     return ESP_OK;
 }
 

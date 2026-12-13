@@ -270,6 +270,92 @@ static esp_err_t check_csw(msc_csw_t *csw, uint32_t tag)
     return csw_ok ? ESP_OK : ESP_FAIL;
 }
 
+/* CBI (Control/Bulk/Interrupt, USB floppy drives): send a command block with ADSC */
+static esp_err_t cbi_adsc(msc_device_t *device, const uint8_t *cdb, size_t cdb_len)
+{
+    usb_transfer_t *xfer = device->xfer;
+    usb_setup_packet_t *setup = (usb_setup_packet_t *)xfer->data_buffer;
+
+    if (xfer->data_buffer_size < USB_SETUP_PACKET_SIZE + cdb_len) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    setup->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT |
+                           USB_BM_REQUEST_TYPE_TYPE_CLASS |
+                           USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
+    setup->bRequest = CBI_ADSC_REQUEST;
+    setup->wValue = 0;
+    setup->wIndex = device->config.iface_num;
+    setup->wLength = cdb_len;
+    memmove(xfer->data_buffer + USB_SETUP_PACKET_SIZE, cdb, cdb_len);
+    return msc_control_transfer(device, USB_SETUP_PACKET_SIZE + cdb_len);
+}
+
+/* CBI 1.1 chapter 2.2: Command Block Reset (SEND DIAGNOSTIC 1D 04, rest 0xFF), then clear both bulk
+ * halts. Errors are not checked: the command has already failed and the next one reports. */
+static void cbi_reset_recovery(msc_device_t *device)
+{
+    uint8_t cb[12];
+
+    memset(cb, 0xFF, sizeof(cb));
+    cb[0] = 0x1D;
+    cb[1] = 0x04;
+    ESP_LOGW(TAG, "CBI reset recovery");
+    cbi_adsc(device, cb, sizeof(cb));
+    clear_feature(device, device->config.bulk_in_ep);
+    clear_feature(device, device->config.bulk_out_ep);
+}
+
+static esp_err_t cbi_execute_command(msc_device_t *device, msc_cbw_t *cbw, void *data, size_t size)
+{
+    uint8_t *cdb = (uint8_t *)(cbw + 1);
+    uint8_t ufi_cdb[12] = {0};
+    uint8_t status[CBI_INTERRUPT_STATUS_SIZE] = {0};
+    const size_t cdb_len = device->config.subclass == UFI_COMMAND_SET ?
+                           sizeof(ufi_cdb) : cbw->cbw_length;
+    esp_err_t err;
+
+    if (cbw->cbw_length == 0 || cbw->cbw_length > 16 || cdb_len > sizeof(ufi_cdb)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (device->config.subclass == UFI_COMMAND_SET) {
+        /* UFI command blocks are always 12 bytes */
+        memcpy(ufi_cdb, cdb, cbw->cbw_length < sizeof(ufi_cdb) ? cbw->cbw_length : sizeof(ufi_cdb));
+        cdb = ufi_cdb;
+    }
+
+    /* 1. Command: a stalled ADSC means the drive refused it; the control pipe clears itself,
+     *    the caller's REQUEST SENSE says why */
+    MSC_RETURN_ON_ERROR(cbi_adsc(device, cdb, cdb_len));
+
+    /* 2. Optional bulk data, as in BOT but with no CBW or CSW */
+    if (data != NULL && size != 0) {
+        const bool in = (cbw->flags & CWB_FLAG_DIRECTION_IN) != 0;
+        err = msc_bulk_transfer(device, (uint8_t *)data, size, in ? MSC_EP_IN : MSC_EP_OUT);
+        if (err == ESP_ERR_MSC_STALL) {
+            /* CBI 2.4.3.1.3: clear the halt, then the interrupt status still follows */
+            clear_feature(device, in ? device->config.bulk_in_ep : device->config.bulk_out_ep);
+            msc_interrupt_transfer(device, status, sizeof(status));
+            return ESP_FAIL;
+        }
+        if (err != ESP_OK) {
+            cbi_reset_recovery(device);
+            return err;
+        }
+    }
+
+    /* 3. Status on the interrupt endpoint (UFI: ASC, ASCQ; else bType, bValue) */
+    err = msc_interrupt_transfer(device, status, sizeof(status));
+    if (err != ESP_OK) {
+        cbi_reset_recovery(device);
+        return err;
+    }
+    if (status[0] != 0 || (status[1] & 0x03) != 0) {
+        ESP_LOGD(TAG, "CBI command 0x%02x completion status %02x:%02x", cdb[0], status[0], status[1]);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 /**
  * @brief Execute BOT command
  *
@@ -292,53 +378,7 @@ static esp_err_t check_csw(msc_csw_t *csw, uint32_t tag)
 esp_err_t bot_execute_command(msc_device_t *device, msc_cbw_t *cbw, void *data, size_t size)
 {
     if (device->config.protocol == MSC_PROTOCOL_CBI) {
-        usb_transfer_t *xfer = device->xfer;
-        usb_setup_packet_t *setup = (usb_setup_packet_t *)xfer->data_buffer;
-        uint8_t *cdb = (uint8_t *)(cbw + 1);
-        uint8_t ufi_cdb[12] = {0};
-        uint8_t status[CBI_INTERRUPT_STATUS_SIZE] = {0};
-        const size_t cdb_len = device->config.subclass == UFI_COMMAND_SET ?
-                               sizeof(ufi_cdb) : cbw->cbw_length;
-
-        if (cbw->cbw_length == 0 || cbw->cbw_length > 16 ||
-            cdb_len > sizeof(ufi_cdb) ||
-            xfer->data_buffer_size < USB_SETUP_PACKET_SIZE + cdb_len) {
-            return ESP_ERR_INVALID_SIZE;
-        }
-
-        if (device->config.subclass == UFI_COMMAND_SET) {
-            const size_t copy_len = cbw->cbw_length < sizeof(ufi_cdb) ?
-                                    cbw->cbw_length : sizeof(ufi_cdb);
-            memcpy(ufi_cdb, cdb, copy_len);
-            cdb = ufi_cdb;
-        }
-
-        /* CBI sends the command block through the ADSC control request. */
-        setup->bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT |
-                               USB_BM_REQUEST_TYPE_TYPE_CLASS |
-                               USB_BM_REQUEST_TYPE_RECIP_INTERFACE;
-        setup->bRequest = CBI_ADSC_REQUEST;
-        setup->wValue = 0;
-        setup->wIndex = device->config.iface_num;
-        setup->wLength = cdb_len;
-        memmove(xfer->data_buffer + USB_SETUP_PACKET_SIZE, cdb, cdb_len);
-        MSC_RETURN_ON_ERROR(msc_control_transfer(device,
-                                                  USB_SETUP_PACKET_SIZE + cdb_len));
-
-        /* CBI has the same optional bulk data stage, but no CBW or CSW. */
-        if (data != NULL && size != 0) {
-            const msc_endpoint_t ep = (cbw->flags & CWB_FLAG_DIRECTION_IN) ?
-                                      MSC_EP_IN : MSC_EP_OUT;
-            MSC_RETURN_ON_ERROR(msc_bulk_transfer(device, (uint8_t *)data, size, ep));
-        }
-
-        MSC_RETURN_ON_ERROR(msc_interrupt_transfer(device, status, sizeof(status)));
-        if (status[0] != 0 || (status[1] & 0x03) != 0) {
-            ESP_LOGW(TAG, "CBI command 0x%02x completion status %02x:%02x",
-                     cdb[0], status[0], status[1]);
-            return (status[1] & 0x03) == 1 ? ESP_ERR_MSC_INTERNAL : ESP_ERR_INVALID_RESPONSE;
-        }
-        return ESP_OK;
+        return cbi_execute_command(device, cbw, data, size);
     }
 
     msc_csw_t csw;
