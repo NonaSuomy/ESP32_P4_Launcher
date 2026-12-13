@@ -758,7 +758,8 @@ static void on_msc_event(const msc_host_event_t *event, void *arg)
 
 static void on_scan_event(const usb_host_client_event_msg_t *msg, void *arg) { (void)msg; (void)arg; }
 
-/* Whether the device at addr has the interface usb_host_msc drives: mass storage, SCSI, bulk-only */
+/* Whether the device at addr has an interface usb_host_msc drives: mass storage, SCSI or UFI over
+ * bulk-only, or UFI over CBI (USB floppy drives); the same test as its own interface search */
 static bool is_drive(usb_host_client_handle_t client, uint8_t addr)
 {
     usb_device_handle_t dev;
@@ -771,8 +772,10 @@ static bool is_drive(usb_host_client_handle_t client, uint8_t addr)
         while (!drive && (d = usb_parse_next_descriptor_of_type(d, cfg->wTotalLength,
                                                               USB_B_DESCRIPTOR_TYPE_INTERFACE, &off))) {
             const usb_intf_desc_t *in = (const usb_intf_desc_t *)d;
-            drive = in->bInterfaceClass == USB_CLASS_MASS_STORAGE && in->bInterfaceSubClass == 0x06 &&
-                    in->bInterfaceProtocol == 0x50;
+            drive = in->bInterfaceClass == USB_CLASS_MASS_STORAGE &&
+                    (((in->bInterfaceSubClass == 0x06 || in->bInterfaceSubClass == 0x04) &&
+                      in->bInterfaceProtocol == 0x50) ||
+                     (in->bInterfaceSubClass == 0x04 && in->bInterfaceProtocol == 0x00));
         }
     }
     usb_host_device_close(client, dev);
