@@ -1,0 +1,32 @@
+# Network profile for every board whose C6 is on SDIO with esp_hosted 3.1 (third_party/espressif__esp_hosted).
+# launcher/CMakeLists.txt puts this file between sdkconfig.defaults and the board's sdkconfig.board, so a board
+# can still set any of these itself.
+#
+# Step 1 of the profile Mallow measured on a Waveshare 7B: the C6's Wi-Fi buffers and block-ack windows
+# (Espressif's P4 + C6 iperf values) and an lwIP window that lets a stream in. The default 5760-byte window
+# capped any one download. lwIP and the Wi-Fi glue allocate from PSRAM.
+# Measured on the 7" v3 (C6 on 2.12.13-lx1), PC 10 s TCP streams through the home router:
+#   0.46.0: down ~8 Mbit/s, 248 KB internal free during the stream
+#   this:   down 19-22 Mbit/s, 251 KB internal free during the stream; online update (download + OTA) OK
+#
+# Not in this step: the Ortho RX options of third_party/esp_hosted_patches/0001 (RX_ENGINE, RX_CHAIN,
+# LAZY_CLEAR, SDIO_AFFINITY, 3 staging slots). On the 7" v3 they changed nothing measurable on top of this
+# (same RAM; 19 vs 21 Mbit/s is within this network's noise); they come as a later step, one at a time.
+# PORTALL_P4_RX_SRAM stays off: it moved the RX staging into internal RAM, 93 KB less internal free
+# during a stream (155 KB instead of 248 KB) and 95 KB less afterwards, which apps and SD DMA need.
+CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=16
+CONFIG_WIFI_RMT_DYNAMIC_RX_BUFFER_NUM=64
+# With Wi-Fi/lwIP allowed in PSRAM the C6's TX buffers default to static (16): 32 is what was measured.
+CONFIG_WIFI_RMT_STATIC_TX_BUFFER_NUM=32
+CONFIG_WIFI_RMT_AMPDU_TX_ENABLED=y
+CONFIG_WIFI_RMT_TX_BA_WIN=32
+CONFIG_WIFI_RMT_AMPDU_RX_ENABLED=y
+CONFIG_WIFI_RMT_RX_BA_WIN=64
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_WND_SCALE=y
+CONFIG_LWIP_TCP_RCV_SCALE=3
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534
+CONFIG_LWIP_TCP_WND_DEFAULT=512000
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=512
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=512
