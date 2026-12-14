@@ -9,10 +9,6 @@
  *
  * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
  *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
- *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
- *
  * Latin-1 text faces for papp/ui.h: ASCII 32..126, Latin-1 160..255, and six typographic
  * marks parked at 0x80..0x87 (see ui_utf8_map()).
  *

@@ -122,10 +122,6 @@ PREAMBLE = {
  *
  * Fonts: {source} (papp-sdk/fonts/).
  *
- * Fonts: {source} (papp-sdk/fonts/).
- *
- * Fonts: {source} (papp-sdk/fonts/).
- *
  *   F_SMALL  18 px glyphs / 23 px line   95 glyphs (ASCII 32..126)
  *   F_MED    26 / 33                     95
  *   F_LARGE  44 / 55                     95
@@ -144,10 +140,6 @@ PREAMBLE = {
  * License: see NOTICE-montserrat.txt in this directory.
  *
  * Generated with {toolchain}; the glyph bytes below depend on that pair.
- *
- * Fonts: {source} (papp-sdk/fonts/).
- *
- * Fonts: {source} (papp-sdk/fonts/).
  *
  * Fonts: {source} (papp-sdk/fonts/).
  *
@@ -174,10 +166,6 @@ PREAMBLE = {
  *
  * Fonts: {source} (papp-sdk/fonts/).
  *
- * Fonts: {source} (papp-sdk/fonts/).
- *
- * Fonts: {source} (papp-sdk/fonts/).
- *
  *   F_BIG   100 px glyphs / 123 px line   13 glyphs (0-9, ':', ' ')
  *   F_HUGE  160 / 196                     13
  *
@@ -197,10 +185,17 @@ TAIL = {
 }
 
 
-def source_line():
+FONTS_FOR = {
+    "kit": (MEDIUM, SEMIBOLD),
+    "latin1": (MEDIUM, SEMIBOLD),
+    "digits": (SEMIBOLD,),
+}
+
+
+def source_line(group):
     """The exact TTFs, by hash: the pinned rasteriser is only half of what decides the bytes."""
     parts = []
-    for rel in (MEDIUM, SEMIBOLD):
+    for rel in FONTS_FOR.get(group, (MEDIUM, SEMIBOLD)):
         path = os.path.join(FONT_DIR, rel)
         import hashlib
         with open(path, "rb") as f:
@@ -209,7 +204,7 @@ def source_line():
 
 
 def build_text(group, font_dir):
-    out = [PREAMBLE[group].format(toolchain=toolchain(), source=source_line()).rstrip("\n"), ""]
+    out = [PREAMBLE[group].format(toolchain=toolchain(), source=source_line(group)).rstrip("\n"), ""]
     for name, rel, size, chars, slots in faces(group):
         path = os.path.join(font_dir, rel)
         if not os.path.isfile(path):

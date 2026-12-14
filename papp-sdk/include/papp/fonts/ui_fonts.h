@@ -10,10 +10,6 @@
  *
  * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
  *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
- *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
- *
  *   F_SMALL  18 px glyphs / 23 px line   95 glyphs (ASCII 32..126)
  *   F_MED    26 / 33                     95
  *   F_LARGE  44 / 55                     95

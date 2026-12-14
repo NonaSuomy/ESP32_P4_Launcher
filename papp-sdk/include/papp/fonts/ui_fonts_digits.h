@@ -7,11 +7,7 @@
  *
  * Generated with Pillow 13.0.0 on FreeType 2.14.3; the glyph bytes below depend on that pair.
  *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
- *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
- *
- * Fonts: Montserrat-Medium.ttf 421f26b23e2b and Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
+ * Fonts: Montserrat-SemiBold.ttf f09b4b7b95ea (papp-sdk/fonts/).
  *
  *   F_BIG   100 px glyphs / 123 px line   13 glyphs (0-9, ':', ' ')
  *   F_HUGE  160 / 196                     13
