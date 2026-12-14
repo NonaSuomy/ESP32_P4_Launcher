@@ -57,6 +57,7 @@ enum { MODE_LIB, MODE_READ };
 static epub_t g_book;
 static doc_t  g_doc;
 static layout_t g_layout;
+static bool g_cover;          /* this chapter is the cover page: no text, the book names a cover */
 static int g_mode = MODE_LIB;
 static int g_chapter;
 static int g_page, g_pages, g_font;      /* text size: 0 small, 1 medium, 2 large */
@@ -82,7 +83,7 @@ static int g_theme = 1;                    /* 0 paper, 1 dark */
 static void tap(int u, int v);          /* input layer, below the drawing code */
 static void draw_pointer(void);
 static uint16_t *g_img;                  /* the inline picture decoded for the page just drawn */
-static char g_img_href[192];
+static char g_img_href[256];      /* as long as a resolved picture path */
 static int g_img_w, g_img_h, g_img_stride;
 
 static uint16_t *g_pane;                 /* the selected cover, decoded for the library pane */
@@ -428,7 +429,7 @@ static void relayout(int keep)
     int approx = (keep && g_pages > 1) ? (g_page * 100) / (g_pages - 1) : 0;
     g_pages = page_layout(&g_doc, geo_w(), geo_pageh(), g_font, &g_layout);
     if (g_layout.truncated)
-        papp_log("reader: chapter needs more than %d lines; tail dropped", page_line_cap());
+        papp_log("reader: chapter needs more than %d lines (or memory); tail dropped", page_line_cap());
     if (g_pages < 1) g_pages = 1;
     g_page = keep ? (approx * (g_pages - 1)) / 100 : 0;
 }
@@ -476,6 +477,29 @@ static void resolve_src(const char *chapter_href, const char *src, char *out, si
     snprintf(out, cap, "%s", tmp);
 }
 
+/* A document with something to read: a block other than a picture, with a visible character. */
+static bool doc_has_text(const doc_t *d)
+{
+    for (int i = 0; i < d->n; i++) {
+        if (d->v[i].kind == BLK_IMG || !d->v[i].text) continue;
+        for (const char *c = d->v[i].text; *c; c++)
+            if (*c != ' ' && *c != '\n') return true;
+    }
+    return false;
+}
+
+/* The cover page: no text, and any picture on it is the book's cover image (a plate page in the
+ * middle of a book has no text either, but shows its own picture). Picture hrefs must already be
+ * resolved, as load_chapter does. */
+static bool doc_is_cover(const doc_t *d)
+{
+    if (!g_book.cover_href[0] || doc_has_text(d)) return false;
+    for (int i = 0; i < d->n; i++)
+        if (d->v[i].kind == BLK_IMG && d->v[i].text && strcmp(d->v[i].text, g_book.cover_href))
+            return false;
+    return true;
+}
+
 static void load_chapter(int index)
 {
     doc_free(&g_doc);
@@ -515,17 +539,31 @@ static void load_chapter(int index)
 
     g_chapter = index;
     g_open = true;
+    /* A cover wrapper is a page with no text (often an SVG <image> the parser doesn't draw): show
+     * the book's cover image there instead, wherever it sits in the spine. */
+    g_cover = doc_is_cover(&g_doc);
     relayout(0);
     chapter_title(index, g_title, sizeof g_title);
-    if (index == 0 && g_book.title[0])
+    if (g_cover && g_book.title[0])
         snprintf(g_title, sizeof g_title, "%.*s", (int)sizeof g_title - 1, g_book.title);
     state_save();
 }
 
-/* The first document that carries text: a cover wrapper is an SVG page with nothing to read. */
+/* The first document that carries text: a cover wrapper is an SVG page with nothing to read.
+ * Looks at the first few only (each is decompressed and parsed); else the start of the spine. */
 static int first_text_chapter(void)
 {
-    return (g_book.n_spine > 2) ? 2 : 0;
+    for (int i = 0; i < g_book.n_spine && i < 8; i++) {
+        const epub_item_t *it = epub_spine_item(&g_book, i);
+        char *html = NULL; size_t len = 0;
+        if (!it || epub_read(&g_book, it->href, &html, &len)) continue;
+        doc_t d;
+        bool text = doc_parse(html, len, &d) == 0 && doc_has_text(&d);
+        doc_free(&d);
+        free(html);
+        if (text) return i;
+    }
+    return 0;
 }
 
 static void close_book(void)
@@ -535,6 +573,8 @@ static void close_book(void)
     memset(&g_doc, 0, sizeof g_doc);
     epub_close(&g_book);
     memset(&g_book, 0, sizeof g_book);
+    page_free(&g_layout);
+    g_cover = false;
     g_open = false;
     g_mode = MODE_LIB;
 }
@@ -545,6 +585,7 @@ static void open_book(const char *path)
     g_mode = MODE_READ;
     g_msg = 0;
     if (epub_open(&g_book, path)) { g_msg = 1; g_open = false; return; }
+    if (g_book.truncated) papp_log("reader: spine cut at %d documents", EPUB_MAX_SPINE);
 
     snprintf(g_path, sizeof g_path, "%s", path);
     {
@@ -599,17 +640,18 @@ static void img_drop(void)
 
 static const uint16_t *img_for(const char *href, int box_w, int box_h, int *w, int *h, int *stride)
 {
-    if (strcmp(g_img_href, href)) {
+    if (strcmp(g_img_href, href)) {                 /* once per picture, failed ones included */
         img_drop();
         char *jpg = NULL; size_t len = 0;
         if (epub_read(&g_book, href, &jpg, &len) == 0) {
-            if (papp_img_decode(jpg, len, box_w, box_h, &g_img, &g_img_w, &g_img_h, &g_img_stride) == 0)
-                snprintf(g_img_href, sizeof g_img_href, "%s", href);
+            papp_img_decode(jpg, len, box_w, box_h, &g_img, &g_img_w, &g_img_h, &g_img_stride);
             free(jpg);
         }
+        snprintf(g_img_href, sizeof g_img_href, "%s", href);
+        if (g_img) papp_log("reader: drew %s at %dx%d", href, g_img_w, g_img_h);
+        else       papp_log("reader: picture %s did not decode", href);
     }
-    if (!g_img) { papp_log("reader: picture %s did not decode", href); return NULL; }
-    papp_log("reader: drew %s at %dx%d", href, g_img_w, g_img_h);
+    if (!g_img) return NULL;
     *w = g_img_w; *h = g_img_h; *stride = g_img_stride;
     return g_img;
 }
@@ -626,7 +668,8 @@ static void draw_reader(void)
     }
 
     char status[32];
-    snprintf(status, sizeof status, "%d / %d", g_page + 1, g_pages);
+    snprintf(status, sizeof status, "%s%d / %d", (g_layout.truncated || g_book.truncated) ? "cut  " : "",
+             g_page + 1, g_pages);
     int hh = ui_line_h(ui_small);
     rdr_text_fit(ui_small, geo_x0(), (geo_head() - hh) / 2 + 2,
                  g_short[0] ? g_short : g_title, page_w() - 2 * geo_x0() - 110, UI_C_DIM);
@@ -634,7 +677,7 @@ static void draw_reader(void)
     rdr_text(ui_small, page_w() - geo_x0() - 12, (geo_head() - hh) / 2 + 2, "x", -1, UI_C_FAINT);
     rdr_fill(geo_x0(), geo_head(), geo_w(), 1, UI_C_BORDER);
 
-    if (g_chapter == 0) {
+    if (g_cover) {
         draw_cover(geo_w(), geo_top(), geo_pageh());
     } else {
         int y0 = g_page * geo_pageh();
@@ -644,7 +687,6 @@ static void draw_reader(void)
             if (ln->y + (ln->img ? ln->img_h : page_leading(ln->font)) <= y0) continue;
 
             if (ln->img) {
-                papp_log("reader: image line at y=%d h=%d", ln->y, ln->img_h);
                 int iw = ln->img_w, ih = ln->img_h, is = 0;
                 const uint16_t *px = img_for(ln->text, geo_w(), geo_pageh() / 2, &iw, &ih, &is);
                 if (px)

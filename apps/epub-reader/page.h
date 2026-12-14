@@ -16,8 +16,10 @@
 #include "doc.h"
 #include "papp/ui.h"
 
+/* The line array grows with the chapter (PSRAM); this only stops a broken file from taking
+ * all of it: 100000 lines is about 3.6 MB and a few thousand pages. */
 #ifndef PAGE_MAX_LINES
-#define PAGE_MAX_LINES 2600        /* a host probe may raise it */
+#define PAGE_MAX_LINES 100000
 #endif
 
 typedef struct {
@@ -34,9 +36,9 @@ typedef struct {
 } pline_t;
 
 typedef struct {
-    pline_t line[PAGE_MAX_LINES];
-    int n;
-    int truncated;        /* 1 when the chapter needed more lines than the array holds */
+    pline_t *line;        /* n used, cap allocated (realloc'd by page_layout, page_free frees) */
+    int n, cap;
+    int truncated;        /* 1 when the chapter needed more than PAGE_MAX_LINES, or memory ran out */
 } layout_t;
 
 /* font_size: 0 small, 1 medium, 2 large — the body face; the rest steps with it.
@@ -44,8 +46,11 @@ typedef struct {
  * Returns the page count for a box w wide and page_h tall. */
 int page_layout(const doc_t *d, int w, int page_h, int font_size, layout_t *out);
 
-/* Size of the line array, so a caller can report a truncated layout. */
+/* Most lines a layout will hold, so a caller can report a truncated layout. */
 int page_line_cap(void);
+
+/* Frees the line array; the layout can be reused. */
+void page_free(layout_t *out);
 
 /* Line height a face is drawn with, leading included. */
 int page_leading(const ui_font_t *f);

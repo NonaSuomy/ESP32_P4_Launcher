@@ -54,18 +54,28 @@ static int utf8_put(unsigned cp, char *out, size_t cap)
         out[1] = (char)(0x80 | (cp & 0x3F));
         return 2;
     }
-    if (cap < 4) return 0;
-    out[0] = (char)(0xE0 | (cp >> 12));
-    out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-    out[2] = (char)(0x80 | (cp & 0x3F));
-    return 3;
+    if (cp < 0x10000) {
+        if (cap < 4) return 0;
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    if (cap < 5) return 0;
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
 }
 
 int doc_entity(const char *s, char *out, size_t cap)
 {
     if (s[0] != '&') return 0;
-    const char *semi = strchr(s, ';');
-    if (!semi || semi - s > 10) return 0;
+    const char *semi = NULL;                 /* within 10 bytes: no scan to the end of the text */
+    for (int i = 1; i <= 10 && s[i]; i++)
+        if (s[i] == ';') { semi = s + i; break; }
+    if (!semi) return 0;
 
     if (s[1] == '#') {                       /* numeric, decimal or hex */
         unsigned cp = 0;
@@ -82,6 +92,8 @@ int doc_entity(const char *s, char *out, size_t cap)
             cp = cp * (hex ? 16 : 10) + (unsigned)d;
             if (cp > 0x10FFFF) return 0;
         }
+        /* NUL would end the text there; a surrogate is not a character: both become U+FFFD */
+        if (cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
         return utf8_put(cp, out, cap);
     }
 
@@ -327,6 +339,15 @@ static int flush_block(sb_t *b, doc_t *d, blk_kind_t kind, const css_t *css,
 }
 
 /* Reads a tag at p (after '<') into name; returns the pointer just past '>'. */
+/* strstr inside [p, end): a tag's attributes, not the rest of the chapter */
+static const char *find_in(const char *p, const char *end, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (; p + n <= end; p++)
+        if (*p == *needle && !memcmp(p, needle, n)) return p;
+    return NULL;
+}
+
 static const char *tag_at(const char *p, const char *end, char *name, size_t cap,
                           char *cls, size_t cap_cls, int *closing, uint8_t *inline_style)
 {
@@ -342,8 +363,8 @@ static const char *tag_at(const char *p, const char *end, char *name, size_t cap
     name[i] = 0;
     const char *close = memchr(p, '>', (size_t)(end - p));
     if (!close) close = end;
-    const char *c = strstr(p, "class=");
-    if (c && c < close) {
+    const char *c = find_in(p, close, "class=");
+    if (c) {
         c += 6;
         char q = (*c == '"' || *c == '\'') ? *c++ : 0;
         size_t j = 0;
@@ -354,12 +375,12 @@ static const char *tag_at(const char *p, const char *end, char *name, size_t cap
         cls[j] = 0;
     }
     if (inline_style) {
-        const char *st = strstr(p, "style=");
-        if (st && st < close) {
+        const char *st = find_in(p, close, "style=");
+        if (st) {
             st += 6;
             if (*st == '"' || *st == '\'') st++;
-            if (!strncasecmp(st, "font-style", 10) && strstr(st, "italic")) *inline_style |= STY_ITAL;
-            if (!strncasecmp(st, "font-weight", 11) && strstr(st, "bold")) *inline_style |= STY_BOLD;
+            if (!strncasecmp(st, "font-style", 10) && find_in(st, close, "italic")) *inline_style |= STY_ITAL;
+            if (!strncasecmp(st, "font-weight", 11) && find_in(st, close, "bold")) *inline_style |= STY_BOLD;
         }
     }
     return close < end ? close + 1 : end;

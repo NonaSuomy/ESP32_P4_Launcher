@@ -13,6 +13,7 @@
  *
  * Everything is measured in the kit's glyph table, so what is laid out is what gets drawn.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "page.h"
@@ -111,6 +112,27 @@ static int width_of(const ui_font_t *f, const char *s, int n, char *scratch, int
 
 int page_line_cap(void) { return PAGE_MAX_LINES; }
 
+void page_free(layout_t *out)
+{
+    free(out->line);
+    out->line = NULL;
+    out->n = out->cap = 0;
+}
+
+/* Room for one more line: doubles the array, from 512 lines. 0 = no room (truncated set). */
+static int room(layout_t *out)
+{
+    if (out->n < out->cap) return 1;
+    if (out->cap >= PAGE_MAX_LINES) { out->truncated = 1; return 0; }
+    int cap = out->cap ? out->cap * 2 : 512;
+    if (cap > PAGE_MAX_LINES) cap = PAGE_MAX_LINES;
+    pline_t *v = realloc(out->line, (size_t)cap * sizeof *v);
+    if (!v) { out->truncated = 1; return 0; }
+    out->line = v;
+    out->cap = cap;
+    return 1;
+}
+
 int page_layout(const doc_t *d, int w, int page_h, int font_size, layout_t *out)
 {
     char scratch[512];
@@ -142,7 +164,7 @@ int page_layout(const doc_t *d, int w, int page_h, int font_size, layout_t *out)
             int dw = 0, dh = 0;
             if (blk->img_png) papp_img_fit(blk->img_w, blk->img_h, max_w, max_h, &dw, &dh);
             else              papp_img_fit_step(blk->img_w, blk->img_h, max_w, max_h, &dw, &dh);
-            if (out->n >= PAGE_MAX_LINES) { out->truncated = 1; return (y + page_h - 1) / page_h; }
+            if (!room(out)) return (y + page_h - 1) / page_h;
             if (!first) y += 12;
             first = 0;
             int at = y % page_h;
@@ -183,10 +205,7 @@ int page_layout(const doc_t *d, int w, int page_h, int font_size, layout_t *out)
         const char *p = t;
 
         while (*p) {
-            if (out->n >= PAGE_MAX_LINES) {
-                out->truncated = 1;
-                return (y + page_h - 1) / page_h;
-            }
+            if (!room(out)) return (y + page_h - 1) / page_h;
 
             const char *line_start = p;
             int line_w = 0;

@@ -13,9 +13,10 @@
 #include <stddef.h>
 
 /* Only the spine is kept, not the manifest: an illustrated book has hundreds of manifest items
- * (Pride and Prejudice has 179 for 9 chapters) and a fixed table sized for the manifest drops the
- * spine off the end. The spine is resolved in one pass over the manifest instead. */
-#define EPUB_MAX_SPINE  160
+ * (Pride and Prejudice has 179 for 9 chapters). The spine is resolved in one pass over the
+ * manifest, into an array sized for the book's own spine (in PSRAM, freed by epub_close).
+ * EPUB_MAX_SPINE only stops a broken file from asking for megabytes; past it, truncated is set. */
+#define EPUB_MAX_SPINE  4096
 
 typedef struct {
     char href[160];          /* resolved: OPF directory + manifest href */
@@ -27,8 +28,9 @@ typedef struct {
 typedef struct {
     void *zip;               /* mz_zip_archive, owned                     */
     char  opf_dir[96];       /* "" or "OEBPS/"                           */
-    epub_item_t item[EPUB_MAX_SPINE];   /* in spine order                     */
+    epub_item_t *item;       /* n_spine entries, in spine order (malloc'd) */
     int   n_spine;
+    int   truncated;         /* 1: the spine had more than EPUB_MAX_SPINE itemrefs */
     char  cover_id[48];      /* the manifest id <meta name="cover"> names, if any */
     char  title[160];
     char  author[160];

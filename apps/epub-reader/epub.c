@@ -94,18 +94,58 @@ static void dir_of(const char *path, char *out, size_t cap)
     out[n] = 0;
 }
 
-/* joins a manifest href to the OPF directory, resolving "./" and a leading "/" */
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Joins a manifest href to the OPF directory into a zip entry name: an href is a URL, so
+ * "%20" is a space, a "#fragment" goes, "." segments are dropped and ".." pops one ("../Text/c1.xhtml"
+ * from "OEBPS/Content/" is "OEBPS/Text/c1.xhtml"); a leading "/" starts at the zip's root. */
 static void resolve(const char *dir, const char *href, char *out, size_t cap)
 {
-    while (href[0] == '.' && href[1] == '/') href += 2;
-    while (href[0] == '/') href++;
-    size_t n = strlen(dir);
-    if (n >= cap - 1) n = cap - 1;
-    memcpy(out, dir, n);
-    size_t m = strlen(href);
-    if (n + m >= cap) m = cap - 1 - n;
-    memcpy(out + n, href, m);
-    out[n + m] = 0;
+    char path[320];
+    size_t n = 0;
+    if (href[0] != '/')
+        for (const char *d = dir; *d && n + 1 < sizeof path; d++) path[n++] = *d;
+    for (const char *h = href; *h && *h != '#' && n + 1 < sizeof path; h++) {
+        int hi, lo;
+        if (*h == '%' && (hi = hexval(h[1])) >= 0 && (lo = hexval(h[2])) >= 0 && (hi | lo)) {
+            path[n++] = (char)(hi * 16 + lo);
+            h += 2;
+        } else {
+            path[n++] = *h;
+        }
+    }
+    path[n] = 0;
+
+    size_t o = 0;
+    const char *p = path;
+    out[0] = 0;
+    while (*p) {
+        while (*p == '/') p++;
+        const char *e = p;
+        while (*e && *e != '/') e++;
+        size_t len = (size_t)(e - p);
+        if (len == 0) break;
+        if (len == 1 && p[0] == '.') { p = e; continue; }
+        if (len == 2 && p[0] == '.' && p[1] == '.') {
+            while (o > 0 && out[o - 1] != '/') o--;     /* drop the last segment */
+            if (o > 0) o--;                             /* and its slash */
+            out[o] = 0;
+            p = e;
+            continue;
+        }
+        if (o + len + 2 > cap) break;                   /* too long: keep what fits */
+        if (o) out[o++] = '/';
+        memcpy(out + o, p, len);
+        o += len;
+        out[o] = 0;
+        p = e;
+    }
 }
 
 /* ── Zip access ────────────────────────────────────────────────────────── */
@@ -153,25 +193,36 @@ static void parse_metadata(epub_t *e, const char *opf)
     }
 }
 
-/* The spine's idrefs, in reading order. Static because the OPF pass needs them in hand and the
- * app stack is small; the reader is single-threaded. */
-static char s_idrefs[EPUB_MAX_SPINE][48];
-static int  s_nrefs;
+/* The spine's idrefs, in reading order, for the manifest pass (malloc'd: a spine can run to
+ * thousands of documents). The reader is single-threaded. */
+typedef char idref_t[48];
+static idref_t *s_idrefs;
+static int      s_nrefs;
 
-static void parse_spine_refs(epub_t *e, const char *opf)
+static int parse_spine_refs(epub_t *e, const char *opf)
 {
     s_nrefs = 0;
     const char *p = find_tag(opf, "<spine");
     const char *end = p ? find(p, "</spine>") : NULL;
-    if (!p || !end) return;
+    if (!p || !end) return 0;
+
+    int count = 0;                                      /* size the arrays first */
+    for (const char *q = find_tag(p, "<itemref"); q && q < end; q = find_tag(q + 8, "<itemref"))
+        count++;
+    if (count > EPUB_MAX_SPINE) { count = EPUB_MAX_SPINE; e->truncated = 1; }
+    if (!count) return 0;
+    s_idrefs = calloc((size_t)count, sizeof *s_idrefs);
+    e->item = calloc((size_t)count, sizeof *e->item);
+    if (!s_idrefs || !e->item) return -1;
 
     p = find_tag(p, "<itemref");
-    while (p && p < end && s_nrefs < EPUB_MAX_SPINE) {
+    while (p && p < end && s_nrefs < count) {
         char idref[48];
         if (attr(p, "idref", idref, sizeof idref))
             snprintf(s_idrefs[s_nrefs++], sizeof s_idrefs[0], "%s", idref);
         p = find_tag(p + 8, "<itemref");
     }
+    return 0;
 }
 
 /* One pass over the manifest resolves the spine, and picks up the cover and the nav document
@@ -182,16 +233,20 @@ static void parse_manifest(epub_t *e, const char *opf)
     const char *end = p ? find(p, "</manifest>") : NULL;
     if (!p || !end) return;
 
-    int found = 0;
+    int found = 0, next = 0;
     p = find_tag(p, "<item");
     while (p && p < end) {
-        char id[48], href[160], media[48], props[96] = "";
+        char id[48], href[256], media[48], props[96] = "";
         if (attr(p, "id", id, sizeof id) && attr(p, "href", href, sizeof href)) {
             char resolved[160];
             resolve(e->opf_dir, href, resolved, sizeof resolved);
 
-            for (int i = 0; i < s_nrefs; i++) {
+            /* Manifests mostly list the spine in order: start after the last match, so a
+             * spine of thousands is not a thousands-squared string compare. */
+            for (int k = 0; k < s_nrefs; k++) {
+                int i = (next + k) % s_nrefs;
                 if (strcmp(s_idrefs[i], id)) continue;
+                next = i + 1;
                 epub_item_t *it = &e->item[i];
                 snprintf(it->href, sizeof it->href, "%s", resolved);
                 it->media[0] = 0;
@@ -256,8 +311,12 @@ int epub_open(epub_t *e, const char *path)
 
     dir_of(opf_path, e->opf_dir, sizeof e->opf_dir);
     parse_metadata(e, opf);       /* the cover id, before the manifest pass */
-    parse_spine_refs(e, opf);
+    if (parse_spine_refs(e, opf) != 0) {
+        free(s_idrefs); s_idrefs = NULL;
+        free(opf); epub_close(e); return -6;
+    }
     parse_manifest(e, opf);       /* resolves the spine, the cover and the nav */
+    free(s_idrefs); s_idrefs = NULL; s_nrefs = 0;
 
     if (!e->n_spine) { free(opf); epub_close(e); return -5; }
     free(opf);
@@ -266,6 +325,9 @@ int epub_open(epub_t *e, const char *path)
 
 void epub_close(epub_t *e)
 {
+    free(e->item);
+    e->item = NULL;
+    e->n_spine = 0;
     if (e->zip) {
         mz_zip_reader_end((mz_zip_archive *)e->zip);
         free(e->zip);
