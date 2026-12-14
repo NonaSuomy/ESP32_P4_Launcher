@@ -18,7 +18,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "papp/papp.h"
-#include "clock_font.h"
+#include "papp/fonts/ui_fonts.h"
+#include "papp/fonts/ui_fonts_digits.h"
 
 PAPP_MANIFEST(.id = "tool.clock", .name = "Clock", .version = PAPP_APP_VERSION, .main_stack = 16384);
 
