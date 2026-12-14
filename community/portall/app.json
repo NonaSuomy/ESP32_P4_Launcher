@@ -1,0 +1,7 @@
+{
+  "author": "youkorr",
+  "description": "A Portall screen: a dashboard, site or video sent by the Home Assistant add-on, with sound and touch",
+  "category": "tools",
+  "license": "MIT",
+  "source": "https://github.com/youkorr/esphome_esp-video/tree/main/p4launcher/portall"
+}

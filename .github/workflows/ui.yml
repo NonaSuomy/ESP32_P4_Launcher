@@ -32,6 +32,13 @@ jobs:
       - name: Unit tests for papp/ui.h
         run: python tests/host/test_ui.py
 
+      # The bitmap faces are generated from papp-sdk/fonts with a pinned Pillow. If a header stops
+      # matching the generator, the bytes and the toolchain have drifted apart — say so here.
+      - name: The bitmap faces match the pinned rasteriser
+        run: |
+          python -m pip install --quiet -r papp-sdk/tools/requirements.txt
+          python papp-sdk/tools/make_ui_fonts.py --check
+
       # The old paths must stay forwarders, not second copies (see UI-SDK-MIGRATION.md R2).
       - name: The deprecated headers are forwarders only
         run: |

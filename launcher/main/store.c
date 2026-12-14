@@ -130,10 +130,14 @@ static bool app_storage(const char **root)
         if (root) *root = "/sd/apps";
         return true;
     }
-    lx_usbdisk_info_t usb;
-    lx_usbdisk_info(&usb);
-    if (usb.mounted) {
-        if (root) *root = "/usb/apps";
+    static char usb_apps[16];
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; i++) {
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info_at(i, &usb);
+        if (!usb.mounted) continue;
+        if (i == 0) snprintf(usb_apps, sizeof(usb_apps), "/usb/apps");
+        else snprintf(usb_apps, sizeof(usb_apps), "/usb%u/apps", i);
+        if (root) *root = usb_apps;
         return true;
     }
     if (root) *root = NULL;
@@ -246,9 +250,15 @@ static void items_refresh(void)
             snprintf(it->icon, sizeof(it->icon), "S:%s", icon);
     }
     card_scan("/sd/apps");
-    lx_usbdisk_info_t usb;
-    lx_usbdisk_info(&usb);
-    if (usb.mounted) card_scan("/usb/apps");
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; i++) {
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info_at(i, &usb);
+        if (!usb.mounted) continue;
+        char root[16];
+        if (i == 0) snprintf(root, sizeof(root), "/usb/apps");
+        else snprintf(root, sizeof(root), "/usb%u/apps", i);
+        card_scan(root);
+    }
     qsort(s_items, s_nitems, sizeof(item_t), item_cmp);
     s_updates = 0;
     for (int i = 0; i < s_nitems; i++) s_updates += has_update(&s_items[i]);
@@ -318,11 +328,23 @@ static bool idle(void)
 
 /* ── Remove ────────────────────────────────────────────────────────────── */
 
-/* The directory of an installed app, only under /sd/apps or /usb/apps. */
+/* The directory of an installed app, only under /sd/apps or a mounted USB apps root. */
 static bool app_dir(const char *papp, char *dir, int len)
 {
-    const char *root = !strncmp(papp, "/sd/apps/", 9) ? "/sd/apps/" :
-                       !strncmp(papp, "/usb/apps/", 10) ? "/usb/apps/" : NULL;
+    const char *root = NULL;
+    if (!strncmp(papp, "/sd/apps/", 9)) {
+        root = "/sd/apps/";
+    } else if (!strncmp(papp, "/usb", 4)) {
+        const char *p = papp + 4;
+        unsigned slot = 0;
+        if (*p >= '1' && *p <= '3') slot = (unsigned)(*p++ - '0');
+        if (*p == '/' && !strncmp(p, "/apps/", 6)) {
+            static char usb_root[16];
+            if (slot == 0) snprintf(usb_root, sizeof(usb_root), "/usb/apps/");
+            else snprintf(usb_root, sizeof(usb_root), "/usb%u/apps/", slot);
+            root = usb_root;
+        }
+    }
     if (!root || strstr(papp, "..")) return false;
     size_t rn = strlen(root);
     snprintf(dir, len, "%s", papp);
@@ -409,7 +431,8 @@ static bool item_state(const item_t *it, char *buf, int len)
         return false;
     }
     if (it->cat >= 0 && queued(it->cat)) { snprintf(buf, len, "Waiting"); return false; }
-    if (!it->path[0]) { snprintf(buf, len, "Get"); return true; }
+    /* Not installed: its page offers both, Install and Launch (from PSRAM, nothing written) */
+    if (!it->path[0]) { snprintf(buf, len, "Get/Launch"); return true; }
     if (has_update(it)) { snprintf(buf, len, "Update"); return true; }
     snprintf(buf, len, it->cat >= 0 || !s_cat_ok ? "Installed" : "On the card");
     return false;
@@ -817,6 +840,16 @@ static void detail_show(void)
     lv_label_set_long_mode(inst, LV_LABEL_LONG_DOT);
     lv_obj_set_size(inst, w, 22);
     lv_obj_set_pos(inst, 0, 250 + ui_dy() / 2);
+
+    const char *install_root = NULL;
+    if (a && !bsp_sdcard_mounted() && app_storage(&install_root) &&
+        install_root && !strncmp(install_root, "/usb", 4)) {
+        lv_obj_t *warning = ui_label(s_dbody, &lv_font_montserrat_14, C_ORANGE,
+                                     LV_SYMBOL_WARNING " No SD card: apps that save data/settings under /sd may not persist it.");
+        lv_label_set_long_mode(warning, LV_LABEL_LONG_DOT);
+        lv_obj_set_size(warning, w, 22);
+        lv_obj_set_pos(warning, 0, 278 + ui_dy() / 2);
+    }
 
     /* Buttons along the bottom of the page */
     int by = 334 + ui_dy();

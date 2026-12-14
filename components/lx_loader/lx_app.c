@@ -18,6 +18,7 @@
 #include "lx_services.h"
 #include "lx_common.h"
 #include "papp_abi.h"
+#include "lx_usbdisk.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -801,7 +802,7 @@ esp_err_t lx_app_stop(uint32_t grace_ms)
     return xQueueSend(s_queue, &m, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
 }
 
-/* An app in /sd/apps/<dir>/ or /sd/apps/<folder>/<dir>/ whose manifest id is id (as the home screen
+/* An app in <root>/<dir>/ or <root>/<folder>/<dir>/ whose manifest id is id (as the home screen
  * and the Store find them). Hidden apps count: the caller asked for this one by name. */
 static bool find_in_dir(const char *dir, const char *id, char *out, size_t out_size)
 {
@@ -825,16 +826,16 @@ static bool find_in_dir(const char *dir, const char *id, char *out, size_t out_s
     return found;
 }
 
-static bool find_app_by_id(const char *id, char *out, size_t out_size)
+static bool find_app_in_root(const char *root, const char *id, char *out, size_t out_size)
 {
-    DIR *d = opendir("/sd/apps");
+    DIR *d = opendir(root);
     if (!d) return false;
     struct dirent *fe;
     bool found = false;
     char dir[128];
     while (!found && (fe = readdir(d))) {
         if (fe->d_name[0] == '.' || fe->d_type == DT_REG) continue;
-        if (snprintf(dir, sizeof(dir), "/sd/apps/%s", fe->d_name) >= (int)sizeof(dir)) continue;
+        if (snprintf(dir, sizeof(dir), "%s/%s", root, fe->d_name) >= (int)sizeof(dir)) continue;
         if (find_in_dir(dir, id, out, out_size)) { found = true; break; }
         DIR *f = opendir(dir);                         /* a folder of apps: one level more */
         if (!f) continue;
@@ -849,6 +850,41 @@ static bool find_app_by_id(const char *id, char *out, size_t out_size)
     }
     closedir(d);
     return found;
+}
+
+/* "/usb/apps/" .. "/usb3/apps/" for drive slot i */
+static void usb_apps_root(unsigned i, char *buf, size_t n)
+{
+    if (i == 0) snprintf(buf, n, "/usb/apps");
+    else snprintf(buf, n, "/usb%u/apps", i);
+}
+
+/* The card first, then the mounted USB drives in slot order (the home screen's order) */
+static bool find_app_by_id(const char *id, char *out, size_t out_size)
+{
+    if (find_app_in_root("/sd/apps", id, out, out_size)) return true;
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; i++) {
+        lx_usbdisk_info_t usb;
+        lx_usbdisk_info_at(i, &usb);
+        if (!usb.mounted) continue;
+        char root[16];
+        usb_apps_root(i, root, sizeof(root));
+        if (find_app_in_root(root, id, out, out_size)) return true;
+    }
+    return false;
+}
+
+/* A path in /sd/apps/ or a USB drive's apps/ */
+static bool in_apps_root(const char *path)
+{
+    if (strncmp(path, "/sd/apps/", 9) == 0) return true;
+    for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; i++) {
+        char root[16];
+        usb_apps_root(i, root, sizeof(root));
+        size_t n = strlen(root);
+        if (strncmp(path, root, n) == 0 && path[n] == '/') return true;
+    }
+    return false;
 }
 
 static bool valid_app_id(const char *id, size_t max)
@@ -869,9 +905,9 @@ int lx_app_request_handoff(const char *target, const char *arg)
     if (arg_len >= sizeof(s_handoff_arg)) return PAPP_E_ARG;
 
     char path[sizeof(s_handoff_path)];
-    if (target[0] == '/') {                            /* a path: an app on the card, nowhere else */
+    if (target[0] == '/') {                            /* a path: an app on the card or a USB drive */
         const size_t len = strnlen(target, sizeof(path));
-        if (len >= sizeof(path) || strncmp(target, "/sd/apps/", 9) != 0 || strstr(target, "..") ||
+        if (len >= sizeof(path) || !in_apps_root(target) || strstr(target, "..") ||
             len < 6 || strcasecmp(target + len - 5, ".papp") != 0) return PAPP_E_ARG;
         strlcpy(path, target, sizeof(path));
         FILE *f = fopen(path, "rb");
