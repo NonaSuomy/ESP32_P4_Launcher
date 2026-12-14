@@ -103,7 +103,7 @@ int png_decode(const void *png, size_t len, uint16_t **out, int *ow, int *oh)
         uint32_t clen = be32(p + at);
         const uint8_t *type = p + at + 4;
         const uint8_t *data = p + at + 8;
-        if ((size_t)at + 12 + clen > len) break;
+        if (clen > len - at - 12) break;          /* at + 12 + clen would wrap a 32-bit size_t */
 
         if (!memcmp(type, "PLTE", 4)) {
             npal = (int)(clen / 3);

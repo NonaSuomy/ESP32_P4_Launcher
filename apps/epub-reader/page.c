@@ -92,7 +92,7 @@ static void style_for(const blk_t *b, style_t *s, int font_size)
     if (b->indent >= 0) s->indent = b->indent;
     if (b->before >= 0) s->gap_before = b->before;
     if (b->after >= 0)  s->gap_after = b->after;
-    if (b->align) s->center = 1;
+    if (b->align == 1) s->center = 1;               /* 2 = justify: placed from the left */
 
     /* The chosen size moves the body; headings and verse step with it, so the page keeps its
      * proportions instead of turning into one size everywhere. */
@@ -216,7 +216,7 @@ int page_layout(const doc_t *d, int w, int page_h, int font_size, layout_t *out)
             ln->blk = blk;
             ln->img = 0;
             ln->justify = 0;
-            ln->box_w = (int16_t)max_w;
+            ln->box_w = (int16_t)width_now;                 /* an indented first line is shorter */
 
             while (ln->len > 0 && (ln->text[ln->len - 1] == ' ' || ln->text[ln->len - 1] == '\n'))
                 ln->len--;

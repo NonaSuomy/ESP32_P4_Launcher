@@ -54,6 +54,9 @@ static int out_func(JDEC *jd, void *bitmap, JRECT *rect)
 static int prepare(JDEC *jd, const void *jpg, size_t len, src_t *s, uint16_t *out, int stride)
 {
     static uint8_t pool[POOL_BYTES];
+    /* R0.01d's jd_prepare leaves width/height/qtid/msx/msy alone: a stream without SOF0 would
+     * run on stack garbage (qttbl[qtid] out of bounds, a size other than jpeg_sw_info's) */
+    memset(jd, 0, sizeof *jd);
     s->data = (const uint8_t *)jpg;
     s->len = len;
     s->pos = 0;

@@ -99,7 +99,7 @@ static int img_jpeg(const void *jpg, size_t len, int max_w, int max_h,
         int fw = 0, fh = 0;
         papp_img_fit(pw, ph, max_w, max_h, &fw, &fh);
         long dw = fw, dh = fh;
-        uint16_t *small = malloc((size_t)dw * (size_t)dh * 2);
+        uint16_t *small = calloc((size_t)dw * (size_t)dh, 2);
         if (!small) { free(px); return -4; }
         for (long y = 0; y < dh; y++) {
             long y0 = y * ph / dh, y1 = (y + 1) * ph / dh; if (y1 <= y0) y1 = y0 + 1;
@@ -131,7 +131,7 @@ static int img_jpeg(const void *jpg, size_t len, int max_w, int max_h,
     int dh = (full_h + (1 << shift) - 1) >> shift;
     if (dw > max_w || dh > max_h) return -3;             /* even 1/8 is too big for the box */
 
-    uint16_t *px = malloc((size_t)dw * (size_t)dh * 2);
+    uint16_t *px = calloc((size_t)dw * (size_t)dh, 2);
     if (!px) return -4;
     int got_w = 0, got_h = 0;
     int rc = jpeg_decode_sw(jpg, len, px, dw, shift, &got_w, &got_h);
@@ -175,7 +175,7 @@ static int img_downscale(const void *jpg, size_t len, int max_w, int max_h,
     int fw = 0, fh = 0;
     if (jpeg_sw_info(jpg, len, &fw, &fh) != 0) return -1;
     int sw = (fw + 7) >> 3, sh = (fh + 7) >> 3;
-    uint16_t *mid = malloc((size_t)sw * (size_t)sh * 2);
+    uint16_t *mid = calloc((size_t)sw * (size_t)sh, 2);
     if (!mid) return -4;
     int mw = 0, mh = 0;
     if (jpeg_decode_sw(jpg, len, mid, sw, 3, &mw, &mh) != 0) { free(mid); return -2; }
@@ -183,7 +183,7 @@ static int img_downscale(const void *jpg, size_t len, int max_w, int max_h,
     int dw = 0, dh = 0;
     papp_img_fit_step(mw, mh, max_w, max_h, &dw, &dh);
 
-    uint16_t *px = malloc((size_t)dw * (size_t)dh * 2);
+    uint16_t *px = calloc((size_t)dw * (size_t)dh, 2);
     if (!px) { free(mid); return -4; }
     shrink(mid, mw, mh, sw, px, dw, dh, dw);
     free(mid);

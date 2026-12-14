@@ -569,6 +569,7 @@ static void open_book(const char *path)
     if (have && g_open)
         g_page = pgs > 1 ? (pg * g_pages) / pgs : pg;   /* same fraction of a different layout */
     if (g_page >= g_pages) g_page = g_pages - 1;
+    if (g_page < 0) g_page = 0;                     /* a corrupt state line */
 }
 
 static void draw_cover(int w, int top, int h)
@@ -821,7 +822,8 @@ static void act_sort(int delta)
 
 static void act_chapter(int delta)
 {
-    if (g_mode == MODE_READ && g_open) load_chapter(g_chapter + delta);
+    int to = g_chapter + delta;                     /* past either end of the book: stay */
+    if (g_mode == MODE_READ && g_open && to >= 0 && to < g_book.n_spine) load_chapter(to);
 }
 
 static void act_font(int delta) { set_font(g_font + delta); }
@@ -1072,7 +1074,7 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1) {
         open_book(argv[1]);
-        if (argc > 2) { int ch = atoi(argv[2]); if (ch >= 0) load_chapter(ch); }
+        if (argc > 2) { int ch = atoi(argv[2]); if (ch >= 0 && ch < g_book.n_spine) load_chapter(ch); }
         if (argc > 3) { int pg = atoi(argv[3]); if (pg >= 0 && pg < g_pages) g_page = pg; }
     }
 #ifdef READER_SHOT_PAGE
