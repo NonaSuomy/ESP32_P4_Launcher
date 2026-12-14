@@ -186,7 +186,10 @@ typedef struct {
 /* Abstract capabilities — mapped by the launcher, never ESP-IDF values. */
 #define PAPP_MEM_ANY      0u
 #define PAPP_MEM_FAST     (1u << 0)   /* internal SRAM                       */
-#define PAPP_MEM_DMA      (1u << 1)   /* usable by DMA / PPA (64 B aligned)  */
+#define PAPP_MEM_DMA      (1u << 1)   /* usable by DMA / PPA (cache-line aligned) */
+/* Align an app's own buffers for DMA (SD reads, PPA, JPEG) to this: the PSRAM cache line is 64 or
+ * 128 bytes depending on the launcher's build, and 128 covers both. PAPP_MEM_DMA does it already. */
+#define PAPP_CACHE_LINE   128
 #define PAPP_MEM_LARGE    (1u << 2)   /* PSRAM                               */
 #define PAPP_MEM_LPRAM    (1u << 3)   /* v3: the P4's low-power RAM, ~30 KB, about 50x slower than
                                        * SRAM (uncached): only for data that is rarely touched. Never

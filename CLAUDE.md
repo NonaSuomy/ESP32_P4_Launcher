@@ -338,7 +338,8 @@ Input without touching the board: `input state [--watch 10]`, `input pad A+START
 - New interface functions are **appended** and the interface version bumped; breaking change = new id.
 - Every service entry point uses `SVC_ENTER/SVC_LEAVE` (forced stop waits for it) and tracks what it
   creates so teardown can reclaim it.
-- SD transfers need 64-byte-aligned DMA buffers, or they run a sector at a time at 1.5 MB/s: launcher code that
+- SD transfers need DMA buffers aligned to the PSRAM cache line (LX_CACHE_LINE: 128 bytes since 0.47, CONFIG_CACHE_L2_CACHE_LINE_128B;
+  esp_cache_msync refuses ranges not aligned to it and syncs nothing; apps: PAPP_CACHE_LINE), or they run a sector at a time at 1.5 MB/s: launcher code that
   reads whole files uses `lx_file_fast_io` (free its buffer after `fclose`).
 - `CONFIG_LX_APP_TEST_BASE_SHIFT_PAGES` must be 0 in normal builds (relocation test aid).
 - Flash writes (NVS, OTA) must run on a task with an internal stack, never on an app thread: PSRAM stacks abort.

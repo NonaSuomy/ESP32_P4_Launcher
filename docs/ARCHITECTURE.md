@@ -372,7 +372,7 @@ MEM placement:
 - `FAST` goes to internal SRAM and `LARGE` to PSRAM.
 - With no preference, blocks under 1 KB go to internal SRAM and larger ones to PSRAM; if that pool is
   full, the other one is tried.
-- `DMA` blocks are 64-byte aligned. `LPRAM` is the P4's LP SRAM, given out only on request (MEM v3).
+- `DMA` blocks are aligned and sized to the PSRAM cache line (64 or 128 bytes, `LX_CACHE_LINE`; apps align their own DMA buffers to `PAPP_CACHE_LINE` = 128). `LPRAM` is the P4's LP SRAM, given out only on request (MEM v3).
 - With `--libc`, `malloc` goes through MEM, or through a TLSF arena in PSRAM when the app is built with
   `-DPAPP_HEAP_ARENA_MB`.
 

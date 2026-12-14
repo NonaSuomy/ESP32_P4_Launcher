@@ -7,6 +7,7 @@
  * Manager only force-deletes an app task while that counter is zero, so an
  * app is never killed while it holds a launcher/driver lock (heap, VFS, ...).
  */
+#include "lx_common.h"
 #include "lx_services.h"
 #include "lx_usbd.h"
 #include "lx_usbdisk.h"
@@ -135,7 +136,7 @@ static void *s_file_bufs[MAX_FILES];
  * The buffer must outlive the file: free it after fclose. NULL keeps the default. */
 void *lx_file_fast_io(FILE *f)
 {
-    void *buf = heap_caps_aligned_alloc(64, LX_FILE_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    void *buf = heap_caps_aligned_alloc(LX_CACHE_LINE, LX_FILE_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
     if (buf && setvbuf(f, buf, _IOFBF, LX_FILE_BUF_SIZE) != 0) {
         heap_caps_free(buf);
         buf = NULL;
@@ -260,8 +261,8 @@ static void *mem_alloc(size_t size, uint32_t caps, size_t align)
     }
     uint32_t c = mem_idf_caps(caps, size);
     if (caps & PAPP_MEM_DMA) {
-        if (align < 64) align = 64;
-        size = (size + 63) & ~(size_t)63;    /* PPA/DMA want whole cache lines */
+        if (align < LX_CACHE_LINE) align = LX_CACHE_LINE;
+        size = LX_CACHE_ROUND(size);         /* PPA/DMA want whole cache lines */
     }
     void *p = align > 4 ? heap_caps_aligned_alloc(align, size, c) : heap_caps_malloc(size, c);
     if (!p && !(caps & (PAPP_MEM_FAST | PAPP_MEM_LARGE))) {
@@ -416,19 +417,33 @@ static void mem_code_free(void *code)
     SVC_LEAVE();
 }
 
+/* Data cache written back, instruction cache dropped: PAPP_E_OK only when both were done
+ * (a refused sync would leave the core running stale instructions) */
+static int code_msync(uintptr_t a, uintptr_t e)
+{
+    esp_err_t e1 = esp_cache_msync((void *)a, e - a, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA);
+    esp_err_t e2 = esp_cache_msync((void *)a, e - a, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
+    __asm__ volatile("fence.i" ::: "memory");
+    if (e1 != ESP_OK || e2 != ESP_OK) {
+        ESP_LOGE(TAG, "code_sync %p+%u refused (%s / %s)", (void *)a, (unsigned)(e - a), esp_err_to_name(e1),
+                 esp_err_to_name(e2));
+        return PAPP_E_ARG;
+    }
+    return PAPP_E_OK;
+}
+
 static int mem_code_sync(void *code, size_t size)
 {
-    uintptr_t a = (uintptr_t)code & ~(uintptr_t)63, e = ((uintptr_t)code + size + 63) & ~(uintptr_t)63;
+    /* whole PSRAM cache lines (64 or 128 bytes): esp_cache_msync refuses anything else */
+    uintptr_t a = (uintptr_t)code & ~(uintptr_t)(LX_CACHE_LINE - 1);
+    uintptr_t e = ((uintptr_t)code + size + LX_CACHE_LINE - 1) & ~(uintptr_t)(LX_CACHE_LINE - 1);
     if (!code || !size) return PAPP_E_ARG;
     SVC_ENTER();
     int rc = PAPP_E_ARG;
     for (int i = 0; i < MAX_CODE; i++) {
         uintptr_t b = (uintptr_t)s_code[i].exec;
         if (b && a >= b && e <= b + s_code[i].size) {
-            esp_cache_msync((void *)a, e - a, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA);
-            esp_cache_msync((void *)a, e - a, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
-            __asm__ volatile("fence.i" ::: "memory");
-            rc = PAPP_E_OK;
+            rc = code_msync(a, e);
             break;
         }
     }
@@ -436,10 +451,7 @@ static int mem_code_sync(void *code, size_t size)
      * Launchers up to 0.29.1 return PAPP_E_ARG here, so apps can test for it. */
     if (rc != PAPP_E_OK && esp_ptr_internal((void *)a) && esp_ptr_internal((void *)(e - 1)) &&
         esp_ptr_executable((void *)a) && esp_ptr_executable((void *)(e - 1))) {
-        esp_cache_msync((void *)a, e - a, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA);
-        esp_cache_msync((void *)a, e - a, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
-        __asm__ volatile("fence.i" ::: "memory");
-        rc = PAPP_E_OK;
+        rc = code_msync(a, e);
     }
     SVC_LEAVE();
     return rc;
