@@ -42,6 +42,9 @@ lx_surface_t *lx_comp_surface_create(int w, int h, lx_scale_t scale, int buffers
 void          lx_comp_surface_destroy(lx_surface_t *s);
 void          lx_comp_destroy_all(void);          /* app teardown */
 uint16_t     *lx_comp_lock(lx_surface_t *s, int *stride_px);
+/* p inside a buffer of the app's surface: the bytes from p to the end of that buffer, which has
+ * hidden rows past the picture, and in *visible to the end of the picture itself. 0 otherwise. */
+size_t        lx_comp_buffer_room(const void *p, size_t *visible);
 esp_err_t     lx_comp_present(lx_surface_t *s);
 esp_err_t     lx_comp_present_ext(lx_surface_t *s, const void *pixels);   /* surface-sized RGB565, no copy */
 lx_rect_t     lx_comp_surface_rect(const lx_surface_t *s);
