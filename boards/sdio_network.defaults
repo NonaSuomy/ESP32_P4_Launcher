@@ -16,6 +16,8 @@
 # during a stream (155 KB instead of 248 KB) and 95 KB less afterwards, which apps and SD DMA need.
 CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=16
 CONFIG_WIFI_RMT_DYNAMIC_RX_BUFFER_NUM=64
+# With Wi-Fi/lwIP allowed in PSRAM the C6's TX buffers default to static (16): 32 is what was measured.
+CONFIG_WIFI_RMT_STATIC_TX_BUFFER_NUM=32
 CONFIG_WIFI_RMT_AMPDU_TX_ENABLED=y
 CONFIG_WIFI_RMT_TX_BA_WIN=32
 CONFIG_WIFI_RMT_AMPDU_RX_ENABLED=y
