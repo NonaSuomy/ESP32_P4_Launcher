@@ -3997,7 +3997,7 @@ esp_err_t home_start(void)
     int w, h_px;
     lx_comp_display_size(&w, &h_px);
     size_t bytes = (size_t)w * h_px * 2;
-    s_frame = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM);
+    s_frame = heap_caps_aligned_alloc(LX_CACHE_LINE, bytes, MALLOC_CAP_SPIRAM);
     if (!s_frame) return ESP_ERR_NO_MEM;
 
     lv_init();

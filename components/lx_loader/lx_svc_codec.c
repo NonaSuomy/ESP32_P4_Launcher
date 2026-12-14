@@ -11,6 +11,7 @@
  * copied to and from the app's memory: about 1-2 ms for a 640x360 frame, much less than decoding it in software.
  * The engines are made on the first call and deleted when the app ends; one picture at a time (s_lock).
  */
+#include "lx_common.h"
 #include "lx_services.h"
 #include "lx_demux.h"
 
@@ -135,8 +136,8 @@ static int codc_jpeg_decode(const void *jpg, size_t len, uint16_t *out, int stri
      * A width the blocks overshoot (w % 16 == 8 in 4:2:0 / 4:2:2) is copied: the extra columns would
      * land in the next row. */
     size_t need = (size_t)pw * ph * 2, visible = 0;
-    size_t room = ((uintptr_t)out & 63) == 0 && stride == w && w == pw ? lx_comp_buffer_room(out, &visible) : 0;
-    bool direct = room >= need && (ph == h || visible <= (size_t)stride * h * 2) && (need & 63) == 0;
+    size_t room = ((uintptr_t)out & (LX_CACHE_LINE - 1)) == 0 && stride == w && w == pw ? lx_comp_buffer_room(out, &visible) : 0;
+    bool direct = room >= need && (ph == h || visible <= (size_t)stride * h * 2) && (need & (LX_CACHE_LINE - 1)) == 0;
     if (e == ESP_OK && !direct && !grow(&s_out, &s_out_size, need, false, false)) e = ESP_ERR_NO_MEM;
     if (e == ESP_OK) {
         jpeg_decode_cfg_t cfg = {
