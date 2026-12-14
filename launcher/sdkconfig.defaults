@@ -99,3 +99,8 @@ CONFIG_ETH_DMA_TX_BUFFER_NUM=6
 # DNS servers per interface: a board that loses its Ethernet cable goes back to the Wi-Fi's DNS servers
 # (otherwise the router behind the cable stays the first one)
 CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF=y
+
+# L2 cache lines of 128 bytes instead of 64: PSRAM is read and written in longer bursts, and apps keep
+# their code, data and frames there. No cost in internal RAM (the cache stays 128 KB). Measured on a
+# Waveshare 7B in Karting HD: 21.2 -> 23.9 fps, the 3D band copy-out about 40% shorter, geometry 20%.
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
