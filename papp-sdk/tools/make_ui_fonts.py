@@ -40,6 +40,7 @@ OUT_DIR = os.path.join(ROOT, "papp-sdk", "include", "papp", "fonts")
 
 MEDIUM = "Montserrat-Medium.ttf"
 SEMIBOLD = "Montserrat-SemiBold.ttf"
+SERIF = "LiberationSerif-Regular.ttf"   # metric-compatible with Times New Roman
 
 ASCII = "".join(chr(c) for c in range(32, 127))
 DIGITS = "0123456789:. "
@@ -106,6 +107,13 @@ def faces(group):
     if group == "digits":
         return [("F_BIG", SEMIBOLD, 100, DIGITS, False),
                 ("F_HUGE", SEMIBOLD, 160, DIGITS, False)]
+    if group == "read":
+        return [("F_READ_S", SERIF, 20, ASCII, False),
+                ("F_READ",   SERIF, 26, ASCII, False),
+                ("F_READ_L", SERIF, 34, ASCII, False),
+                ("F_READ_S_L1", SERIF, 20, LATIN1, True),
+                ("F_READ_L1",   SERIF, 26, LATIN1, True),
+                ("F_READ_L_L1", SERIF, 34, LATIN1, True)]
     raise SystemExit(f"unknown group {group}")
 
 
@@ -175,9 +183,38 @@ PREAMBLE = {
 #pragma once
 #include "papp/fonts/font_types.h"
 """,
-}
+    "read": """/*
+ * papp/fonts/ui_fonts_serif.h — serif faces for reading.
+ *
+ * Derived from Liberation Serif (SIL Open Font License 1.1; metric-compatible with Times New
+ * Roman), rasterised to 4-bit alpha by papp-sdk/tools/make_ui_fonts.py from the TTF in
+ * papp-sdk/fonts. License: see NOTICE-liberation.txt in this directory.
+ *
+ * Generated with {toolchain}; the glyph bytes below depend on that pair.
+ *
+ * Fonts: {source} (papp-sdk/fonts/).
+ *
+ *   F_READ_S  20 px glyphs / 26 px line   95 glyphs (ASCII 32..126)
+ *   F_READ    26 / 33                     95
+ *   F_READ_L  34 / 43                     95
+ *   F_READ_S_L1, F_READ_L1, F_READ_L_L1: the same three sizes with Latin-1 and the typographic
+ *   marks, at the ASCII faces' metrics.
+ *
+ * A book is set in a serif; chrome is not. This header is for text meant to be read.
+ */
+#pragma once
+#include "papp/fonts/font_types.h"
+""",}
 
 TAIL = {
+    "read": """
+/* Pass these to ui_text_utf8() or draw them with rdr_text_run(). */
+#define UI_READ_S    ((const ui_font_t *)&F_READ_S)
+#define UI_READ      ((const ui_font_t *)&F_READ)
+#define UI_READ_L    ((const ui_font_t *)&F_READ_L)
+#define UI_READ_S_L1 ((const ui_font_t *)&F_READ_S_L1)
+#define UI_READ_L1   ((const ui_font_t *)&F_READ_L1)
+#define UI_READ_L_L1 ((const ui_font_t *)&F_READ_L_L1)""",
     "latin1": """
 /* Ready to pass to ui_text_utf8() and ui_flow_layout(). */
 #define UI_SMALL_L1 ((const ui_font_t *)&F_SMALL_L1)
@@ -189,6 +226,7 @@ FONTS_FOR = {
     "kit": (MEDIUM, SEMIBOLD),
     "latin1": (MEDIUM, SEMIBOLD),
     "digits": (SEMIBOLD,),
+    "read": (SERIF,),
 }
 
 
@@ -229,15 +267,15 @@ def build_text(group, font_dir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--group", choices=["kit", "latin1", "digits", "all"], default="all")
+    ap.add_argument("--group", choices=["kit", "latin1", "digits", "read", "all"], default="all")
     ap.add_argument("--out-dir", default=OUT_DIR)
     ap.add_argument("--check", action="store_true", help="compare with the files on disk, write nothing")
     args = ap.parse_args()
 
-    groups = ["kit", "latin1", "digits"] if args.group == "all" else [args.group]
+    groups = ["kit", "latin1", "digits", "read"] if args.group == "all" else [args.group]
     status = 0
     for g in groups:
-        name = f"ui_fonts{'_' + g if g != 'kit' else ''}.h"
+        name = "ui_fonts_serif.h" if g == "read" else f"ui_fonts{'_' + g if g != 'kit' else ''}.h"
         text = build_text(g, FONT_DIR)
         path = os.path.join(args.out_dir, name)
         if args.check:
