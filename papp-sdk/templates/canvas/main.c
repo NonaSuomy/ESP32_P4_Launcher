@@ -101,7 +101,9 @@ int main(void)
     papp_surface_t *s = ui_open();
     if (!s) return 1;
 
+#ifdef TEMPLATE_SHOT
     bool shot_done = false;
+#endif
     uint32_t prev = 0;
     while (!papp_exit_requested() && !s_quit) {
         papp_gamepad_t gp = { 0 };
@@ -129,7 +131,7 @@ int main(void)
         ui_end(s);
 
 #ifdef TEMPLATE_SHOT
-        if (!shot_done) { shot_done = true; s_quit = true; }
+        if (!shot_done) { shot_dump(); shot_done = true; s_quit = true; }
 #endif
     }
 

@@ -10,7 +10,13 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+# The repo root is the first folder above this one that holds papp-sdk/: papp-sdk/templates/<t>/
+# when built in place, apps/<name>/ (or deeper) once copied.
+ROOT = HERE
+while not os.path.isfile(os.path.join(ROOT, "papp-sdk", "tools", "papp_build.py")):
+    if os.path.dirname(ROOT) == ROOT:
+        sys.exit("build.py: no papp-sdk/ above " + HERE)
+    ROOT = os.path.dirname(ROOT)
 sys.path.insert(0, os.path.join(ROOT, "papp-sdk", "tools"))
 import papp_build  # noqa: E402
 
