@@ -56,10 +56,12 @@ typedef struct {
     volatile uint32_t step;             /* phase step per sample (2^32 = one cycle) */
     volatile int key;                   /* which key holds it, -1 free */
     uint32_t phase;
+    uint32_t age;                          /* allocation order, for deterministic stealing */
     float env;                          /* 0..1: rises fast when held, falls when let go */
 } voice_t;
 
 static voice_t s_voice[VOICES];
+static uint32_t s_voice_age;
 static volatile int s_wave = W_SAW;
 static volatile bool s_echo, s_stop;
 static volatile float s_pitch_ratio = 1.0f;
@@ -165,12 +167,25 @@ static void key_down(int note)
 {
     for (int v = 0; v < VOICES; v++)
         if (s_voice[v].gate && s_voice[v].key == note) return;
-    int best = 0;                                   /* a free voice (the quietest), else voice 0 */
+    int best = -1;
     float quiet = 2;
-    for (int v = 0; v < VOICES; v++)
-        if (!s_voice[v].gate && s_voice[v].env < quiet) { quiet = s_voice[v].env; best = v; }
+    for (int v = 0; v < VOICES; v++) {
+        if (!s_voice[v].gate && s_voice[v].env < quiet) {
+            quiet = s_voice[v].env;
+            best = v;
+        }
+    }
+    if (best < 0) {
+        /* All voices are held: steal the quietest, then the oldest on a tie. */
+        best = 0;
+        for (int v = 1; v < VOICES; v++)
+            if (s_voice[v].env < s_voice[best].env ||
+                (s_voice[v].env == s_voice[best].env && s_voice[v].age < s_voice[best].age))
+                best = v;
+    }
     voice_t *p = &s_voice[best];
     p->key = note;
+    p->age = ++s_voice_age;
     p->step = (uint32_t)(midi_freq(note) / RATE * 4294967296.0f);
     p->gate = true;
 }
@@ -405,7 +420,6 @@ static void draw(papp_surface_t *s)
         ui_hit(x, 274, 68, 44, ID_WAVE + w, UI_TAP);
     }
     char oct[16];                                       /* octave */
-    snprintf(oct, sizeof(oct), "Octave %d", s_octave);
     ui_rrect(382, 274, 40, 44, 20, ui_pressed_color(ID_OCT_DOWN, C_RAISED));
     ui_text_c(ui_med, 402, 294, "-", C_TEXT);
     ui_hit(382, 274, 40, 44, ID_OCT_DOWN, UI_TAP);
@@ -476,7 +490,10 @@ typedef struct {
 typedef struct {
     midi_event_t *events;
     uint32_t count, division;
+    bool too_many;
 } midi_song_t;
+
+enum { MIDI_LOAD_NO_MEMORY = -2, MIDI_LOAD_TOO_MANY = -1, MIDI_LOAD_INVALID = 0, MIDI_LOAD_OK = 1 };
 
 typedef struct {
     char path[256];
@@ -486,7 +503,10 @@ typedef struct {
 static bool midi_push(midi_song_t *song, uint32_t tick, uint32_t *order,
                       uint8_t status, uint8_t a, uint8_t b, uint32_t tempo, bool is_tempo)
 {
-    if (song->count >= MIDI_MAX_EVENTS) return false;
+    if (song->count >= MIDI_MAX_EVENTS) {
+        song->too_many = true;
+        return false;
+    }
     midi_event_t *e = &song->events[song->count++];
     *e = (midi_event_t){ .tick = tick, .order = (*order)++, .tempo = tempo,
                          .status = status, .a = a, .b = b, .is_tempo = is_tempo };
@@ -501,35 +521,35 @@ static int midi_event_cmp(const void *ap, const void *bp)
     return a->order < b->order ? -1 : a->order > b->order;
 }
 
-static bool midi_read_vlq(FILE *f, long end, uint32_t *value)
+static bool midi_read_vlq(const uint8_t **cursor, const uint8_t *end, uint32_t *value)
 {
     uint32_t v = 0;
     for (int i = 0; i < 4; i++) {
-        if (ftell(f) >= end) return false;
-        int c = fgetc(f);
-        if (c == EOF || v > 0x0FFFFFFFu >> 7) return false;
+        if (*cursor >= end || v > 0x0FFFFFFFu >> 7) return false;
+        uint8_t c = *(*cursor)++;
         v = (v << 7) | (uint32_t)(c & 0x7f);
         if (!(c & 0x80)) { *value = v; return true; }
     }
     return false;
 }
 
-static bool midi_skip(FILE *f, long end, uint32_t n)
+static bool midi_skip(const uint8_t **cursor, const uint8_t *end, uint32_t n)
 {
-    long pos = ftell(f);
-    if (pos < 0 || pos > end || n > (uint32_t)(end - pos)) return false;
-    return fseek(f, pos + (long)n, SEEK_SET) == 0;
+    if (*cursor > end || n > (uint32_t)(end - *cursor)) return false;
+    *cursor += n;
+    return true;
 }
 
-static bool midi_load_file(const char *path, midi_song_t *song)
+static int midi_load_file(const char *path, midi_song_t *song)
 {
     FILE *f = fopen(path, "rb");
-    if (!f) return false;
+    if (!f) return MIDI_LOAD_INVALID;
     uint8_t hdr[14];
-    bool ok = false;
+    int result = MIDI_LOAD_INVALID;
     if (fread(hdr, 1, 14, f) != sizeof(hdr) || memcmp(hdr, "MThd", 4) ||
-        (hdr[4] | hdr[5] | hdr[6]) != 0 || hdr[7] < 6 || (hdr[8] << 8 | hdr[9]) > 1) goto done;
-    uint32_t header_length = hdr[7];
+        hdr[4] || hdr[5] || hdr[6] || hdr[7] < 6 || (hdr[8] << 8 | hdr[9]) > 1) goto done;
+    uint32_t header_length = (uint32_t)hdr[4] << 24 | (uint32_t)hdr[5] << 16 |
+                             (uint32_t)hdr[6] << 8 | hdr[7];
     if (header_length > 6 && fseek(f, (long)(8 + header_length), SEEK_SET) != 0) goto done;
     uint16_t tracks = (uint16_t)(hdr[10] << 8 | hdr[11]);
     uint16_t division = (uint16_t)(hdr[12] << 8 | hdr[13]);
@@ -541,68 +561,82 @@ static bool midi_load_file(const char *path, midi_song_t *song)
         if (fread(chunk, 1, 8, f) != sizeof(chunk)) goto done;
         uint32_t length = (uint32_t)chunk[4] << 24 | (uint32_t)chunk[5] << 16 |
                           (uint32_t)chunk[6] << 8 | chunk[7];
-        long start = ftell(f), end = start + (long)length;
-        if (start < 0 || length > 4u * 1024u * 1024u || end < start) goto done;
+        if (length > 4u * 1024u * 1024u) goto done;
         if (memcmp(chunk, "MTrk", 4)) {
-            if (fseek(f, end, SEEK_SET) != 0) goto done;
+            if (fseek(f, (long)length, SEEK_CUR) != 0) goto done;
             continue;
         }
         tr++;
+        uint8_t *track = length ? papp_alloc(length, PAPP_MEM_LARGE, 4) : NULL;
+        if (length && !track) { result = MIDI_LOAD_NO_MEMORY; goto done; }
+        if (length && fread(track, 1, length, f) != length) {
+            papp_free(track);
+            goto done;
+        }
+        const uint8_t *cursor = track;
+        const uint8_t *end = track ? track + length : track;
         uint32_t tick = 0;
         uint8_t running = 0;
-        while (ftell(f) >= 0 && ftell(f) < end) {
+        while (cursor != end) {
             uint32_t delta;
-            if (!midi_read_vlq(f, end, &delta) || tick > UINT32_MAX - delta) goto done;
+            if (!midi_read_vlq(&cursor, end, &delta) || tick > UINT32_MAX - delta) goto track_done;
             tick += delta;
-            int c = fgetc(f);
-            if (c == EOF || ftell(f) > end) goto done;
+            if (cursor >= end) goto track_done;
+            uint8_t c = *cursor++;
             uint8_t status;
             int first = -1;
             if (c & 0x80) status = (uint8_t)c;
             else {
-                if (!running) goto done;
+                if (!running) goto track_done;
                 status = running;
                 first = c;
             }
             if (status == 0xFF) {
                 running = 0;
-                int type = fgetc(f);
+                if (cursor >= end) goto track_done;
+                int type = *cursor++;
                 uint32_t n;
-                if (type == EOF || !midi_read_vlq(f, end, &n)) goto done;
+                if (!midi_read_vlq(&cursor, end, &n)) goto track_done;
                 if (type == 0x51 && n == 3) {
-                    int b0 = fgetc(f), b1 = fgetc(f), b2 = fgetc(f);
-                    if (b0 == EOF || b1 == EOF || b2 == EOF || ftell(f) > end) goto done;
-                    uint32_t tempo = (uint32_t)b0 << 16 | (uint32_t)b1 << 8 | (uint32_t)b2;
-                    if (!tempo || !midi_push(song, tick, &order, 0, 0, 0, tempo, true)) goto done;
+                    if ((size_t)(end - cursor) < 3) goto track_done;
+                    uint32_t tempo = (uint32_t)cursor[0] << 16 | (uint32_t)cursor[1] << 8 | cursor[2];
+                    cursor += 3;
+                    if (!tempo || !midi_push(song, tick, &order, 0, 0, 0, tempo, true)) goto track_done;
                 } else {
-                    if (!midi_skip(f, end, n)) goto done;
-                    if (type == 0x2F) { if (fseek(f, end, SEEK_SET) != 0) goto done; break; }
+                    if (!midi_skip(&cursor, end, n)) goto track_done;
+                    if (type == 0x2F) { cursor = end; break; }
                 }
                 continue;
             }
             if (status == 0xF0 || status == 0xF7) {
                 running = 0;
                 uint32_t n;
-                if (!midi_read_vlq(f, end, &n) || !midi_skip(f, end, n)) goto done;
+                if (!midi_read_vlq(&cursor, end, &n) || !midi_skip(&cursor, end, n)) goto track_done;
                 continue;
             }
-            if (status < 0x80 || status >= 0xF0) goto done;
+            if (status < 0x80 || status >= 0xF0) goto track_done;
             running = status;
             uint8_t kind = status & 0xF0;
             int data_count = kind == 0xC0 || kind == 0xD0 ? 1 : 2;
-            int a = first >= 0 ? first : fgetc(f);
-            int b = data_count == 2 ? fgetc(f) : 0;
-            if (a == EOF || b == EOF || a >= 0x80 || (data_count == 2 && b >= 0x80) ||
-                ftell(f) > end || !midi_push(song, tick, &order, status, (uint8_t)a,
-                                             (uint8_t)b, 0, false)) goto done;
+            if (first < 0 && cursor >= end) goto track_done;
+            int a = first >= 0 ? first : *cursor++;
+            if (data_count == 2 && cursor >= end) goto track_done;
+            int b = data_count == 2 ? *cursor++ : 0;
+            if (a >= 0x80 || (data_count == 2 && b >= 0x80) ||
+                !midi_push(song, tick, &order, status, (uint8_t)a, (uint8_t)b, 0, false)) goto track_done;
         }
-        if (fseek(f, end, SEEK_SET) != 0) goto done;
+        papp_free(track);
+        continue;
+track_done:
+        papp_free(track);
+        if (song->too_many) result = MIDI_LOAD_TOO_MANY;
+        goto done;
     }
     qsort(song->events, song->count, sizeof(song->events[0]), midi_event_cmp);
-    ok = song->count != 0;
+    if (song->count) result = MIDI_LOAD_OK;
 done:
     fclose(f);
-    return ok;
+    return result;
 }
 
 static bool midi_find_endpoints(const uint8_t *cfg, int total, uint8_t *iface, uint8_t *alt,
@@ -652,7 +686,7 @@ static int midi_send_event(const midi_event_t *e)
     if (cin < 0x8 || cin > 0xE || !s_usbh || !s_midi_dev_lock) return PAPP_E_UNSUPPORTED;
     papp_mutex_lock(s_midi_dev_lock);
     int n = s_midi_dev && s_midi_out_ep ?
-            s_usbh->transfer(s_midi_dev, s_midi_out_ep, packet, sizeof(packet), 1000) : PAPP_E_RESET;
+            s_usbh->transfer(s_midi_dev, s_midi_out_ep, packet, sizeof(packet), 100) : PAPP_E_RESET;
     papp_mutex_unlock(s_midi_dev_lock);
     return n == (int)sizeof(packet) ? PAPP_E_OK : n < 0 ? n : PAPP_E_IO;
 }
@@ -665,22 +699,25 @@ static int midi_send_stick_controls(uint16_t bend, uint8_t mod)
     uint16_t channels = s_midi_out_channels;
     if (!channels) channels = 1;
     int result = PAPP_E_OK;
+    uint8_t packets[16 * 8];
+    size_t length = 0;
+    for (int ch = 0; ch < 16; ch++) {
+        if (!(channels & (1u << ch))) continue;
+        packets[length++] = 0x0e;
+        packets[length++] = (uint8_t)(0xe0 | ch);
+        packets[length++] = (uint8_t)(bend & 0x7f);
+        packets[length++] = (uint8_t)(bend >> 7);
+        packets[length++] = 0x0b;
+        packets[length++] = (uint8_t)(0xb0 | ch);
+        packets[length++] = 1;
+        packets[length++] = mod;
+    }
     papp_mutex_lock(s_midi_dev_lock);
     if (!s_midi_dev || !s_midi_out_ep) {
         result = PAPP_E_RESET;
     } else {
-        for (int ch = 0; ch < 16; ch++) {
-            if (!(channels & (1u << ch))) continue;
-            uint8_t packets[8] = {
-                0x0e, (uint8_t)(0xe0 | ch), (uint8_t)(bend & 0x7f), (uint8_t)(bend >> 7),
-                0x0b, (uint8_t)(0xb0 | ch), 1, mod,
-            };
-            int n = s_usbh->transfer(s_midi_dev, s_midi_out_ep, packets, sizeof(packets), 500);
-            if (n != (int)sizeof(packets)) {
-                result = n < 0 ? n : PAPP_E_IO;
-                break;
-            }
-        }
+        int n = s_usbh->transfer(s_midi_dev, s_midi_out_ep, packets, length, 100);
+        if (n != (int)length) result = n < 0 ? n : PAPP_E_IO;
     }
     papp_mutex_unlock(s_midi_dev_lock);
     return result;
@@ -708,12 +745,39 @@ static uint8_t stick_modulation(int16_t y)
 
 static void midi_send_panic(void)
 {
-    for (int ch = 0; ch < 16 && !papp_exit_requested(); ch++) {
-        midi_event_t e = { .status = (uint8_t)(0xB0 | ch), .a = 64, .b = 0 };
-        (void)midi_send_event(&e);
-        e.a = 120;
-        (void)midi_send_event(&e);
+    if (!s_usbh || !s_midi_dev_lock || papp_exit_requested()) return;
+    uint16_t channels = s_midi_out_channels;
+    if (!channels) channels = 1;
+    uint8_t packets[16 * 8];
+    size_t length = 0;
+    for (int ch = 0; ch < 16; ch++) {
+        if (!(channels & (1u << ch))) continue;
+        packets[length++] = 0x0b; packets[length++] = (uint8_t)(0xb0 | ch);
+        packets[length++] = 64;   packets[length++] = 0;
+        packets[length++] = 0x0b; packets[length++] = (uint8_t)(0xb0 | ch);
+        packets[length++] = 120;  packets[length++] = 0;
     }
+    papp_mutex_lock(s_midi_dev_lock);
+    if (s_midi_dev && s_midi_out_ep)
+        (void)s_usbh->transfer(s_midi_dev, s_midi_out_ep, packets, length, 100);
+    papp_mutex_unlock(s_midi_dev_lock);
+}
+
+/* Closing a USB device cancels a MIDI IN request that is waiting forever. The scan
+ * thread owns the handle unless this function takes it and closes it explicitly. */
+static void midi_close_active_device(void)
+{
+    if (!s_usbh || !s_midi_dev_lock) return;
+    papp_mutex_lock(s_midi_dev_lock);
+    papp_usb_dev_t *dev = s_midi_dev;
+    if (dev) {
+        s_midi_dev = NULL;
+        s_midi_out_ep = 0;
+        s_midi_connected = false;
+        s_midi_out_channels = 1;
+    }
+    papp_mutex_unlock(s_midi_dev_lock);
+    if (dev) s_usbh->close(dev);
 }
 
 static bool midi_play_song(midi_song_t *song)
@@ -776,8 +840,9 @@ static int midi_player_thread(void *arg)
         goto done;
     }
     if (!request->demo) {
-        if (!midi_load_file(request->path, &song)) {
-            s_play_result = -1;
+        int load_result = midi_load_file(request->path, &song);
+        if (load_result != MIDI_LOAD_OK) {
+            s_play_result = load_result == MIDI_LOAD_INVALID ? -1 : -2;
             papp_free(song.events);
             goto done;
         }
@@ -860,20 +925,20 @@ static void start_playback(const char *path, bool demo)
 static void choose_midi_file(void)
 {
     stop_playback();
-    /* USB mass-storage devices (including floppy, CD and DVD drives) are mounted by the
-     * launcher as /usbN. Probe mount points so the chooser never offers absent devices. */
-    char roots[7][16] = { "/sd" };
-    const char *locations[7] = { "SD card" };
+    /* The first drive is mounted at /usb; subsequent drives use /usb1, /usb2, ... . */
+    char roots[17][16] = { "/sd" };
+    const char *locations[17] = { "SD card" };
+    static char usb_names[16][20];
     int count = 1;
-    for (int slot = 0; slot < 16 && count < 7; slot++) {
+    for (int slot = 0; slot < 16 && count < 17; slot++) {
         char path[16];
-        snprintf(path, sizeof(path), "/usb%d", slot);
+        if (slot == 0) snprintf(path, sizeof(path), "/usb");
+        else snprintf(path, sizeof(path), "/usb%d", slot);
         DIR *dir = opendir(path);
         if (!dir) continue;
         closedir(dir);
         snprintf(roots[count], sizeof(roots[count]), "%s", path);
-        static char usb_names[6][20];
-        snprintf(usb_names[count - 1], sizeof(usb_names[count - 1]), "USB device %d", slot + 1);
+        snprintf(usb_names[count - 1], sizeof(usb_names[0]), "USB device %d", slot + 1);
         locations[count] = usb_names[count - 1];
         count++;
     }
@@ -989,7 +1054,6 @@ static void midi_packet(const uint8_t *packet)
 static void midi_scan(void)
 {
     static papp_usb_info_t devices[MIDI_USB_MAX_LIST];
-    static uint8_t config[2048];
     const int count = s_usbh->list(devices, MIDI_USB_MAX_LIST);
     if (count <= 0) return;
     const int limit = count < MIDI_USB_MAX_LIST ? count : MIDI_USB_MAX_LIST;
@@ -997,10 +1061,17 @@ static void midi_scan(void)
         int err = 0;
         papp_usb_dev_t *dev = s_usbh->open(devices[i].addr, &err);
         if (!dev) continue;
-        const int total = s_usbh->config_descriptor(dev, config, sizeof(config));
+        const int total = s_usbh->config_descriptor(dev, NULL, 0);
         uint8_t iface = 0, alt = 0, ep_in = 0, ep_out = 0;
-        const bool found = total > 0 && total <= (int)sizeof(config) &&
-                           midi_find_endpoints(config, total, &iface, &alt, &ep_in, &ep_out);
+        uint8_t *config = total > 0 && total <= UINT16_MAX
+                        ? papp_alloc((size_t)total, PAPP_MEM_LARGE, 4) : NULL;
+        bool found = false;
+        if (config) {
+            int copied = s_usbh->config_descriptor(dev, config, (size_t)total);
+            found = copied == total && midi_find_endpoints(config, copied, &iface, &alt, &ep_in, &ep_out);
+            papp_free(config);
+        }
+        if (s_midi_stop) { s_usbh->close(dev); return; }
         if (found) {
             const int claim = s_usbh->claim(dev, iface, alt);
             if (claim != PAPP_E_OK) {
@@ -1009,8 +1080,14 @@ static void midi_scan(void)
                 continue;
             }
             papp_mutex_lock(s_midi_dev_lock);
+            if (s_midi_stop) {
+                papp_mutex_unlock(s_midi_dev_lock);
+                s_usbh->close(dev);
+                return;
+            }
             s_midi_dev = dev;
             s_midi_out_ep = ep_out;
+            s_midi_out_channels = 1;
             papp_mutex_unlock(s_midi_dev_lock);
             s_midi_connected = true;
             papp_log("Synth USB-MIDI: connected %04x:%04x iface %u IN %02x OUT %02x",
@@ -1031,11 +1108,15 @@ static void midi_scan(void)
             }
             midi_clear_notes();
             papp_mutex_lock(s_midi_dev_lock);
-            s_midi_dev = NULL;
-            s_midi_out_ep = 0;
-            s_midi_connected = false;
+            const bool close_dev = s_midi_dev == dev;
+            if (close_dev) {
+                s_midi_dev = NULL;
+                s_midi_out_ep = 0;
+                s_midi_connected = false;
+                s_midi_out_channels = 1;
+            }
             papp_mutex_unlock(s_midi_dev_lock);
-            s_usbh->close(dev);
+            if (close_dev) s_usbh->close(dev);
             papp_log("Synth USB-MIDI: disconnected");
             return;
         }
@@ -1140,7 +1221,7 @@ int main(int argc, char **argv)
             int k = key_at(pts[i].x, pts[i].y);
             if (k >= 0) want[k] = true;
         }
-        if ((gp.buttons & PAPP_BTN_A) && !a_selects && !s_ui_focus) want[0] = true; /* C when not selecting */
+        if (gp.buttons & PAPP_BTN_A) want[0] = true; /* A always plays C, including after focus navigation */
         if (gp.buttons & PAPP_BTN_B) want[4] = true;
         if (gp.buttons & PAPP_BTN_Y) want[7] = true;
         for (size_t i = 0; i < sizeof(kbd_map) / sizeof(kbd_map[0]); i++)
@@ -1223,6 +1304,7 @@ int main(int argc, char **argv)
         (void)midi_send_stick_controls(8192, 0);
     stop_playback();
     s_midi_stop = true;
+    midi_close_active_device();
     if (midi) papp_thread_join(midi, PAPP_WAIT_FOREVER, NULL);
     if (s_midi_dev_lock) papp_mutex_destroy(s_midi_dev_lock);
     s_stop = true;
