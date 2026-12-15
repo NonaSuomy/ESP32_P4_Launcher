@@ -44,7 +44,7 @@ struct lx_hidpad {
     uint8_t  seq;               /* DualSense / Switch packet counter */
     bool     out_ready;         /* Switch: vibration enabled, LEDs set */
     lx_wii_t wii;
-    uint8_t  last_id;           /* report id of the last report seen, for the log */
+    uint32_t ids_seen[8];       /* report ids already logged (256 bits): one line per kind of report */
     /* report timing, for lx_input_hidpad_stats (DevLink "bt status"): a link that stalls shows */
     int64_t  t_last, t_window;
     uint32_t n, gap_max_us, stalls, stalls_use;
@@ -338,8 +338,11 @@ void lx_input_hidpad_report(lx_hidpad_t *h, const uint8_t *p, size_t len)
     bool by_layout = h->kind == K_HID;
     if (!ok && h->kind != K_HID && h->kind != K_WII && h->has_layout) by_layout = ok = lx_pad_layout(&h->layout, h->pkind, &h->raw, p, len, &s);
     if (ok && h->kind == K_SONY) sony_motion(h, p, len);
-    if (p[0] != h->last_id) {               /* once per report kind: what the pad sends */
-        h->last_id = p[0];
+    /* once per report kind: what the pad sends. A pad that alternates reports (01 / FD) logged a
+     * line per report before; one without report ids has data in p[0]: a single kind */
+    uint8_t id = h->kind == K_HID && h->has_layout && !h->layout.report_id ? 0 : p[0];
+    if (!(h->ids_seen[id >> 5] & (1u << (id & 31)))) {
+        h->ids_seen[id >> 5] |= 1u << (id & 31);
         ESP_LOGI(TAG, "player %d: report %02X, %u bytes%s", h->player + 1, p[0], (unsigned)len, ok ? "" : ", not read");
     }
     int64_t now = esp_timer_get_time();
