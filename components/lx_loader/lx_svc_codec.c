@@ -659,7 +659,9 @@ static int codc_demux_open(const char *path, papp_demux_t **out, papp_demux_info
     for (int i = 0; i < MAX_DMX; i++) {
         if (s_dmx[i].d) continue;
         lx_demux_t *d;
+        USB0_ALIAS(path);
         r = lx_demux_open(path, &d, info);
+        USB0_ALIAS_FREE(path);
         if (r == 0) { s_dmx[i].d = d; *out = &s_dmx[i]; }
         break;
     }

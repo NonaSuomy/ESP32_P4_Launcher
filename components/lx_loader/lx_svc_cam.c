@@ -402,7 +402,16 @@ static int cam_blit(papp_surface_t *s, int x, int y, int w, int h, uint32_t flag
     return r;
 }
 
+static int cam_photo_at(const char *path, int quality);
 static int cam_photo(const char *path, int quality)
+{
+    USB0_ALIAS(path);
+    int r = cam_photo_at(path, quality);
+    USB0_ALIAS_FREE(path);
+    return r;
+}
+
+static int cam_photo_at(const char *path, int quality)
 {
     if (!path || quality < 0 || quality > 100) return PAPP_E_ARG;
     SVC_ENTER();
@@ -498,7 +507,16 @@ static void rec_sink(const bsp_camera_frame_t *f, void *user)
     s_rec.sink_us += esp_timer_get_time() - t0;
 }
 
+static int cam_record_at(const char *path, const papp_rec_cfg_t *cfg);
 static int cam_record_start(const char *path, const papp_rec_cfg_t *cfg)
+{
+    USB0_ALIAS(path);
+    int r = cam_record_at(path, cfg);
+    USB0_ALIAS_FREE(path);
+    return r;
+}
+
+static int cam_record_at(const char *path, const papp_rec_cfg_t *cfg)
 {
     if (!path) return PAPP_E_ARG;
     SVC_ENTER();

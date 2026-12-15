@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "sdkconfig.h"
 
 #define LX_LAUNCHER_VERSION  "0.46.0"
@@ -22,6 +23,14 @@ extern "C" {
 /* Standard CRC-32 (IEEE 802.3, same as zlib/binascii.crc32).
  * Chain calls by passing the previous result as `crc`; start with 0. */
 uint32_t lx_crc32(uint32_t crc, const void *data, size_t len);
+
+/* The first USB drive is mounted at "/usb" and the others at "/usb1".."/usb3"; apps may also call
+ * it "/usb0". For "/usb0" or "/usb0/..." this returns a malloc'd copy with "/usb" in its place (free
+ * it), else NULL (the path is used as it is). The services that take a path from an app use it:
+ * USB0_ALIAS(path) at the start, USB0_ALIAS_FREE(path) before returning. */
+char *lx_path_usb0(const char *path);
+#define USB0_ALIAS(p)       char *p##_usb0 = lx_path_usb0(p); if (p##_usb0) (p) = p##_usb0
+#define USB0_ALIAS_FREE(p)  free(p##_usb0)
 
 #ifdef __cplusplus
 }

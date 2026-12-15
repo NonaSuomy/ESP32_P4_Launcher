@@ -250,7 +250,8 @@ typedef struct {
     papp_dir_t *(*opendir)(const char *path);            /* NULL: missing / no slot */
     int     (*readdir)(papp_dir_t *d, papp_dirent_t *out);   /* 1 an entry, 0 the end ("." and ".." left out) */
     void    (*closedir)(papp_dir_t *d);
-    /* v3. 0 on success; paths are mount points such as "/sd" or "/usb". */
+    /* v3. 0 on success; paths are mount points such as "/sd" or "/usb".
+     * Every path may name the first USB drive "/usb0" as well as "/usb" (launcher 0.47+). */
     int     (*space)(const char *path, uint64_t *total_bytes, uint64_t *free_bytes);
 } papp_if_fs_t;
 

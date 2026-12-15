@@ -1,7 +1,8 @@
 # USB drives
 
 A USB stick, floppy drive or card reader on the board's USB host port is mounted at `/usb`, `/usb1`,
-`/usb2` or `/usb3`. Up to four mass-storage devices can stay mounted at the same time. FAT12/16/32
+`/usb2` or `/usb3`. Apps may also call the first one `/usb0`: the services that take a path from an app
+(FS, the file browser, `open_app`, the camera, the demuxer) treat `/usb0/...` as `/usb/...`. Up to four mass-storage devices can stay mounted at the same time. FAT12/16/32
 and exFAT work (the launcher's FatFS copy, `components/fatfs`); NTFS and others show a mount error.
 ISO9660 CDs and DVDs are exposed as read-only trees at the corresponding USB root.
 

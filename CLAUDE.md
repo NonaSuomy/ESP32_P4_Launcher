@@ -159,7 +159,7 @@ components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_ho
 components/eth_ip101/     IP101 RMII Ethernet on the P4's EMAC (bsp_ethernet_init/_info, weak defaults in components/bsp): Elecrow AIO
                           and the Guition 7" (RJ45; pins as Espressif's P4 Function EV board: MDC 31, MDIO 52, reset 51, clock 50);
                           DHCP, route preferred over Wi-Fi; DNS servers per interface (CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF: unplugged = the Wi-Fi's again, `net` shows "dns in use"); esp_eth_start on its own task (no cable = 4 s auto-negotiation)
-components/lx_usbdisk/    USB drives at /usb (docs/USB_DRIVES.md): espressif/usb_host_msc + our own FatFS mount (16 KB transfers,
+components/lx_usbdisk/    USB drives at /usb, /usb1../usb3 (apps may say /usb0 for /usb: lx_path_usb0 in the services' path entries; docs/USB_DRIVES.md): espressif/usb_host_msc + our own FatFS mount (16 KB transfers,
                           a pulled stick fails at once); one drive at a time; file browser USB button (F2), home SD panel line,
                           Settings line + Eject, /usb/update/launcher.bin, web file manager, DevLink info usb_drive. The USB port
                           runs at high speed until a high-speed hub arrives (enumeration filter turns it away, port at full

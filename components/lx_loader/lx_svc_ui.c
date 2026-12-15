@@ -18,6 +18,7 @@
 #include "lx_comp.h"
 #include "lx_input.h"
 #include "lx_ui.h"
+#include "lx_common.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -29,10 +30,25 @@ static void guard_leave(void) { SVC_LEAVE(); }
 
 static int ui_pick_file(const papp_pick_cfg_t *cfg, papp_pick_result_t *out)
 {
+    papp_pick_cfg_t c;                  /* "/usb0" = "/usb" in root and save_dir */
+    const char *root = NULL, *save_dir = NULL;
+    if (cfg) {
+        c = *cfg;
+        root = c.root;
+        save_dir = c.save_dir;
+    }
+    USB0_ALIAS(root);
+    USB0_ALIAS(save_dir);
+    if (cfg) {
+        c.root = root;
+        c.save_dir = save_dir;
+    }
     lx_ui_set_guard(guard_enter, guard_leave);
     s_ui_depth++;
-    int r = lx_ui_pick_file(cfg, out, &lx_svc_exit_flag);
+    int r = lx_ui_pick_file(cfg ? &c : NULL, out, &lx_svc_exit_flag);
     s_ui_depth--;
+    USB0_ALIAS_FREE(root);
+    USB0_ALIAS_FREE(save_dir);
     return r;
 }
 
@@ -75,9 +91,11 @@ static int ui_wifi(void)
 
 static int ui_open_app(const char *target, const char *arg)
 {
+    USB0_ALIAS(target);
     SVC_ENTER();                        /* reads the card: a forced stop waits for it */
     int r = lx_app_request_handoff(target, arg);
     SVC_LEAVE();
+    USB0_ALIAS_FREE(target);
     return r;
 }
 

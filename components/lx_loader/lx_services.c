@@ -652,6 +652,7 @@ static FILE *optical_file_open(const char *path)
 
 static papp_file_t *fs_open(const char *path, const char *mode)
 {
+    USB0_ALIAS(path);
     SVC_ENTER();
     FILE *f = fopen(path, mode);
     bool fast_io = true;
@@ -666,6 +667,7 @@ static papp_file_t *fs_open(const char *path, const char *mode)
         ESP_LOGE(TAG, "too many open files");
     }
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return (papp_file_t *)f;
 }
 
@@ -721,6 +723,7 @@ static long fs_tell(papp_file_t *f)
 static long fs_size(const char *path)
 {
     struct stat st;
+    USB0_ALIAS(path);
     SVC_ENTER();
     long r = stat(path, &st) == 0 ? (long)st.st_size : -1;
     if (r < 0 && lx_usbdisk_is_path(path)) {
@@ -733,22 +736,27 @@ static long fs_size(const char *path)
         if (lx_zip_for(path, zip, sizeof(zip), &m)) r = (long)m.usize;
     }
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return r;
 }
 
 static int fs_remove(const char *path)
 {
+    USB0_ALIAS(path);
     SVC_ENTER();
     int r = remove(path);
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return r;
 }
 
 static int fs_mkdir(const char *path)
 {
+    USB0_ALIAS(path);
     SVC_ENTER();
     int r = mkdir(path, 0775);
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return r;
 }
 
@@ -765,6 +773,7 @@ static fs_dir_t *s_dirs[PAPP_FS_MAX_DIRS];
 static int fs_stat(const char *path, papp_stat_t *out)
 {
     struct stat st;
+    USB0_ALIAS(path);
     SVC_ENTER();
     int r = stat(path, &st);
     if (r == 0 && out) {
@@ -790,27 +799,35 @@ static int fs_stat(const char *path, papp_stat_t *out)
         }
     }
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return r == 0 ? 0 : -1;
 }
 
 static int fs_rename(const char *from, const char *to)
 {
+    USB0_ALIAS(from);
+    USB0_ALIAS(to);
     SVC_ENTER();
     int r = rename(from, to);
     SVC_LEAVE();
+    USB0_ALIAS_FREE(from);
+    USB0_ALIAS_FREE(to);
     return r == 0 ? 0 : -1;
 }
 
 static int fs_rmdir(const char *path)
 {
+    USB0_ALIAS(path);
     SVC_ENTER();
     int r = rmdir(path);
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return r == 0 ? 0 : -1;
 }
 
 static papp_dir_t *fs_opendir(const char *path)
 {
+    USB0_ALIAS(path);
     SVC_ENTER();
     fs_dir_t *d = NULL;
     int slot = -1;
@@ -837,6 +854,7 @@ static papp_dir_t *fs_opendir(const char *path)
         }
     }
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return (papp_dir_t *)d;
 }
 
@@ -890,9 +908,11 @@ static void fs_closedir(papp_dir_t *d)
 static int fs_space(const char *path, uint64_t *total_bytes, uint64_t *free_bytes)
 {
     if (!path || !path[0]) return -1;
+    USB0_ALIAS(path);
     SVC_ENTER();
     esp_err_t err = esp_vfs_fat_info(path, total_bytes, free_bytes);
     SVC_LEAVE();
+    USB0_ALIAS_FREE(path);
     return err == ESP_OK ? 0 : -1;
 }
 
