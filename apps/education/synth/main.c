@@ -1186,6 +1186,7 @@ int main(int argc, char **argv)
     uint16_t stick_bend_sent = 8192;
     uint8_t stick_mod_sent = 0;
     int play_result_seen = 0;
+    bool a_for_ui = false;                          /* this A press selected a button: no C until released */
     while (!papp_exit_requested() && !s_quit) {
         papp_gamepad_t gp = { 0 };
         papp_input_gamepad(0, &gp);
@@ -1208,6 +1209,8 @@ int main(int argc, char **argv)
             else s_ui_focus = ID_FILES;
         }
         const bool a_selects = (press & PAPP_BTN_A) && s_ui_focus;
+        if (a_selects) a_for_ui = true;
+        else if (!(gp.buttons & PAPP_BTN_A)) a_for_ui = false;
         if (a_selects) {
             const int selected = s_ui_focus;
             if (selected != ID_FULL) s_ui_focus = 0;
@@ -1221,11 +1224,13 @@ int main(int argc, char **argv)
             int k = key_at(pts[i].x, pts[i].y);
             if (k >= 0) want[k] = true;
         }
-        if (gp.buttons & PAPP_BTN_A) want[0] = true; /* A always plays C, including after focus navigation */
+        bool note_pressed = n > 0 || (press & (PAPP_BTN_B | PAPP_BTN_Y));
+        if ((gp.buttons & PAPP_BTN_A) && !a_for_ui) want[0] = true;  /* C, unless A just selected a button */
         if (gp.buttons & PAPP_BTN_B) want[4] = true;
         if (gp.buttons & PAPP_BTN_Y) want[7] = true;
         for (size_t i = 0; i < sizeof(kbd_map) / sizeof(kbd_map[0]); i++)
-            if (papp_input_key_down(kbd_map[i].usage)) want[kbd_map[i].key] = true;
+            if (papp_input_key_down(kbd_map[i].usage)) { want[kbd_map[i].key] = true; note_pressed = true; }
+        if (note_pressed && !a_selects) s_ui_focus = 0; /* playing leaves the buttons: A plays C again */
 
         const int first_midi_note = 12 * (s_octave + 1);
         bool note_want[128] = { 0 };
