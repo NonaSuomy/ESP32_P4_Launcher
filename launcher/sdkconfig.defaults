@@ -39,6 +39,9 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 # esp_hosted's own options (transport, pins, memory) are in each board's sdkconfig.board: their names
 # differ between esp_hosted 2.x and 3.x, and an unknown name is only a warning
+# esp_hosted 3.x does not start itself before app_main: lx_net_hosted_start does, after bsp_init, with the
+# board's C6 wiring (bsp_c6_sdio; docs/MULTI_BOARD_PLAN.md)
+CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN=n
 
 # Self-update: a new launcher that doesn't confirm itself is rolled back
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

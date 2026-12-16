@@ -152,3 +152,14 @@ uint64_t bsp_app_gpio_mask(void)
 {
     return BIT64(2) | BIT64(3) | BIT64(4) | BIT64(5) | BIT64(30) | BIT64(31) | BIT64(32) | BIT64(33) | BIT64(46) | BIT64(47) | BIT64(48) | BIT64(51) | BIT64(52);
 }
+
+/* The C6 on SDIO (esp_hosted), the P4 Function EV board's pins, deeper queues */
+const bsp_c6_sdio_t *bsp_c6_sdio(void)
+{
+    static const bsp_c6_sdio_t c6 = {
+        .slot = 1, .width = 4,
+        .clk = 18, .cmd = 19, .d0 = 14, .d1 = 15, .d2 = 16, .d3 = 17,
+        .reset = 54, .clock_khz = 40000, .queue = 20,
+    };
+    return &c6;
+}

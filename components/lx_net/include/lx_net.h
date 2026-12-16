@@ -29,6 +29,9 @@ typedef struct {
     uint8_t channel;
 } lx_net_ap_t;
 
+/* Starts esp_hosted with the board's C6 wiring (bsp_c6_sdio), in the background: call right after bsp_init
+ * (it powers the C6). esp_hosted's own start before app_main is off (sdkconfig.defaults) */
+void lx_net_hosted_start(void);
 esp_err_t lx_net_init(void);                /* task, time zone; joins a saved network */
 
 lx_net_state_t lx_net_state(void);

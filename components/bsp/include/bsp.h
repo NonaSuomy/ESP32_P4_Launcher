@@ -253,6 +253,20 @@ esp_err_t bsp_camera_control_get(int id, int32_t *value, int32_t *min, int32_t *
  * don't define it give apps no pins (weak version in the launcher answers 0). */
 uint64_t bsp_app_gpio_mask(void);
 
+/* ── ESP32-C6 on SDIO (esp_hosted) ───────────────────────────────────────────
+ * How the board wires its C6, handed to esp_hosted before it starts (lx_net_hosted_start, right after
+ * bsp_init), so one image can serve boards wired differently (docs/MULTI_BOARD_PLAN.md). NULL = the
+ * build's own esp_hosted settings (boards with the C6 on SPI, or none). */
+typedef struct {
+    uint8_t  slot;              /* SDMMC slot (1: slot 0 is the SD card)        */
+    uint8_t  width;             /* data lines: 1 or 4                           */
+    int8_t   clk, cmd, d0, d1, d2, d3;
+    int8_t   reset;             /* the C6's EN line                             */
+    uint16_t clock_khz;
+    uint16_t queue;             /* TX and RX queue size; 0 = the build's        */
+} bsp_c6_sdio_t;
+const bsp_c6_sdio_t *bsp_c6_sdio(void);
+
 #ifdef __cplusplus
 }
 #endif

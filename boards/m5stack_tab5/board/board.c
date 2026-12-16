@@ -262,3 +262,14 @@ uint64_t bsp_app_gpio_mask(void)
 {
     return BIT64(2) | BIT64(3) | BIT64(4) | BIT64(5) | BIT64(6) | BIT64(7) | BIT64(16) | BIT64(17) | BIT64(18) | BIT64(19) | BIT64(45) | BIT64(47) | BIT64(48) | BIT64(49) | BIT64(51) | BIT64(52) | BIT64(53) | BIT64(54);
 }
+
+/* The C6 on SDIO (esp_hosted), on the Tab5's own pins; its power is IOX2 P0, turned on in bsp_init */
+const bsp_c6_sdio_t *bsp_c6_sdio(void)
+{
+    static const bsp_c6_sdio_t c6 = {
+        .slot = 1, .width = 4,
+        .clk = 12, .cmd = 13, .d0 = 11, .d1 = 10, .d2 = 9, .d3 = 8,
+        .reset = 15, .clock_khz = 40000, .queue = 12,
+    };
+    return &c6;
+}

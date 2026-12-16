@@ -43,3 +43,9 @@ __attribute__((weak)) bool bsp_touch_describe(char *buf, size_t len)
     if (buf && len) buf[0] = 0;
     return false;
 }
+
+/* No C6 on SDIO, or one wired as the build's esp_hosted settings say */
+__attribute__((weak)) const bsp_c6_sdio_t *bsp_c6_sdio(void)
+{
+    return NULL;
+}

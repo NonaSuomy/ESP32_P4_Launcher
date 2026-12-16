@@ -169,6 +169,8 @@ void app_main(void)
     crumb("bsp_init");
     ESP_ERROR_CHECK(bsp_init());
     ESP_LOGI(TAG, "board: %s", bsp_info()->name);
+    crumb("hosted");
+    lx_net_hosted_start();      /* the C6, with the board's wiring (bsp_init powered it); runs in the background */
 
     /* The clock before anything shows it: from the board's RTC when it has one */
     int64_t utc;
