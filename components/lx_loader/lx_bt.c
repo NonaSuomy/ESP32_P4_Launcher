@@ -17,6 +17,7 @@
 #include "esp_bt_device.h"
 #include "lx_net.h"
 #include "lx_c6.h"
+#include "bsp.h"
 #include "esp_log.h"
 #include "esp_hosted_misc.h"
 #if __has_include("eh_host_feat_bt_mcu.h")
@@ -256,6 +257,11 @@ static const esp_bluedroid_hci_driver_operations_t k_c6_ops = {
 static bool c6_up(volatile bool *abort)
 {
     if (s_c6_failed) return false;
+    if (bsp_info()->caps & BSP_CAP_C6_NO_BT) {          /* the board says its C6 has no Bluetooth for us */
+        ESP_LOGI(TAG, "no Bluetooth on this board's C6 (BSP_CAP_C6_NO_BT): USB dongle only");
+        s_c6_failed = true;
+        return false;
+    }
     if (lx_net_radio_up(abort) != ESP_OK) return false;
     if (!s_ctrl_init && c6_switches_bt()) {
         esp_err_t e = esp_hosted_bt_controller_init();

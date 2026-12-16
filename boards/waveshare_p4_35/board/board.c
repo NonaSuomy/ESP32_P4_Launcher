@@ -21,7 +21,9 @@ static const char *TAG = "bsp";
 static bsp_info_t s_info = {
     .id        = "waveshare_p4_35",
     .name      = "Waveshare ESP32-P4 3.5\" 480x320",
-    .caps      = BSP_CAP_USB_HOST,      /* USB OTG port; the rest is set at init */
+    /* USB OTG port; the rest is set at init. The C6 keeps Waveshare's 1.4 firmware, never tried with Bluetooth:
+     * in a family image (Bluedroid built in) Bluetooth runs only on a USB dongle */
+    .caps      = BSP_CAP_USB_HOST | BSP_CAP_C6_NO_BT,
     .display_w = BOARD_VIRT_W,          /* virtual screen, scaled onto the 480x320 panel */
     .display_h = BOARD_VIRT_H,
     .display_rot = 0,                   /* the panel is set to scan in landscape */

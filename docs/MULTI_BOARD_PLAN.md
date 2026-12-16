@@ -177,10 +177,8 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
 5. **All families**, `make_release.py` packing, then the 10" boards join as modules.
    *Done 2026-12-16 (but the 10" boards and two members):* `p4v1_sdio` = guition_p4_7, m5stack_tab5,
    guition_p4_43, waveshare_p4_7b (no other names clash; 3.40 MB, static internal RAM 166.6 KB); `p4v3_sdio` =
-   guition_p4_7_v3, guition_p4_43_v3 (3.37 MB; its sdkconfig.board = the 7" v3's settings exactly). Left out:
-   the Waveshare 3.5" (its build has no Bluetooth and runs the CPU at 360 MHz: both build options, they need a
-   run-time switch or a test of the family's choice on that board) and the Elecrow (SPI C6, its own build as
-   before). `make_release.py`: a board listed in a family's members.txt gets the family image with its own
+   guition_p4_7_v3, guition_p4_43_v3 (3.37 MB; its sdkconfig.board = the 7" v3's settings exactly; the 3.5"
+   joined later, below). Left out: the Elecrow (SPI C6, its own build as before). `make_release.py`: a board listed in a family's members.txt gets the family image with its own
    project_name (board_image.patch), and its `_full.bin` is the family build's bootloader / partition table with
    that copy as the app (merge_full); a family not built at this version falls back to the board's own build.
    A board not in the bridge release (0.38.0) is shipped after it, so it never had the 3 MB slots: its "boards"
@@ -197,6 +195,14 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    top level 0.47.8 -> "update check: 0.47.8"). The 4.3" C6 offers still go (with either one it is ~35 bytes
    over); /sd/update/c6.bin still works for them. A board shipped after 0.38 adds ~220 bytes (~430 with a C6
    offer): the 10" boards will need more C6 offers dropped, or online updates for launchers <= 0.38 ended.
+   The Waveshare 3.5" joined `p4v3_sdio` the same day: it runs the family's 400 MHz (its own build: 360, from
+   the original port, no reason recorded; 400 is the v3.x default the other v3 boards run) and has Bluedroid
+   built in; `BSP_CAP_C6_NO_BT` (bsp.h) keeps lx_bt off its C6, which runs Waveshare's 1.4 firmware, never
+   tried with Bluetooth, so Bluetooth works only with a USB dongle. Its brownout level (7), C6 clock (40 MHz)
+   and queues (20) come from the board at run time. Cost: the family's static internal RAM +11 KB (its SPI
+   display driver's IRAM code); on the 7" v3 258 KB free after boot (268 KB before). Tested on the 7" v3
+   only ("3 boards linked", smoke, Wi-Fi, BLE scan over the C6, camera); no 3.5" here. latest.json: the 3.5"'s
+   own image fit the 3 MB slots, the family's doesn't, so it goes behind the bridge too: 4129 bytes, over again.
    The 10" boards: a `boards/<id>/board` like the others (prefix in its CMakeLists, `LX_BOARD_SRC_DIR` paths,
    `bsp_c6_sdio`, `bsp_wifi_max_tx_qdbm`, `bsp_brownout_level`), its id added to the family's members.txt;
    a single-board build of it works as before for bring-up. Its sdkconfig.board must not need anything the

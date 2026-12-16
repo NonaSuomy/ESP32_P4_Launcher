@@ -33,6 +33,8 @@ extern "C" {
 #define BSP_CAP_MIC       (1u << 12)  /* a microphone: bsp_audio_in_* */
 #define BSP_CAP_BATTERY_ASK (1u << 13) /* bsp_battery_mv can't tell an empty connector from a full cell: the
                                          launcher shows the battery only when Settings says one is fitted */
+#define BSP_CAP_C6_NO_BT  (1u << 14)  /* don't use the C6 for Bluetooth (its firmware has none, or it was never tested
+                                         with it): Bluetooth only on a USB dongle */
 
 typedef struct {
     const char *id;            /* "guition_p4_43"                       */
