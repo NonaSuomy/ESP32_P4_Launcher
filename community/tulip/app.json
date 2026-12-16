@@ -1,0 +1,10 @@
+{
+  "author": "Tulip CC / PAX port",
+  "description": "MicroPython synth and creative workstation with AMY audio, touch UI, Wi-Fi, and USB MIDI.",
+  "license": "MIT",
+  "source": "https://github.com/NonaSuomy/tulipcc/tree/4469977fb87b6abfe8bc8ae7646e17d7eeb5c9fa/tulip/shared",
+  "category": "tools",
+  "url": "https://github.com/NonaSuomy/ESP32_P4_Launcher/releases/download/tulip-papp2-v0.1.20/tulip.papp",
+  "sha256": "db3ddc52d10abf72e1919283cd902aa874dc6d3d6b4fc391d3f25ff63474428d",
+  "size": 4628636
+}
