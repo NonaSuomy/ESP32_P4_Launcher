@@ -21,7 +21,11 @@ latest.json lists each board under "boards"; its top-level fields are guition_p4
 which is where launchers from before per-board releases look. "boards_big" lists them again for launchers
 0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c): only the boards whose entry differs from
 "boards" (0.38+ fall back to "boards" per board).
-Written compact and at most 4095 bytes: launchers up to 0.38 read no more of it.
+Written compact and at most 4095 bytes: launchers up to 0.38 read no more of it. To save room:
+- the update images have short names, lx_<short>.bin (SHORT below; the _full.bin keep the board id). The
+  board only follows the "url", so the name is free;
+- an entry whose "version" equals the top-level one leaves it out: every launcher since 0.21 then takes the
+  top-level "version" (lx_update_net.c "if (!v) v = ... j ..."), before 0.21 only the top level was read.
 
 Images over 3 MB: launchers before 0.38 (3 MB slots) can't install them, so such a board's "boards" entry
 (and the top level) must name a bridge release, <= 3 MB and 0.38+, which moves the board to the bigger
@@ -57,6 +61,11 @@ C6_TRIM_ORDER = ["guition_p4_43_v3", "guition_p4_43"]
 # Launchers before 0.38 have 3 MB update slots (old partition table); 0.38+ moves a board to 6.5 MB slots
 # on its first start (components/lx_update/lx_layout.c). A bigger image can't reach a board still on the
 # old table, so for it "boards" names a bridge release (--bridge) and "boards_big" the image itself.
+# Short names of the update images in the release (latest.json is limited to 4095 bytes, each url counts).
+# A new board needs one here; the same short names as the BSP prefixes (bsp_board_rename.h)
+SHORT = {"guition_p4_43": "g43", "guition_p4_43_v3": "g43v3", "guition_p4_7": "g7", "guition_p4_7_v3": "g7v3",
+         "m5stack_tab5": "tab5", "waveshare_p4_7b": "w7b", "waveshare_p4_35": "w35", "elecrow_p4_aio": "eaio",
+         "waveshare_p4_rpi_dsi": "wrpi"}
 OLD_SLOT = 0x300000
 FIRST_BIG = "0.38.0"             # the first launcher that moves itself and reads "boards_big"
 
@@ -66,9 +75,12 @@ def vtuple(v):
 
 
 def image_of(board):
-    name = "launcher.bin" if board == FIRST else f"launcher_{board}.bin"
+    """(the board's own build image, the name of its update image in the release)"""
+    built = "launcher.bin" if board == FIRST else f"launcher_{board}.bin"
     folder = "build" if board == FIRST else f"build_{board}"
-    return os.path.join(ROOT, "launcher", folder, name), name
+    if board not in SHORT:
+        raise SystemExit(f"{board}: no short release name, add it to SHORT in tools/make_release.py")
+    return os.path.join(ROOT, "launcher", folder, built), f"lx_{SHORT[board]}.bin"
 
 
 def families():
@@ -225,6 +237,12 @@ def main():
         manifest["boards_big"] = big
     if FIRST in boards:
         manifest["version"] = boards[FIRST]["version"]       # what launchers before per-board releases compare
+    # An entry's "version" equal to the top level's is left out: launchers since 0.21 fall back to the top level
+    # (behind a bridge that is the bridge's version, in every "boards" entry pointing at it)
+    for part in ("boards", "boards_big"):
+        for e in manifest.get(part, {}).values():
+            if e.get("version") == manifest["version"]:
+                del e["version"]
     # Launchers up to 0.38 read at most 4096 bytes of it (MANIFEST_MAX): a longer file is cut and the board
     # says "The release information is not valid." Compact, and checked.
     text = json.dumps(manifest, separators=(",", ":"))

@@ -110,7 +110,7 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
 
 ## Release and update flow
 
-- `make_release.py` builds (or takes) the 3 family images, then writes `launcher_<id>.bin` and
+- `make_release.py` builds (or takes) the 3 family images, then writes `lx_<short>.bin` (short names keep latest.json small) and
   `launcher_<id>_full.bin` per board from them (patched name, same bootloader and partition table as now).
 - `latest.json` keeps one entry per board id in `boards` / `boards_big` (the online update looks up
   `bsp_info()->id`), each pointing at that board's copy. Launchers back to 0.38 understand it unchanged.
@@ -189,12 +189,14 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    ("4 boards linked" / "2 boards linked"), C6 on its own pins, brownout as before, smoke + Wi-Fi pass, 7" v3
    camera; 7" v1 297 KB internal free, Tab5 295 KB, 7" v3 268 KB (as its own image). SD update: a copy given
    another version installs on the 7" v1 the way users update (box, Install, restart on ota_1, "confirmed").
-   **Open, decides the next release:** every image of the family is now over 3 MB, so the 4.3" (v1, v3) also go
-   behind the bridge and `latest.json` is 4143 bytes even after dropping the 4.3" C6 offers, over the 4095 that
-   launchers up to 0.38 read; make_release.py stops there. Choices: drop more C6 offers from "boards_big"
-   (C6_TRIM_ORDER; the C6 firmware is the same as in 0.47.1, so only boards still on an older one miss it;
-   /sd/update/c6.bin still works), drop the pre-0.21 top-level fields (202 bytes: a 4.3" on 0.20 or older
-   would see no update), or keep the 4.3" boards on their own builds (<= 3 MB) for now.
+   latest.json: every image of a family is now over 3 MB, so the 4.3" (v1, v3) also go behind the bridge, and
+   the file came to 4143 bytes (over the 4095 launchers up to 0.38 read) even without the 4.3" C6 offers. Now
+   3911: the update images are called `lx_<short>.bin` (make_release.py SHORT; README lists them), and an entry
+   whose "version" equals the top level's leaves it out (launchers since 0.21 fall back to the top level, which
+   behind the bridge is the bridge's version; checked on the 7" v1 with a test file: entry without a version,
+   top level 0.47.8 -> "update check: 0.47.8"). The 4.3" C6 offers still go (with either one it is ~35 bytes
+   over); /sd/update/c6.bin still works for them. A board shipped after 0.38 adds ~220 bytes (~430 with a C6
+   offer): the 10" boards will need more C6 offers dropped, or online updates for launchers <= 0.38 ended.
    The 10" boards: a `boards/<id>/board` like the others (prefix in its CMakeLists, `LX_BOARD_SRC_DIR` paths,
    `bsp_c6_sdio`, `bsp_wifi_max_tx_qdbm`, `bsp_brownout_level`), its id added to the family's members.txt;
    a single-board build of it works as before for bring-up. Its sdkconfig.board must not need anything the

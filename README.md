@@ -340,8 +340,10 @@ hand too, under Installed, and can remove any of them.
 
 ### 5. Update the launcher later
 
-Settings → Update downloads the newest GitHub release for this board, or copy a newly built launcher image
-(`launcher.bin` for the 4.3", `launcher_<board id>.bin` for the others) to `/sd/update/launcher.bin` and restart.
+Settings → Update downloads the newest GitHub release for this board, or copy a launcher image to
+`/sd/update/launcher.bin` and restart: one you built (`launcher.bin` for the 4.3", `launcher_<board id>.bin` for
+the others), or your board's from a release (`lx_g43.bin` 4.3", `lx_g43v3.bin` 4.3" v3, `lx_g7.bin` 7",
+`lx_g7v3.bin` 7" v3, `lx_tab5.bin` Tab5, `lx_w35.bin` Waveshare 3.5", `lx_w7b.bin` Waveshare 7B, `lx_eaio.bin` Elecrow; releases up to 0.47.1 named them like the built ones).
 The home screen offers the update, and a board refuses another board's image. A new version has to run for 10 seconds to be kept. If it crashes first, the board returns
 to the previous version and says so.
 
