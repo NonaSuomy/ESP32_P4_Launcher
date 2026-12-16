@@ -19,8 +19,22 @@ launcher/                 ESP-IDF project (factory app; main.c + home.c = LVGL h
                           "Safe to switch off" + Restart, the 4.3" = hold its power button ~10 s);
                           first home tile: categories, app pages, install/update/remove; home_ui.h = what it uses from home.c). crash_report.c = after an app's panic or watchdog reset, the next
                           boot writes /sd/crash_reports/<app>_crash_NNN.txt (free memory at launch, core dump PC/RA as app ELF
-                          addresses, addr2line hint). Board: -DLX_BOARD=<id> (default guition_p4_43)
-boards/<id>/board/        BSP implementation (component "board", pins esp_hosted for its C6); boards/<id>/sdkconfig.board.
+                          addresses, addr2line hint). Board: -DLX_BOARD=<id> (default guition_p4_43), or a family
+boards/<family>/          One image per chip family (docs/MULTI_BOARD_PLAN.md): members.txt = the boards linked in, sdkconfig.board =
+                          the family's (a member's own is only for its single build), board/ = umbrella component. p4v1_sdio = guition_p4_7,
+                          m5stack_tab5, guition_p4_43, waveshare_p4_7b; p4v3_sdio = guition_p4_7_v3, guition_p4_43_v3, waveshare_p4_35
+                          (400 MHz there, own build 360; Bluetooth on a USB dongle only, BSP_CAP_C6_NO_BT). elecrow_p4_aio (SPI C6)
+                          builds alone. `idf.py -B build_p4v1_sdio -DLX_BOARD=p4v1_sdio build`: launcher/CMakeLists.txt makes
+                          build/.../lx_members/board_<id> (IDF names components after folders) including each member's CMakeLists.
+                          The image runs the board its project_name names ("launcher_<id>", "launcher" = guition_p4_43):
+                          tools/board_image.py IMAGE BOARD OUT writes it (checksum + SHA-256 redone), make_release.py does it per member.
+                          bsp_dispatch.c picks at the first bsp_* call and logs "bsp: board <id> (image ..., N boards linked)".
+boards/<id>/board/        BSP implementation (component "board"; paths ${LX_BOARD_SRC_DIR}/..., so a family build can include its
+                          CMakeLists); boards/<id>/sdkconfig.board. Each board's bsp_* get a prefix (bsp_board_rename.h forced in,
+                          BSP_BOARD_PREFIX: g43_ g7_ tab5_ w7b_ w35_ eaio_ wrpi_) and components/bsp/board/bsp_board_table.c registers
+                          them; a name two boards both define goes into bsp_board_rename.h. What used to be per-board Kconfig is
+                          asked at run time: bsp_c6_sdio (C6 pins/clock/queues, lx_net_hosted_start right after bsp_init),
+                          bsp_wifi_max_tx_qdbm, bsp_brownout_level, the camera config through the board table.
                           guition_p4_43 (4.3" 480x800, image "launcher"; guition_p4_43_v3 = same sources built for
                           rev v3.x chips, BOARD_CHIP_V3 picks the id), guition_p4_7 (7" 1024x600; guition_p4_7_v3 = v3.x chip, which comes with
                           the 2026 "New Panel" (rear label V2; some v1.x boards have it too: guition_p4_7 detects it at a power-on, kept in RTC memory
@@ -30,7 +44,7 @@ boards/<id>/board/        BSP implementation (component "board", pins esp_hosted
                           without a cell the pin can read like a full one, so shown only with Settings "Battery" on, BSP_CAP_BATTERY_ASK), m5stack_tab5 (720x1280,
                           power rails on two PI4IOE5V6408 I2C expanders, esp_hosted 3.1.0 (branch feature/esp-hosted-3; the C6 keeps
                           the 2.12.13-lx1 firmware, M5Stack's stock 1.4.1 untested on 3.x, #48); Wi-Fi transmit power capped at 13 dBm
-                          (CONFIG_LX_WIFI_MAX_TX_QDBM=52: at 20 dBm the supply dipped while joining = brownout / watchdog resets ~6 s
+                          (bsp_wifi_max_tx_qdbm 52: at 20 dBm the supply dipped while joining = brownout / watchdog resets ~6 s
                           after start and a washed-out panel until a power cycle); INA226 battery + charging (board_power.c,
                           PWR interface); clip-on Tab5 Keyboard at 0x6D on I2C port 0, G0/G1 (board_keyboard.c, BSP_CAP_KEYBOARD);
                           BMI270 accelerometer = PAPP_ANALOG_ACCEL_X/Y/Z 16..18 via bsp_analog_read, started on an app's first read, board_imu.c;
@@ -46,7 +60,9 @@ boards/<id>/board/        BSP implementation (component "board", pins esp_hosted
                           port, untested by us: EK79007 1024x600 mounted upside down = display_rot 180 (lx_comp, lx_gfx and
                           papp_dev shot handle 180), GT911 points used as they come, SD/audio/C6 wired as the Waveshare 3.5",
                           v1.x chip; docs/PORT_WAVESHARE_7B.md)
-components/bsp/           BSP contract (bsp.h) — the core only talks to hardware through it
+components/bsp/           BSP contract (bsp.h) — the core only talks to hardware through it; bsp_fns.h = the X-list of the
+                          board functions with their defaults (a new bsp.h function goes there and into bsp_board_rename.h),
+                          bsp_dispatch.c forwards them to the board picked at start-up
 components/papp_abi/      papp_abi.h — .papp v2 format + interfaces (shared with apps; no IDF includes)
 components/lx_loader/     App Manager: loader, relocation, imports, services (SYS/MEM/FS/DISP/AUDI/INPT/THRD/UI/NET/BLE), teardown;
                           MEM v2 code_alloc/code_free/code_sync = executable PSRAM for JITs (64 KB blocks mapped a second time
@@ -80,7 +96,7 @@ components/lx_loader/     App Manager: loader, relocation, imports, services (SY
                           mixer's output there (resampled 48 kHz -> A2DP rate, master volume in software) and silence to the codec.
                           NimBLE (lx_svc_ble.c) remains for boards that pick it: host starts on the first call and stops at teardown,
                           a C6 on 1.x firmware (stock Tab5) runs its controller from boot; bonds in /sd/config/ble_bonds.bin.
-                          The slot is NULL on the Waveshare 3.5"; BLE v2 = pairing;
+                          The slot is NULL on the Waveshare 3.5"'s own build (its family image: USB dongle only); BLE v2 = pairing;
                           FS v2 = stat/rename/rmdir/opendir (closed at teardown); SYS v5 = random; USBH (lx_svc_usbh.c) = raw USB host
                           client (USBH v3 includes isochronous transfers); MICR (lx_svc_mic.c) = exclusive onboard/USB microphone
                           capture, actual sample rate returned by open; PWR (lx_svc_pwr.c) = battery, charging back on at teardown; HIDD (components/lx_usbd, TinyUSB pinned) =
@@ -268,8 +284,10 @@ tools/fetch_esp_hosted.py esp_hosted 3.x into third_party/espressif__esp_hosted 
 tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted (2.12.13 for a 3.x board) + the launcher's c6_ext/ (ESP-NOW) ->
                           build/c6_fw/c6_<version>-lx<n>.bin (make_release adds it); install by hand: papp_dev put it to
                           /sd/update/<file>, then `papp_dev.py c6 update /sd/update/<file>` (board restarts; `c6` = status)
-tools/make_release.py     Release files: launcher.bin per board (Settings → Update) + launcher_<id>_full.bin (first install at 0x0,
-                          ESP Tool web page) + latest.json, prints the gh command
+tools/make_release.py     Release files: lx_<short>.bin per board (Settings → Update; a family member's = the family image with its
+                          name, SHORT = the names) + launcher_<id>_full.bin (first install at 0x0, ESP Tool web page) + latest2.json
+                          (0.48+ read it first: all boards, C6 offers) + latest.json (<= 4095 bytes for launchers <= 0.38: the
+                          boards in OLD_LAUNCHER_BOARDS, C6 offers trimmed), prints the gh command
 tools/make_apps_release.py  Catalogue for the Store from build/apps + community/ (+ apps/store.json: category and one-line
                           description of each app): apps.json + .papp + icons; --publish uploads
                           them to the "apps" pre-release (bump the app's version.txt first). --base + /sd/update/apps_url.txt
@@ -298,7 +316,10 @@ tests/board/smoke.py      Board regression: relocation test, test apps, crash re
   Waveshare `waveshare_p4_rpi_dsi` (`-B build_waveshare_p4_rpi_dsi`; image "launcher_waveshare_p4_rpi_dsi"), tested on Linux:
   /dev/ttyACM0 = CH343 UART console and flashing, /dev/ttyACM1 = USB-Serial-JTAG (DevLink). Open the console without
   changing DTR/RTS (that resets the board); USB host works on the lower USB-A port only (no hub TT in IDF).
-  `managed_components/` is shared and esp_hosted differs per board: after building another board, add `reconfigure`.
+  `managed_components/` is shared: after building another board or family, add `reconfigure`.
+  Releases ship the family images: build `p4v1_sdio`, `p4v3_sdio` and `elecrow_p4_aio` (each in launcher/build_<id>);
+  a family copy for one board = `python tools/board_image.py launcher/build_p4v1_sdio/launcher_p4v1_sdio.bin guition_p4_7 out.bin`,
+  flashed at 0x20000 (ota_0; check `info` slot: a board on ota_1 boots that one).
   esp_hosted's options live in each board's sdkconfig.board: 2.x and 3.x names differ (3.x: ESP_HOSTED_HOST_*, docs in
   the package's docs/migration.md) and an unknown name is only a configure warning, so code never tests esp_hosted's own
   names for features: Bluetooth = LX_BT_BLUEDROID / LX_BT_NIMBLE (components/lx_loader/CMakeLists.txt). A 3.x board needs
