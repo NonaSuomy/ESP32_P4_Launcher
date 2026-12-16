@@ -123,9 +123,10 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    `eh_host_sdio_set_config()` and start esp_hosted from `bsp_init` / `lx_net`. Remove the pin options from
    `sdkconfig.board`. Test on the 7" v1, 7" v3 and Tab5: same Wi-Fi speed, C6 update still works.
    *Done 2026-12-16:* `bsp_c6_sdio()` (bsp.h) on the five SDIO boards, `lx_net_hosted_start()` right after
-   `bsp_init`, `CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN=n`. Tested on the 7" v3 and the Tab5:
+   `bsp_init`, `CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN=n`. Tested on the 7" v1, 7" v3 and the Tab5:
    esp_hosted logs the board's pins, Wi-Fi / DNS / TLS, a BLE scan over the C6 and the smoke tests pass, internal
-   RAM unchanged; the Elecrow (SPI) builds. Not tested yet: the 7" v1, a C6 update. The pins stay in
+   RAM unchanged (7" v1: 305 KB free after boot); a C6 update (2.12.13-lx1 reinstalled on the Tab5) completes
+   and the C6 comes back. The Elecrow (SPI) builds. The pins stay in
    `sdkconfig.board` too (same values) until the first family image: removing them means esp_hosted's
    defaults (GPIO 14-19, 54) in the build, which are free header pins on the Tab5 and should only be dropped
    once nothing can use them before the board's config is set.
