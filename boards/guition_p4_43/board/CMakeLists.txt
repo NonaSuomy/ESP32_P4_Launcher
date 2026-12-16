@@ -1,6 +1,8 @@
+# Paths from this file: a family build (boards/<family>/members.txt) includes this file from elsewhere
+set(LX_BOARD_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}")
 idf_component_register(
-    SRCS "board.c" "board_display.c" "board_touch.c" "board_audio.c" "board_buttons.c" "board_rtc.c" "esp_lcd_st7701.c" "esp_lcd_st7701_mipi.c"
-    INCLUDE_DIRS "."
+    SRCS "${LX_BOARD_SRC_DIR}/board.c" "${LX_BOARD_SRC_DIR}/board_display.c" "${LX_BOARD_SRC_DIR}/board_touch.c" "${LX_BOARD_SRC_DIR}/board_audio.c" "${LX_BOARD_SRC_DIR}/board_buttons.c" "${LX_BOARD_SRC_DIR}/board_rtc.c" "${LX_BOARD_SRC_DIR}/esp_lcd_st7701.c" "${LX_BOARD_SRC_DIR}/esp_lcd_st7701_mipi.c"
+    INCLUDE_DIRS "${LX_BOARD_SRC_DIR}"
     REQUIRES bsp fatfs vfs sdmmc esp_driver_sdmmc esp_driver_gpio esp_lcd esp_hw_support esp_mm esp_driver_i2c esp_driver_i2s esp_adc
     WHOLE_ARCHIVE       # implements the bsp.h contract: link every file, callers sit in any component
 )

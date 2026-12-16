@@ -175,6 +175,30 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    battery. Not done: Ethernet and the "New Panel" detection on the 7" (no such unit here), the image's own
    name ("launcher_p4v1_sdio") is refused by the SD / online update check, as it should be.
 5. **All families**, `make_release.py` packing, then the 10" boards join as modules.
+   *Done 2026-12-16 (but the 10" boards and two members):* `p4v1_sdio` = guition_p4_7, m5stack_tab5,
+   guition_p4_43, waveshare_p4_7b (no other names clash; 3.40 MB, static internal RAM 166.6 KB); `p4v3_sdio` =
+   guition_p4_7_v3, guition_p4_43_v3 (3.37 MB; its sdkconfig.board = the 7" v3's settings exactly). Left out:
+   the Waveshare 3.5" (its build has no Bluetooth and runs the CPU at 360 MHz: both build options, they need a
+   run-time switch or a test of the family's choice on that board) and the Elecrow (SPI C6, its own build as
+   before). `make_release.py`: a board listed in a family's members.txt gets the family image with its own
+   project_name (board_image.patch), and its `_full.bin` is the family build's bootloader / partition table with
+   that copy as the app (merge_full); a family not built at this version falls back to the board's own build.
+   A board not in the bridge release (0.38.0) is shipped after it, so it never had the 3 MB slots: its "boards"
+   entry is the image itself (waveshare_p4_7b). C6 trimming now also looks in "boards_big".
+   Tested from build/s5_release (make_release's copies): 7" v1, 7" v3, Tab5 at ota_0, each picks its board
+   ("4 boards linked" / "2 boards linked"), C6 on its own pins, brownout as before, smoke + Wi-Fi pass, 7" v3
+   camera; 7" v1 297 KB internal free, Tab5 295 KB, 7" v3 268 KB (as its own image). SD update: a copy given
+   another version installs on the 7" v1 the way users update (box, Install, restart on ota_1, "confirmed").
+   **Open, decides the next release:** every image of the family is now over 3 MB, so the 4.3" (v1, v3) also go
+   behind the bridge and `latest.json` is 4143 bytes even after dropping the 4.3" C6 offers, over the 4095 that
+   launchers up to 0.38 read; make_release.py stops there. Choices: drop more C6 offers from "boards_big"
+   (C6_TRIM_ORDER; the C6 firmware is the same as in 0.47.1, so only boards still on an older one miss it;
+   /sd/update/c6.bin still works), drop the pre-0.21 top-level fields (202 bytes: a 4.3" on 0.20 or older
+   would see no update), or keep the 4.3" boards on their own builds (<= 3 MB) for now.
+   The 10" boards: a `boards/<id>/board` like the others (prefix in its CMakeLists, `LX_BOARD_SRC_DIR` paths,
+   `bsp_c6_sdio`, `bsp_wifi_max_tx_qdbm`, `bsp_brownout_level`), its id added to the family's members.txt;
+   a single-board build of it works as before for bring-up. Its sdkconfig.board must not need anything the
+   family's lacks (diff them); a new name shared by two boards' sources goes into bsp_board_rename.h.
 
 Each step is a normal release on its own, so nothing has to land at once.
 

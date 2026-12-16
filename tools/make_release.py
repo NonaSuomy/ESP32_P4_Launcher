@@ -12,6 +12,11 @@ launcher/build_<id>/launcher_<id>.bin (idf.py -B build_<id> -DLX_BOARD=<id> buil
 Each board also gets launcher_<id>_full.bin: bootloader, partition table and launcher in one
 file for a first install at address 0 (esptool or the ESP Tool web page).
 
+Family images (docs/MULTI_BOARD_PLAN.md): a board listed in boards/<family>/members.txt gets a copy of
+launcher/build_<family>/launcher_<family>.bin with its own project_name written in (tools/board_image.py),
+when that image is built at the current version; otherwise its own build, as before. The family folders
+themselves are not boards and get no entry.
+
 latest.json lists each board under "boards"; its top-level fields are guition_p4_43's,
 which is where launchers from before per-board releases look. "boards_big" lists them again for launchers
 0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c): only the boards whose entry differs from
@@ -38,6 +43,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_c6_fw  # noqa: E402  (c6_version: the C6 image a board gets)
+import board_image  # noqa: E402  (a family image's copy for one board)
 REPO = "giltal/ESP32_P4_Launcher"
 FIRST = "guition_p4_43"
 # Retired boards (docs/BOARD_SUPPORT.md) and their last release; later releases leave them out, and
@@ -65,6 +71,33 @@ def image_of(board):
     return os.path.join(ROOT, "launcher", folder, name), name
 
 
+def families():
+    """board id -> family folder, from boards/<family>/members.txt"""
+    out = {}
+    for fam in sorted(os.listdir(os.path.join(ROOT, "boards"))):
+        mf = os.path.join(ROOT, "boards", fam, "members.txt")
+        if os.path.isfile(mf):
+            for line in open(mf):
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    out[line] = fam
+    return out
+
+
+def merge_full(build_dir, app_name, app_path, out_path):
+    """launcher_<id>_full.bin from a build's flash_args, with app_path in place of the build's app image"""
+    lines = [l.split() for l in open(os.path.join(build_dir, "flash_args")) if l.strip()]
+    args = []
+    for l in lines:
+        if len(l) == 2 and l[0].startswith("0x"):
+            f = app_path if os.path.basename(l[1]) == app_name else os.path.join(build_dir, l[1])
+            args += [l[0], os.path.abspath(f)]
+        else:
+            args += l
+    subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin", "-o",
+                    os.path.abspath(out_path)] + args, cwd=build_dir, check=True, stdout=subprocess.DEVNULL)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "release"))
@@ -84,25 +117,45 @@ def main():
         if vtuple(bridge["version"]) < vtuple(FIRST_BIG):
             raise SystemExit(f"--bridge: {bridge['version']} is older than {FIRST_BIG}, it can't move a board")
     boards, big, files = {}, {}, []
+    fam_of = families()
     for board in sorted(os.listdir(os.path.join(ROOT, "boards"))):
+        if not os.path.isfile(os.path.join(ROOT, "boards", board, "sdkconfig.board")):
+            continue
+        if os.path.isfile(os.path.join(ROOT, "boards", board, "members.txt")):
+            continue                                    # a family: its members get the entries
         if board in RETIRED and vtuple(version) > vtuple(RETIRED[board]):
             print(f"skip {board}: retired after {RETIRED[board]}")
             continue
         path, name = image_of(board)
-        if not os.path.isfile(path):
-            print(f"skip {board}: {os.path.relpath(path, ROOT)} not built")
-            continue
-        data = open(path, "rb").read()
-        if version.encode() not in data:
-            print(f"skip {board}: image is not version {version}, rebuild it")
-            continue
-        shutil.copyfile(path, os.path.join(args.out, name))
-        files.append(name)
         full = f"launcher_{board}_full.bin"
-        # flash_args = the build's own addresses and files (bootloader, partition table, otadata, app)
-        subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin",
-                        "-o", os.path.abspath(os.path.join(args.out, full)), "@flash_args"],
-                       cwd=os.path.dirname(path), check=True, stdout=subprocess.DEVNULL)
+        fam = fam_of.get(board)
+        fpath = os.path.join(ROOT, "launcher", f"build_{fam}", f"launcher_{fam}.bin") if fam else ""
+        fdata = open(fpath, "rb").read() if fpath and os.path.isfile(fpath) else b""
+        if fam and version.encode() in fdata:
+            # this board's copy of its family's image: its project_name names it (bsp_dispatch picks by it)
+            data = board_image.patch(fdata, board)
+            board_image.check(data)
+            with open(os.path.join(args.out, name), "wb") as f:
+                f.write(data)
+            merge_full(os.path.dirname(fpath), os.path.basename(fpath), os.path.join(args.out, name),
+                       os.path.join(args.out, full))
+            print(f"{board}: from the {fam} image")
+        else:
+            if fam:
+                print(f"note: {board}: {os.path.relpath(fpath, ROOT)} not built at {version}, using its own build")
+            if not os.path.isfile(path):
+                print(f"skip {board}: {os.path.relpath(path, ROOT)} not built")
+                continue
+            data = open(path, "rb").read()
+            if version.encode() not in data:
+                print(f"skip {board}: image is not version {version}, rebuild it")
+                continue
+            shutil.copyfile(path, os.path.join(args.out, name))
+            # flash_args = the build's own addresses and files (bootloader, partition table, otadata, app)
+            subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32p4", "merge_bin",
+                            "-o", os.path.abspath(os.path.join(args.out, full)), "@flash_args"],
+                           cwd=os.path.dirname(path), check=True, stdout=subprocess.DEVNULL)
+        files.append(name)
         files.append(full)
         boards[board] = {
             "version": version,
@@ -145,6 +198,11 @@ def main():
         if e["size"] <= OLD_SLOT:
             continue
         old = (bridge or {}).get("boards", {}).get(board)
+        if bridge and not old:
+            # Not in the bridge release (0.38+): the board first shipped after it, so every unit of it already
+            # runs on the big slots (waveshare_p4_7b, 0.45.0). Its "boards" entry can be the image itself.
+            print(f"{board}: {e['size']:#x} > 3 MB, not in the bridge {bridge['version']}: shipped later, no old layout")
+            continue
         if not old or old.get("size", OLD_SLOT + 1) > OLD_SLOT:
             raise SystemExit(f"{board}: image {e['size']:#x} > {OLD_SLOT:#x}: boards still on the old 3 MB slots "
                              f"need a bridge release (--bridge <its latest.json> with a <= 3 MB {board} image)")
@@ -173,11 +231,13 @@ def main():
     for board in C6_TRIM_ORDER:
         if len(text) <= 4095:
             break
-        if "c6" in manifest["boards"].get(board, {}):
-            del manifest["boards"][board]["c6"]
-            text = json.dumps(manifest, separators=(",", ":"))
-            print(f"note: {board}: no C6 firmware offered in this release (latest.json over 4095 bytes with it)")
+        for part in ("boards", "boards_big"):           # a board behind the bridge has its c6 in "boards_big"
+            if "c6" in manifest.get(part, {}).get(board, {}):
+                del manifest[part][board]["c6"]
+                text = json.dumps(manifest, separators=(",", ":"))
+                print(f"note: {board}: no C6 firmware offered in this release (latest.json over 4095 bytes with it)")
     if len(text) > 4095:
+        print(json.dumps(manifest, indent=1))
         raise SystemExit(f"latest.json is {len(text)} bytes: launchers up to 0.38 read only 4095")
     with open(os.path.join(args.out, "latest.json"), "w") as f:
         f.write(text)

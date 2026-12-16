@@ -2,3 +2,5 @@
 # The image runs the one whose id the image names (project_name "launcher_<id>", tools/board_image.py).
 guition_p4_7
 m5stack_tab5
+guition_p4_43
+waveshare_p4_7b

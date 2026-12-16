@@ -1,0 +1,74 @@
+# p4v3_sdio family image (members.txt): the sdkconfig fragment for every board in it. Started from the
+# Guition 7" v3's (guition_p4_7_v3/sdkconfig.board); what differs per board is set by the board at run time:
+# the C6's SDIO pins, clock and queues (bsp_c6_sdio), brownout level (bsp_brownout_level), Wi-Fi cap.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# Rev v3.x silicon. v3.2 needs ESP-IDF >= 5.5.5 (Espressif advisory AR2026-004).
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+CONFIG_ESP32P4_REV_MIN_300=y
+# The CPU runs at 400 MHz: the v3 default, 360 is a pre-v3 choice
+# esp_hosted 3.x: C6 on SDIO. Its DMA buffers (SDIO receive staging, 2 x 30 KB) in PSRAM: internal RAM is short
+CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y
+CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
+# esp_hosted's build-time pins/clock are only defaults: lx_hosted.c hands it each board's (bsp_c6_sdio)
+# before it starts. These are the 7" v3's (Function EV board wiring: CLK 18, CMD 19, D0-D3 14-17, reset 54)
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD=y
+CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=14
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=15
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=16
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=17
+CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54
+# SDIO buffer pools come from internal RAM; keep them small (as on 2.12)
+CONFIG_ESP_HOSTED_HOST_SDIO_TX_Q_SIZE=12
+CONFIG_ESP_HOSTED_HOST_SDIO_RX_Q_SIZE=12
+# The lowest level any member uses (the 7": its speaker amp's current peaks dip the 3.3 V rail on weak USB
+# supplies); each board sets its own level after bsp_init (bsp_brownout_level: Tab5 7)
+CONFIG_ESP_BROWNOUT_DET_LVL_SEL_5=y
+
+# Bluetooth: Bluedroid (dual mode) on the P4. BLE for apps (BLE interface) with the controller on the C6
+# over esp_hosted (VHCI); Classic (A2DP to speakers) needs a USB Bluetooth dongle (the C6 is LE only).
+# The stack only runs while it is used; its memory comes from PSRAM first.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_DISABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+# esp_hosted 3.x: BLE through the C6 (lx_bt.c), ESP-NOW messages (lx_espnow.c)
+CONFIG_ESP_HOSTED_HOST_FEAT_BT=y
+CONFIG_ESP_HOSTED_HOST_FEAT_PEER_DATA=y
+CONFIG_BT_CLASSIC_ENABLED=y
+CONFIG_BT_A2DP_ENABLE=y
+CONFIG_BT_HID_ENABLED=y
+CONFIG_BT_HID_HOST_ENABLED=y
+CONFIG_BT_BLE_ENABLED=y
+CONFIG_BT_GATTS_ENABLE=y
+CONFIG_BT_GATTC_ENABLE=y
+CONFIG_BT_BLE_SMP_ENABLE=y
+CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
+CONFIG_BT_BLUEDROID_ESP_COEX_VSC=n
+CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
+CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY=y
+CONFIG_BT_GATT_MAX_SR_PROFILES=12
+CONFIG_BT_GATT_MAX_SR_ATTRIBUTES=300
+# Bluetooth gamepads: a failed encryption (a timeout at start-up) must not unpair a pad; lx_bt_pads.c decides
+# CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL is not set
+# Default SDIO clock to the C6; the board's bsp_c6_sdio sets its own (7" 10 MHz, Tab5 40 MHz)
+CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=10000
+
+# Camera: both members' sensors (drivers/lx_camdrv). 7": OV02C10 on MIPI-CSI, 1288x728 RAW10 30 fps on 1 lane
+# (1920x1080 on 1 lane overflows the ISP on v1.x chips); the ISP gives YUV420 / RGB565
+CONFIG_CAMERA_OV02C10=y
+CONFIG_CAMERA_OV02C10_MIPI_RAW10_1288x728_30FPS=y
+# CONFIG_CAMERA_OV02C10_ISP_AF_ENABLE is not set
+# Tab5: SC202CS 1280x720 RAW8. esp_video tries each built-in driver and keeps the one whose ID answers
+CONFIG_CAMERA_SC202CS=y
+CONFIG_CAMERA_SC202CS_MIPI_RAW8_1280X720_30FPS=y
+CONFIG_CAMERA_SC202CS_DEFAULT_IPA_JSON_CONFIGURATION_FILE=y
+CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
+# CONFIG_ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE is not set

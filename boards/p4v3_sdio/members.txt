@@ -1,0 +1,5 @@
+# Boards linked into the p4v3_sdio family image (docs/MULTI_BOARD_PLAN.md): rev v3.x chip, C6 on SDIO.
+# The Waveshare 3.5" (waveshare_p4_35) is not in it yet: it builds without Bluetooth and runs its CPU at
+# 360 MHz, both build options; it needs run-time switches for those first.
+guition_p4_7_v3
+guition_p4_43_v3
