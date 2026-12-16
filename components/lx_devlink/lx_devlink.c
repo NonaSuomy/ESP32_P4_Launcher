@@ -761,9 +761,6 @@ static void h_input(uint16_t seq, const uint8_t *p, uint32_t len)
     }
 }
 
-/* Boards without it */
-__attribute__((weak)) esp_err_t bsp_display_scanout(bool on) { return ESP_ERR_NOT_SUPPORTED; }
-
 static void dispatch(uint8_t type, uint16_t seq, uint8_t *p, uint32_t len)
 {
     p[len] = 0;   /* string payloads are NUL-terminated for free */

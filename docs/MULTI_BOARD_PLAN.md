@@ -143,9 +143,19 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    Found on the way, both in 0.47.1 too: (a) `CONFIG_VFS_MAX_COUNT` 8 ran out with a USB drive mounted, so
    the 7" Camera app said "no camera" (esp_video could not register video0); 16 now, in sdkconfig.defaults.
    (b) After a C6 update the restart panics in task `sdio_write` (illegal instruction, `panic_abort`) on the
-   Tab5, 0.47.1 as well: the update completes, but a crash record is left. Not fixed yet.
+   Tab5, 0.47.1 as well: the update completes, but a crash record is left. Fixed on main-next (lx_c6.c drops
+   esp_wifi_remote's esp_wifi_stop shutdown handler before the restart: its RPC hit the restarted C6).
 3. **Dispatch**: `bsp_board_t`, the forwarding layer in `components/bsp`, boards converted one by one.
    Still built per board, so nothing changes for users.
+   *Done 2026-12-16:* `bsp_fns.h` lists the 43 board functions of bsp.h once (camera excluded: lx_camdrv
+   implements it). `bsp_board.h` = the table; `bsp_dispatch.c` = the real bsp_* functions, forwarding or giving
+   the old weak defaults (bsp_optional.c and the weak copies in lx_devlink / lx_input / lx_svc_irq / lx_svc_pwr
+   are gone). Boards did not change their sources: their CMakeLists forces `bsp_board_rename.h` in with a
+   prefix (g43_, g7_, tab5_, w7b_, w35_, eaio_, wrpi_) and adds `components/bsp/board/bsp_board_table.c`,
+   which fills the table from weak references and registers it from a constructor. The board is picked at
+   the first bsp_* call: the image's project_name ("launcher_<id>", "launcher" = guition_p4_43), else the only
+   one. Cost: 2.5 KB of flash, no internal RAM. All 8 boards build; 7" v1, 7" v3, Tab5 boot on it
+   ("bsp: board ... 1 board linked"), smoke, Wi-Fi, Tab5 battery + camera, 7" v3 camera pass.
 4. **First family image**: `guition_p4_7` + `m5stack_tab5` in one `p4v1_sdio` build, id from the patched
    name. Test both boards from one build.
 5. **All families**, `make_release.py` packing, then the 10" boards join as modules.

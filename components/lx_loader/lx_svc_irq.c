@@ -57,8 +57,6 @@ struct papp_irq {
     papp_irq_event_t  q[];
 };
 
-__attribute__((weak)) uint64_t bsp_app_gpio_mask(void) { return 0; }
-
 static SemaphoreHandle_t s_lock;                 /* attach / detach / config (task side)       */
 static portMUX_TYPE      s_spin = portMUX_INITIALIZER_UNLOCKED;
 static struct papp_irq  *s_h[MAX_HANDLES];       /* the app's handles (validation)              */
