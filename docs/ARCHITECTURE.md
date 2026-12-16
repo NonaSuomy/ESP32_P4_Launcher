@@ -493,6 +493,11 @@ by `lx_ui` with the light `lx_gfx` renderer into the panel buffer, and the app's
   the new layout). While images fit 3 MB both name the same files; for a bigger image `make_release.py
   --bridge <latest.json of a <= 3 MB 0.38+ release>` puts that bridge in `boards` (and the top level), so a
   pre-0.38 board goes old -> bridge -> move -> newest. Without --bridge make_release refuses such an image.
+  Two files since 0.48: launchers up to 0.38 read only the first 4 KB of latest.json, and with every image over
+  3 MB (family images) the file outgrew that. Launchers 0.48+ read `latest2.json` first (same shape, every board
+  and C6 offer, up to 64 KB) and `latest.json` only when the release has none (404 or not JSON; not when the
+  server is out of reach). latest.json keeps the boards of launchers up to 0.47 (`OLD_LAUNCHER_BOARDS`), drops
+  C6 offers to stay under 4095 bytes, and never gets a new board.
 
 ### 7.8 DevLink — remote development service
 

@@ -143,7 +143,7 @@ components/lx_input/      input manager: USB HID gamepads/keyboards, XInput (Xbo
                           Switch, XInput, Wii), lx_pad_wii.c, gamepads.txt kind=/pic=/axis remaps; pictures in /sd/config/pads
                           (tools/make_pad_pictures.py -> SDcard/config/pads, Store "pads") shown by Map controller;
                           lx_input's pad tables are in PSRAM (internal RAM is short at start-up on v1.x chips)
-components/lx_update/     self-update from /sd/update/launcher.bin + rollback confirm; online update (latest.json);
+components/lx_update/     self-update from /sd/update/launcher.bin + rollback confirm; online update (latest2.json, else latest.json: that one stays <= 4095 bytes for launchers <= 0.38, old boards only);
                           lx_layout.c = one-time move from the pre-0.38 table (factory + 3 MB slots) to launcher/partitions.csv
                           (two 6.5 MB slots, ota_0 at 0x20000), after the confirm; DevLink info slot/slot_size shows which;
                           tests/host/test_layout.py = its table vs the csv; latest.json "boards_big" = what 0.38+ on the new

@@ -17,6 +17,11 @@ launcher/build_<family>/launcher_<family>.bin with its own project_name written 
 when that image is built at the current version; otherwise its own build, as before. The family folders
 themselves are not boards and get no entry.
 
+Two update files: latest2.json (read first by launchers 0.48+: every board, every C6 offer, no size limit
+but the launcher's 64 KB) and latest.json, the same shape for older launchers: only the boards in
+OLD_LAUNCHER_BOARDS (a board that first ships with 0.48+ never runs a launcher that reads it), C6 offers
+dropped as needed to stay under 4095 bytes. Both are built from the same entries.
+
 latest.json lists each board under "boards"; its top-level fields are guition_p4_43's,
 which is where launchers from before per-board releases look. "boards_big" lists them again for launchers
 0.38+ on the 6.5 MB slots (components/lx_update/lx_update_net.c): only the boards whose entry differs from
@@ -57,7 +62,12 @@ RETIRED = {"waveshare_p4_rpi_dsi": "0.30.0"}
 C6_MAKER_FW = {"waveshare_p4_35", "waveshare_p4_7b"}
 # Over 4095 bytes, these boards' "c6" entries go, in this order: such a board's Wi-Fi chip firmware waits for
 # a later release (or /sd/update/c6.bin); its launcher update is unaffected
-C6_TRIM_ORDER = ["guition_p4_43_v3", "guition_p4_43"]
+C6_TRIM_ORDER = ["guition_p4_43_v3", "guition_p4_43", "waveshare_p4_35", "elecrow_p4_aio", "waveshare_p4_7b",
+                 "guition_p4_7_v3", "guition_p4_7", "m5stack_tab5"]
+# Boards that shipped with launchers which read only latest.json (up to 0.47): only these go into latest.json.
+# Never add to it: a new board's launchers read latest2.json
+OLD_LAUNCHER_BOARDS = {"guition_p4_43", "guition_p4_43_v3", "guition_p4_7", "guition_p4_7_v3", "m5stack_tab5",
+                       "waveshare_p4_35", "waveshare_p4_7b", "elecrow_p4_aio", "waveshare_p4_rpi_dsi"}
 # Launchers before 0.38 have 3 MB update slots (old partition table); 0.38+ moves a board to 6.5 MB slots
 # on its first start (components/lx_update/lx_layout.c). A bigger image can't reach a board still on the
 # old table, so for it "boards" names a bridge release (--bridge) and "boards_big" the image itself.
@@ -243,8 +253,20 @@ def main():
         for e in manifest.get(part, {}).values():
             if e.get("version") == manifest["version"]:
                 del e["version"]
-    # Launchers up to 0.38 read at most 4096 bytes of it (MANIFEST_MAX): a longer file is cut and the board
-    # says "The release information is not valid." Compact, and checked.
+    # latest2.json: everything (launchers 0.48+ read up to 64 KB of it)
+    text2 = json.dumps(manifest, separators=(",", ":"))
+    if len(text2) > 60 * 1024:
+        raise SystemExit(f"latest2.json is {len(text2)} bytes: launchers read 64 KB")
+    with open(os.path.join(args.out, "latest2.json"), "w") as f:
+        f.write(text2)
+    print(f"latest2.json: {len(text2)} bytes")
+    files.append("latest2.json")
+    # latest.json: launchers up to 0.38 read at most 4096 bytes of it: a longer file is cut and the board says
+    # "The release information is not valid." Only the boards they can run, C6 offers dropped to fit
+    manifest = json.loads(text2)
+    for part in ("boards", "boards_big"):
+        for b in [b for b in manifest.get(part, {}) if b not in OLD_LAUNCHER_BOARDS]:
+            del manifest[part][b]
     text = json.dumps(manifest, separators=(",", ":"))
     for board in C6_TRIM_ORDER:
         if len(text) <= 4095:
@@ -253,7 +275,7 @@ def main():
             if "c6" in manifest.get(part, {}).get(board, {}):
                 del manifest[part][board]["c6"]
                 text = json.dumps(manifest, separators=(",", ":"))
-                print(f"note: {board}: no C6 firmware offered in this release (latest.json over 4095 bytes with it)")
+                print(f"note: {board}: no C6 offer in latest.json (over 4095 bytes with it); latest2.json has it")
     if len(text) > 4095:
         print(json.dumps(manifest, indent=1))
         raise SystemExit(f"latest.json is {len(text)} bytes: launchers up to 0.38 read only 4095")

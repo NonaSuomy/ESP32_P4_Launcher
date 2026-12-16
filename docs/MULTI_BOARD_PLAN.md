@@ -203,6 +203,13 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    display driver's IRAM code); on the 7" v3 258 KB free after boot (268 KB before). Tested on the 7" v3
    only ("3 boards linked", smoke, Wi-Fi, BLE scan over the C6, camera); no 3.5" here. latest.json: the 3.5"'s
    own image fit the 3 MB slots, the family's doesn't, so it goes behind the bridge too: 4129 bytes, over again.
+   Solved with two files: launchers 0.48+ read `latest2.json` first (every board, every C6 offer, up to 64 KB),
+   `latest.json` only when a release has none; it keeps the boards of launchers up to 0.47 and drops C6 offers
+   to fit (now 3910 bytes, latest2.json 4567). A board new since 0.48 is only in latest2.json, so the 10"
+   boards cost latest.json nothing. Tested on the 7" v1, 7" v3, Tab5 with a local server: latest2.json read
+   (C6 offer included, also the 7" v3's that latest.json drops); without latest2.json the fallback reads
+   latest.json; server out of reach = one error, no second try; against the real 0.47.1 release (no
+   latest2.json yet) all three fall back and say "latest".
    The 10" boards: a `boards/<id>/board` like the others (prefix in its CMakeLists, `LX_BOARD_SRC_DIR` paths,
    `bsp_c6_sdio`, `bsp_wifi_max_tx_qdbm`, `bsp_brownout_level`), its id added to the family's members.txt;
    a single-board build of it works as before for bring-up. Its sdkconfig.board must not need anything the

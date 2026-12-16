@@ -14,8 +14,14 @@
  * Each board takes its own entry. The top-level fields are the first board's
  * (guition_p4_43), where launchers from before per-board releases look.
  *
+ * latest2.json (0.48+, read first; latest.json when the release has none) has the same shape with no size
+ * limit: every board and every C6 offer. latest.json stays under 4 KB for launchers up to 0.38, which read
+ * no more of it: it keeps only the boards those launchers (up to 0.47) know and drops C6 offers to fit
+ * (tools/make_release.py).
+ *
  * A /sd/update/ota_url.txt holding one URL replaces the release address, to test
- * against another server.
+ * against another server: one file, either shape; a URL ending in latest2.json falls back to the
+ * latest.json beside it, as the release's does.
  */
 #include "lx_update.h"
 #include "lx_http.h"
@@ -36,11 +42,12 @@
 static const char *TAG = "lx_update";
 
 #define MANIFEST_URL  "https://github.com/giltal/ESP32_P4_Launcher/releases/latest/download/latest.json"
+#define MANIFEST2_URL "https://github.com/giltal/ESP32_P4_Launcher/releases/latest/download/latest2.json"
 #define URL_OVERRIDE  "/sd/update/ota_url.txt"
 #define TMP_FILE      "/sd/update/launcher.tmp"
 /* Launchers up to 0.38 read only 4096 bytes: a longer latest.json is cut and reads as "not valid"
  * (make_release.py keeps it under that) */
-#define MANIFEST_MAX  (16 * 1024)
+#define MANIFEST_MAX  (64 * 1024)                  /* in PSRAM while it is read */
 #define CHUNK         4096
 
 static volatile lx_online_state_t s_state;
@@ -69,11 +76,27 @@ static void fail(const char *text)
 static void check_task(void *arg)
 {
     char url[256];
-    lx_http_url(url, sizeof(url), URL_OVERRIDE, MANIFEST_URL);
+    lx_http_url(url, sizeof(url), URL_OVERRIDE, MANIFEST2_URL);
+    /* The old file beside it: the release's, or a test URL's when it names latest2.json */
+    char old[sizeof(url)] = "";
+    size_t n = strlen(url), k = strlen("latest2.json");
+    if (n >= k && strcmp(url + n - k, "latest2.json") == 0)
+        snprintf(old, sizeof(old), "%.*slatest.json", (int)(n - k), url);
     char *body = NULL;
     int status = lx_http_get_text(url, MANIFEST_MAX, &body, s_why, sizeof(s_why));
     cJSON *j = body ? cJSON_Parse(body) : NULL;
     free(body);
+    body = NULL;
+    const char *from = old[0] ? "latest2.json" : url;
+    if (old[0] && (status >= 400 || (status == 200 && !j))) {   /* not when the server is out of reach */
+        /* A release from before latest2.json: the old file */
+        ESP_LOGI(TAG, "no latest2.json (%d), reading latest.json", status);
+        cJSON_Delete(j);
+        status = lx_http_get_text(old, MANIFEST_MAX, &body, s_why, sizeof(s_why));
+        from = "latest.json";
+        j = body ? cJSON_Parse(body) : NULL;
+        free(body);
+    }
     /* This board's entry; the top level only stands for the first board */
     const char *id = bsp_info()->id;
     cJSON *boards = cJSON_GetObjectItem(j, "boards"), *big = cJSON_GetObjectItem(j, "boards_big");
@@ -113,6 +136,7 @@ static void check_task(void *arg)
         s_size = (long)s->valuedouble;
         s_state = lx_version_newer(s_version, esp_app_get_description()->version) ? LX_ONLINE_AVAILABLE
                                                                                   : LX_ONLINE_LATEST;
+        ESP_LOGI(TAG, "%s: launcher %s, C6 firmware %s", from, s_version, s_c6_version[0] ? s_c6_version : "none");
     }
     cJSON_Delete(j);
     vTaskDelete(NULL);
