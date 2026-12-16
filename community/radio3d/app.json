@@ -1,6 +1,6 @@
 {
   "author": "Gil Tal",
-  "description": "Israeli and world internet radio in a 3D scene: favorites, song titles, pause/live, weather forecast",
+  "description": "3D internet radio: Israel (Hebrew) or any country (English), genres, search, favorites, song titles, weather",
   "category": "tools",
   "license": "GPL-3.0 (own code MIT)",
   "source": "https://github.com/giltal/ESP32-P4-Internet-Radio/tree/main/radio3d"
