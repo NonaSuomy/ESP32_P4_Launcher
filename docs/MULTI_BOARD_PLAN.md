@@ -1,0 +1,148 @@
+# One launcher image per chip family
+
+Status: plan (2026-12-16), nothing built yet.
+
+## Why
+
+Every board in `boards/` is its own build: its own `sdkconfig.board`, its own image, its own entry in a release.
+0.47.1 built 8 boards in about 45 minutes, and the 10" boards (one v1.x chip, one v3.x) make 10. Each new board
+adds another build to every release, and a change to the core is only really checked on the boards we test.
+
+Goal: build the launcher **once per chip family** and choose the board's code when the launcher starts. A new
+board then adds a board module and a line in a table, not a build.
+
+## What has to stay a build choice
+
+Two things are fixed when the image is built:
+
+- **Chip generation.** IDF 5.5 builds either for v0.x/v1.x (`ESP32P4_SELECTS_REV_LESS_V3=y`, max rev 1.99) or for
+  v3.x (`=n`, min rev 3.0, max 3.99). The two are not compatible, and the bootloader refuses the wrong one. The
+  Waveshare 3.5"'s `CONFIG_ESP32P4_REV_MIN_1` is ignored: its `sdkconfig` resolves to min rev 3.0.
+- **How the C6 is connected.** esp_hosted picks SDIO or SPI at build time (`H_TRANSPORT_IN_USE`).
+
+So the families are:
+
+| Family | Boards today | Coming |
+|---|---|---|
+| `p4v1_sdio` | guition_p4_43, guition_p4_7, m5stack_tab5, waveshare_p4_7b | 10" v1 |
+| `p4v3_sdio` | guition_p4_43_v3, guition_p4_7_v3, waveshare_p4_35 | 10" v3 |
+| `p4v1_spi` | elecrow_p4_aio | |
+
+That is 3 builds for 10 boards. `waveshare_p4_rpi_dsi` is retired.
+
+## What differs inside a family today
+
+Diffing the `sdkconfig.board` files of each family leaves only these (everything else is shared):
+
+| Difference | Today | In a family image |
+|---|---|---|
+| C6 SDIO pins, reset GPIO, clock (10 / 40 MHz), bus width, queue sizes | Kconfig | esp_hosted 3.x has `eh_host_sdio_set_config()` (pins, reset, clock, width, queues) before init. Turn off `CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN`, and have the board module set the config and start esp_hosted |
+| Wi-Fi transmit cap (Tab5: 13 dBm) | `CONFIG_LX_WIFI_MAX_TX_QDBM` | a field in the board table, used by `lx_net.c` |
+| Brownout level (level 5 on the 7" and 7B) | Kconfig | build with the most permissive level of the family and set the board's level at start-up, or one shared level once tested |
+| Camera sensor (OV02C10 7", SC202CS Tab5) and the camera stack | Kconfig + `extra_components.txt` | both sensors and the stack in every image of the family; the board module says which (or none) |
+| Bluetooth (Bluedroid on all but the Waveshare 3.5") | Kconfig | Bluedroid in the whole family; a board without BT over its C6 says so (`BSP_CAP_*`), the code is unused |
+| CPU 360 MHz on the Waveshare 3.5" (the other v3 boards run 400) | Kconfig | the family default; the board lowers its own clock at start-up if it needs to |
+| `ESP32P4_TAB5_C6_BOARD`, `ESP_HOSTED_P4_DEV_BOARD_FUNC_BOARD` | Kconfig | they only set esp_hosted's pin defaults: replaced by the run-time config above |
+| The BSP itself (`boards/<id>/board/*.c`) | one component per build | all boards of the family linked in, picked at start-up (below) |
+
+The core is already clean: apart from Bluetooth (`LX_BT_BLUEDROID`) and the Tab5's transmit cap, nothing in
+`components/` or `launcher/main` tests the board at build time. It only talks to hardware through `bsp.h`
+(about 50 functions plus `bsp_info()`). The v3 boards already reuse the v1 sources (`guition_p4_7_v3` has
+only a `CMakeLists.txt`), and the 7" already finds its panel at run time.
+
+## How the launcher knows its board
+
+No guessing by driving pins: on the wrong board an output could fight another chip's output.
+
+**Proposed: the board id is in the image's app descriptor.** `esp_app_desc_t.project_name` already names the
+board (`launcher_m5stack_tab5`; `launcher` = the 4.3" v1), and the update check (`lx_update.c image_ok_at`)
+compares it. The family is built once; `tools/make_release.py` then writes one copy per board, with
+that board's `project_name` patched in and the image checksum and appended SHA-256 recomputed. At start-up the
+launcher reads `esp_app_get_description()->project_name` and selects that board's module.
+
+Why this way:
+- Nothing changes on the flash layout: no new partition, no NVS key to lose.
+- Old launchers update as they do today: Settings → Update and the SD card both still find an image whose
+  name matches theirs, so no bridge release is needed for the name.
+- A full image and an update for the same board carry the same id; the board can't be "re-identified" by mistake.
+- It costs one file per board in the release, but those are copies, not builds (about 3.3 MB each).
+
+Fallback for a developer's own build (no patched copy): `-DLX_BOARD=<id>` still sets the name, as today.
+Read-only probing (for example reading the touch controller's ID over I2C) can confirm the id and log a
+warning, but never choose the pins.
+
+## BSP dispatch
+
+Each `boards/<id>/board` becomes a module that fills a table instead of defining the `bsp_*` functions:
+
+```c
+typedef struct {
+    bsp_info_t info;                 /* id, name, caps, display size and rotation */
+    esp_err_t (*init)(void);
+    esp_err_t (*display_init)(void);
+    /* ... one entry per bsp.h function ... */
+    const lx_board_net_t *net;       /* C6 SDIO pins/reset/clock, TX cap */
+} bsp_board_t;
+```
+
+`components/bsp` keeps the `bsp_*` functions the core calls and forwards to the selected table. A missing
+entry gets today's weak default (`ESP_ERR_NOT_SUPPORTED`, -1, false). Each board's files make their own
+symbols `static` or prefix them, so two boards link side by side.
+
+Cost, measured on the 0.47.1 builds (`esp_idf_size --archives`):
+
+| Board module | static internal RAM | flash |
+|---|---|---|
+| guition_p4_43 | 0.4 KB | 9 KB |
+| guition_p4_7 | 1.8 KB | 10 KB |
+| m5stack_tab5 | 1.9 KB | 25 KB |
+| waveshare_p4_7b | 0.2 KB | 5 KB |
+| camera stack (esp_video + lx_camdrv) | 1.3 KB | 47 KB |
+
+About 5-6 KB of static internal RAM for the whole v1 family. That matters: before the scheduler starts, a
+v1.x chip has only the RAM below 0x4ff3afc0 left (see CLAUDE.md), and 0.39.0 already stopped at boot once
+when that margin ran out. Rule for the modules: large buffers and tables are allocated at init by the board
+that runs (PSRAM where possible), not static; only the selected board's init runs. Check `free_internal`
+and the timer-task assert on the 7" v1 with every board linked in.
+
+Image size: about 3.3-3.4 MB with every module and the camera stack, in the 6.5 MB slots. Boards still on the
+pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --bridge`), as now.
+
+## Release and update flow
+
+- `make_release.py` builds (or takes) the 3 family images, then writes `launcher_<id>.bin` and
+  `launcher_<id>_full.bin` per board from them (patched name, same bootloader and partition table as now).
+- `latest.json` keeps one entry per board id in `boards` / `boards_big` (the online update looks up
+  `bsp_info()->id`), each pointing at that board's copy. Launchers back to 0.38 understand it unchanged.
+- Release testing: one board per family in depth (7" v1, 7" v3, and whoever has an Elecrow), plus a boot check
+  on every board we have. Today every image is a separate build, so a board we don't test runs an image nobody started.
+
+## Migration order
+
+1. **esp_hosted at run time** (no board merge yet): turn off the auto-init, have each board module call
+   `eh_host_sdio_set_config()` and start esp_hosted from `bsp_init` / `lx_net`. Remove the pin options from
+   `sdkconfig.board`. Test on the 7" v1, 7" v3 and Tab5: same Wi-Fi speed, C6 update still works.
+2. **The other Kconfig differences** become board-table fields (TX cap, brownout, camera, BT caps).
+3. **Dispatch**: `bsp_board_t`, the forwarding layer in `components/bsp`, boards converted one by one.
+   Still built per board, so nothing changes for users.
+4. **First family image**: `guition_p4_7` + `m5stack_tab5` in one `p4v1_sdio` build, id from the patched
+   name. Test both boards from one build.
+5. **All families**, `make_release.py` packing, then the 10" boards join as modules.
+
+Each step is a normal release on its own, so nothing has to land at once.
+
+## Open questions
+
+- Brownout: one level for the family, or set at start-up (IDF sets it from Kconfig during start-up).
+- The 4.3"'s image is called `launcher` (no board in the name); its id needs a special case, as `lx_update_net.c` already has.
+- Whether the Elecrow's SPI C6 is worth its own family or stays a per-board build.
+- `managed_components/` is shared between builds today (esp_hosted differed per board); with 3 families on
+  one esp_hosted version this goes away.
+
+## Considered and set aside: a base image plus a loaded "upper" part
+
+Building the drivers once as a base and loading the launcher itself (home, Store, services) as a module, the
+way apps are loaded, would make updates small. But the upper part calls IDF, FreeRTOS, LVGL, lwIP and Bluedroid
+directly: thousands of functions whose structures depend on `sdkconfig`. The base would have to export all of
+them as a frozen interface, and every IDF update would break it. The family image gets the build saving with
+ordinary static linking.
