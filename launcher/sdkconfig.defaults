@@ -27,6 +27,10 @@ CONFIG_FATFS_USE_FASTSEEK=y
 CONFIG_FATFS_VOLUME_COUNT=5
 # Volume labels (the USB drive's name on the home screen)
 CONFIG_FATFS_USE_LABEL=y
+# VFS entries (IDF default 8): console, /dev/null, sockets, /sd, up to four USB drives and the camera's
+# video devices. With 8, a mounted USB drive left none for the camera: "Failed to register video VFS dev
+# name=video0", the Camera app said "no camera" (7" v3, 0.47.1). A slot is one pointer
+CONFIG_VFS_MAX_COUNT=16
 
 # Wi-Fi through the ESP32-C6 companion (SDIO, slot 1; the SD card is slot 0)
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
