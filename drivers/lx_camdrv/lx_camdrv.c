@@ -3,7 +3,7 @@
  * Based on ESP32_P4_FingerprintLoginSystem/main/camera.c (the OV02C10 on the Guition 7").
  */
 #include "lx_camdrv.h"
-#include "bsp.h"
+#include "bsp_board.h"     /* bsp.h + bsp_board_camera_cfg */
 
 #include <fcntl.h>
 #include <string.h>
@@ -329,7 +329,9 @@ _Static_assert(sizeof(bsp_camera_info_t) == sizeof(lx_camdrv_info_t), "info layo
 
 esp_err_t bsp_camera_init(bsp_camera_info_t *info)
 {
-    return lx_camdrv_init(lx_camdrv_board_cfg(), (lx_camdrv_info_t *)info);
+    const lx_camdrv_cfg_t *cfg = bsp_board_camera_cfg();     /* the picked board's (bsp_board.h) */
+    if (!cfg) return ESP_ERR_NOT_SUPPORTED;
+    return lx_camdrv_init(cfg, (lx_camdrv_info_t *)info);
 }
 esp_err_t bsp_camera_start(int fmt, int buffers) { return lx_camdrv_start((lx_camdrv_fmt_t)fmt, buffers); }
 esp_err_t bsp_camera_stop(void) { return lx_camdrv_stop(); }

@@ -1,0 +1,3 @@
+# The members (board_<id>) bring their own dependencies
+dependencies:
+  idf: ">=5.5"

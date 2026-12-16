@@ -1,0 +1,6 @@
+# Components only this board builds (paths from the repository root), one per line
+drivers/lx_camdrv
+drivers/espressif__esp_cam_sensor
+drivers/espressif__esp_video
+drivers/esp_driver_cam
+drivers/espressif__esp_h264

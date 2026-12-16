@@ -22,6 +22,9 @@ typedef struct bsp_board {
 #include "bsp_fns.h"
 #undef BSP_FN
 #undef BSP_FNV
+    /* The board's lx_camdrv_cfg_t (drivers/lx_camdrv), NULL = no camera: lx_camdrv asks for it through
+     * bsp_board_camera_cfg, as the driver is shared by the boards of an image */
+    const void *(*camera_cfg)(void);
 } bsp_board_t;
 
 /* Called by each board's table file before app_main (up to 8 boards). */
@@ -31,6 +34,9 @@ void bsp_board_register(const bsp_board_t *board);
  * "launcher_<id>" (or "launcher" for guition_p4_43) is the image's project name, else the only one,
  * else the first registered. */
 const bsp_board_t *bsp_board_pick(void);
+
+/* The picked board's camera settings (lx_camdrv_cfg_t), NULL when it has no camera */
+const void *bsp_board_camera_cfg(void);
 
 #ifdef __cplusplus
 }

@@ -158,6 +158,22 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    ("bsp: board ... 1 board linked"), smoke, Wi-Fi, Tab5 battery + camera, 7" v3 camera pass.
 4. **First family image**: `guition_p4_7` + `m5stack_tab5` in one `p4v1_sdio` build, id from the patched
    name. Test both boards from one build.
+   *Done 2026-12-16:* `idf.py -B build_p4v1_sdio -DLX_BOARD=p4v1_sdio build`. `boards/p4v1_sdio` has
+   `members.txt` (guition_p4_7, m5stack_tab5), the family's `sdkconfig.board` (the 7"'s: its esp_hosted pins and
+   10 MHz are only defaults now, brownout 5 = the lowest member's) and `extra_components.txt`; its `board`
+   component only requires the members. IDF names a component after its folder (every board's is "board"), so
+   launcher/CMakeLists.txt makes `build/.../lx_members/board_<id>`: a CMakeLists.txt that includes the board's
+   own (its paths are now `${LX_BOARD_SRC_DIR}/...`) and a copy of its idf_component.yml with override_path made
+   absolute. Nothing of a board is copied into the repository. Name clashes between boards were three:
+   `board_i2c_bus`, `board_set_cap`, `lx_camdrv_board_cfg`, now prefixed by bsp_board_rename.h; lx_camdrv takes
+   the board's camera settings from the table (`bsp_board_camera_cfg`). `tools/board_image.py IMAGE BOARD OUT`
+   writes the board's project_name into a copy (checksum and SHA-256 recomputed; esptool image_info: valid).
+   Result: 3.39 MB (+37 KB over the 7" alone), static internal RAM +3.4 KB. Flashed the copies at ota_0:
+   7" v1 picks guition_p4_7 ("2 boards linked"), 298 KB internal free after boot (its own image: 301 KB), C6 on
+   its pins at 10 MHz; Tab5 picks m5stack_tab5, brownout 7 over the build's 5, C6 at 40 MHz on its pins, Wi-Fi cap,
+   296 KB free. Both: home screen, Wi-Fi + DNS + TLS, BLE scan over the C6, smoke tests; Tab5 camera (12 fps) and
+   battery. Not done: Ethernet and the "New Panel" detection on the 7" (no such unit here), the image's own
+   name ("launcher_p4v1_sdio") is refused by the SD / online update check, as it should be.
 5. **All families**, `make_release.py` packing, then the 10" boards join as modules.
 
 Each step is a normal release on its own, so nothing has to land at once.

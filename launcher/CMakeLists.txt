@@ -21,13 +21,41 @@ if(EXISTS "${LX_EXTRA_LIST}")
         list(APPEND EXTRA_COMPONENT_DIRS "${LX_ROOT}/${d}")
     endforeach()
 endif()
+# The board's dependencies (its idf_component.yml), read for the esp_hosted checks below
+file(READ "${LX_ROOT}/boards/${LX_BOARD}/board/idf_component.yml" LX_BOARD_DEPS)
+# A family image (docs/MULTI_BOARD_PLAN.md): boards/<family>/members.txt names the boards linked into it.
+# IDF names a component after its folder and every board's is "board", so each member gets a component of its
+# own here, board_<id>, that includes the board's CMakeLists.txt (sources stay where they are) and carries a
+# copy of its idf_component.yml (override_path made absolute). boards/<family>/board is the "board" component
+# the core requires; it requires the members.
+set(LX_MEMBERS_LIST "${LX_ROOT}/boards/${LX_BOARD}/members.txt")
+if(EXISTS "${LX_MEMBERS_LIST}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LX_MEMBERS_LIST}")
+    file(STRINGS "${LX_MEMBERS_LIST}" LX_MEMBERS REGEX "^[^#]")
+    get_filename_component(LX_ROOT_ABS "${LX_ROOT}" ABSOLUTE)
+    foreach(m ${LX_MEMBERS})
+        string(STRIP "${m}" m)
+        set(md "${CMAKE_BINARY_DIR}/lx_members/board_${m}")
+        file(MAKE_DIRECTORY "${md}")
+        file(WRITE "${md}/CMakeLists.txt.new" "include(\"${LX_ROOT_ABS}/boards/${m}/board/CMakeLists.txt\")\n")
+        file(READ "${LX_ROOT}/boards/${m}/board/idf_component.yml" myml)
+        string(REPLACE "../../../third_party" "${LX_ROOT_ABS}/third_party" myml "${myml}")
+        file(WRITE "${md}/idf_component.yml.new" "${myml}")
+        foreach(f CMakeLists.txt idf_component.yml)       # rewritten only when changed: no needless reconfigure
+            configure_file("${md}/${f}.new" "${md}/${f}" COPYONLY)
+        endforeach()
+        # (its CMakeLists.txt is tracked already: the member includes it)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LX_ROOT}/boards/${m}/board/idf_component.yml")
+        string(APPEND LX_BOARD_DEPS "${myml}")
+    endforeach()
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_BINARY_DIR}/lx_members")
+endif()
 # A C6 on SDIO with esp_hosted 3.1 gets the shared network profile (boards/sdio_network.defaults):
 # the C6's Wi-Fi buffers and a TCP window a stream fits in. SPI boards and boards on esp_hosted 2.x do not.
 set(LX_SDKCONFIG_BOARD "${LX_ROOT}/boards/${LX_BOARD}/sdkconfig.board")
 file(READ "${LX_SDKCONFIG_BOARD}" LX_BOARD_CFG)
-file(READ "${LX_ROOT}/boards/${LX_BOARD}/board/idf_component.yml" LX_BOARD_DEPS_NET)
 set(LX_NET_DEFAULTS "")
-if(LX_BOARD_CFG MATCHES "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y" AND LX_BOARD_DEPS_NET MATCHES "third_party/espressif__esp_hosted")
+if(LX_BOARD_CFG MATCHES "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y" AND LX_BOARD_DEPS MATCHES "third_party/espressif__esp_hosted")
     set(LX_NET_DEFAULTS "${LX_ROOT}/boards/sdio_network.defaults;")
 endif()
 set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${LX_NET_DEFAULTS}${LX_SDKCONFIG_BOARD}")
@@ -40,7 +68,6 @@ set(ENV{IDF_COMPONENT_CHECK_NEW_VERSION} 0)
 # Boards on esp_hosted 3.x use a local copy (override_path in their idf_component.yml): the component
 # manager can't unpack 3.x on Windows (examples with paths over 260 characters). tools/fetch_esp_hosted.py
 # fills third_party/espressif__esp_hosted (not in git) and does nothing when it is already there.
-file(READ "${LX_ROOT}/boards/${LX_BOARD}/board/idf_component.yml" LX_BOARD_DEPS)
 if(LX_BOARD_DEPS MATCHES "third_party/espressif__esp_hosted")
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     execute_process(COMMAND ${Python3_EXECUTABLE} "${LX_ROOT}/tools/fetch_esp_hosted.py" RESULT_VARIABLE LX_EH_RES)

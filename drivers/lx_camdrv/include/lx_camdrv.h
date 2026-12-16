@@ -67,7 +67,8 @@ void      lx_camdrv_stats(uint32_t *frames, uint32_t *dropped);
 /* Picture controls back to the defaults (lx_camctl.c, bsp_camera_control_*); lx_camdrv_start calls it */
 void      lx_camctl_reset(void);
 
-/* The board's settings for its sensor (defined by the board): lx_camdrv implements bsp_camera_* with them */
+/* The board's settings for its sensor (defined by the board, prefixed by bsp_board_rename.h and put in its
+ * table): lx_camdrv implements bsp_camera_* with the picked board's, from bsp_board_camera_cfg() */
 const lx_camdrv_cfg_t *lx_camdrv_board_cfg(void);
 
 #ifdef __cplusplus

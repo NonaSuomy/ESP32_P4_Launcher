@@ -1,0 +1,4 @@
+# Boards linked into the p4v1_sdio family image (docs/MULTI_BOARD_PLAN.md): rev v1.x chip, C6 on SDIO.
+# The image runs the one whose id the image names (project_name "launcher_<id>", tools/board_image.py).
+guition_p4_7
+m5stack_tab5

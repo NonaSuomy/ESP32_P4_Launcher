@@ -7,6 +7,10 @@
 #pragma once
 #define BSP_BOARD_CAT2(a, b) a##b
 #define BSP_BOARD_CAT(a, b)  BSP_BOARD_CAT2(a, b)
+/* Not bsp.h functions, but defined by more than one board: prefixed so two boards link together */
+#define board_i2c_bus        BSP_BOARD_CAT(BSP_BOARD_PREFIX, board_i2c_bus)
+#define board_set_cap        BSP_BOARD_CAT(BSP_BOARD_PREFIX, board_set_cap)
+#define lx_camdrv_board_cfg  BSP_BOARD_CAT(BSP_BOARD_PREFIX, lx_camdrv_board_cfg)   /* table entry camera_cfg */
 #define bsp_init BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_init)
 #define bsp_info BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_info)
 #define bsp_sdcard_mount BSP_BOARD_CAT(BSP_BOARD_PREFIX, bsp_sdcard_mount)

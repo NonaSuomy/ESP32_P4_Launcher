@@ -10,6 +10,8 @@
 #include "bsp_fns.h"
 #undef BSP_FN
 #undef BSP_FNV
+/* lx_camdrv_cfg_t * really (renamed like the bsp_* functions); the table doesn't need the driver's types */
+extern const void *lx_camdrv_board_cfg(void) __attribute__((weak));
 
 static const bsp_board_t s_table = {
 #define BSP_FN(ret, name, params, args, dflt) .name = bsp_##name,
@@ -17,6 +19,7 @@ static const bsp_board_t s_table = {
 #include "bsp_fns.h"
 #undef BSP_FN
 #undef BSP_FNV
+    .camera_cfg = lx_camdrv_board_cfg,
 };
 
 __attribute__((constructor)) static void board_table_register(void)

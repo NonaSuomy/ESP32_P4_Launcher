@@ -66,6 +66,12 @@ static inline const bsp_board_t *B(void)
     return s_board ? s_board : bsp_board_pick();
 }
 
+const void *bsp_board_camera_cfg(void)
+{
+    const bsp_board_t *b = B();
+    return b->camera_cfg ? b->camera_cfg() : NULL;
+}
+
 #define BSP_FN(ret, name, params, args, dflt) \
     ret bsp_##name params { const bsp_board_t *b = B(); return b->name ? b->name args : (dflt); }
 #define BSP_FNV(name, params, args) \
