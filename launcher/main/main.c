@@ -25,10 +25,21 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
+#include "hal/brownout_ll.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static const char *TAG = "launcher";
+
+/* The board's brownout level (bsp_brownout_level), over the build's: IDF set CONFIG_ESP_BROWNOUT_DET_LVL at
+ * start-up, before the board was known (docs/MULTI_BOARD_PLAN.md) */
+static void board_brownout(void)
+{
+    int lvl = bsp_brownout_level();
+    if (lvl < 0 || lvl > 7) return;
+    brownout_ll_set_threshold((uint8_t)lvl);
+    ESP_LOGI(TAG, "brownout level %d (build %d)", lvl, CONFIG_ESP_BROWNOUT_DET_LVL);
+}
 
 /* cJSON in PSRAM: a parsed tree is hundreds of small blocks, which malloc puts in internal RAM (under
  * SPIRAM_MALLOC_ALWAYSINTERNAL); the Store's catalogue alone took ~90 KB of it and ran it out */
@@ -169,6 +180,7 @@ void app_main(void)
     crumb("bsp_init");
     ESP_ERROR_CHECK(bsp_init());
     ESP_LOGI(TAG, "board: %s", bsp_info()->name);
+    board_brownout();
     crumb("hosted");
     lx_net_hosted_start();      /* the C6, with the board's wiring (bsp_init powered it); runs in the background */
 

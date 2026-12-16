@@ -163,3 +163,9 @@ const bsp_c6_sdio_t *bsp_c6_sdio(void)
     };
     return &c6;
 }
+
+/* Brownout detector level (bsp.h): IDF's default */
+int bsp_brownout_level(void)
+{
+    return 7;
+}

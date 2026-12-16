@@ -267,6 +267,14 @@ typedef struct {
 } bsp_c6_sdio_t;
 const bsp_c6_sdio_t *bsp_c6_sdio(void);
 
+/* ── Power limits the board needs (were sdkconfig.board options) ─────────────
+ * Wi-Fi transmit power cap in 0.25 dBm units after every radio start; 0 = the radio's default (the Tab5's
+ * supply dips at full power: brownout / watchdog resets while joining). */
+int bsp_wifi_max_tx_qdbm(void);
+/* Brownout detector level 0..7 set right after bsp_init (higher = trips at a higher voltage); -1 = keep
+ * the build's CONFIG_ESP_BROWNOUT_DET_LVL. */
+int bsp_brownout_level(void);
+
 #ifdef __cplusplus
 }
 #endif

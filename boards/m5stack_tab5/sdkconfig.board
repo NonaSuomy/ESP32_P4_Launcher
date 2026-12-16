@@ -29,9 +29,7 @@ CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
 # What the launcher uses: BLE through the C6 (lx_bt.c), ESP-NOW messages (lx_espnow.c), C6 update (lx_c6.c)
 CONFIG_ESP_HOSTED_HOST_FEAT_BT=y
 CONFIG_ESP_HOSTED_HOST_FEAT_PEER_DATA=y
-# Wi-Fi at full power (20 dBm) pulled the supply down while joining: brownout / watchdog resets ~6 s after
-# start, a washed-out panel after them. 13 dBm: none in 5 restarts (0.42.x)
-CONFIG_LX_WIFI_MAX_TX_QDBM=52
+# The Wi-Fi transmit power cap (13 dBm) is in board.c: bsp_wifi_max_tx_qdbm
 
 # Bluetooth: Bluedroid (dual mode) on the P4. BLE for apps (BLE interface) with the controller on the C6
 # over esp_hosted (VHCI); Classic (A2DP to speakers) needs a USB Bluetooth dongle (the C6 is LE only).
@@ -61,5 +59,10 @@ CONFIG_BT_GATT_MAX_SR_ATTRIBUTES=300
 CONFIG_CAMERA_SC202CS=y
 CONFIG_CAMERA_SC202CS_MIPI_RAW8_1280X720_30FPS=y
 CONFIG_CAMERA_SC202CS_DEFAULT_IPA_JSON_CONFIGURATION_FILE=y
+# The Guition 7"'s sensor too (docs/MULTI_BOARD_PLAN.md: one image per chip family); esp_video tries each
+# built-in driver and keeps the one whose ID answers (both read their ID register at 0x36, nothing else)
+CONFIG_CAMERA_OV02C10=y
+CONFIG_CAMERA_OV02C10_MIPI_RAW10_1288x728_30FPS=y
+# CONFIG_CAMERA_OV02C10_ISP_AF_ENABLE is not set
 CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
 # CONFIG_ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE is not set

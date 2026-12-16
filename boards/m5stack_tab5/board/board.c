@@ -273,3 +273,16 @@ const bsp_c6_sdio_t *bsp_c6_sdio(void)
     };
     return &c6;
 }
+
+/* Brownout detector level (bsp.h): IDF's default */
+int bsp_brownout_level(void)
+{
+    return 7;
+}
+
+/* Wi-Fi transmit power cap (bsp.h): 13 dBm. At 20 dBm the supply dipped while joining: brownout or watchdog
+ * resets about 6 s after start, and a washed-out panel until a power cycle */
+int bsp_wifi_max_tx_qdbm(void)
+{
+    return 52;
+}

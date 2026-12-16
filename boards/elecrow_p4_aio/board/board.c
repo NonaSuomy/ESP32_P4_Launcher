@@ -163,3 +163,9 @@ uint64_t bsp_app_gpio_mask(void)
 {
     return BIT64(47) | BIT64(48);
 }
+
+/* Brownout detector level (bsp.h): 5 = trips at a lower voltage than IDF's default 7, as this board has always run */
+int bsp_brownout_level(void)
+{
+    return 5;
+}

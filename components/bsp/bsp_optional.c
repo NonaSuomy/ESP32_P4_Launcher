@@ -49,3 +49,13 @@ __attribute__((weak)) const bsp_c6_sdio_t *bsp_c6_sdio(void)
 {
     return NULL;
 }
+
+__attribute__((weak)) int bsp_wifi_max_tx_qdbm(void)
+{
+    return 0;
+}
+
+__attribute__((weak)) int bsp_brownout_level(void)
+{
+    return -1;
+}

@@ -131,6 +131,19 @@ pre-0.38 table (3 MB slots) go through the existing bridge (`make_release --brid
    defaults (GPIO 14-19, 54) in the build, which are free header pins on the Tab5 and should only be dropped
    once nothing can use them before the board's config is set.
 2. **The other Kconfig differences** become board-table fields (TX cap, brownout, camera, BT caps).
+   *Done 2026-12-16 (except BT):* `bsp_wifi_max_tx_qdbm()` (Tab5 52 = 13 dBm, logged once at the first radio
+   start; `CONFIG_LX_WIFI_MAX_TX_QDBM` and lx_net's Kconfig removed) and `bsp_brownout_level()` (5 on the 7",
+   7B, Elecrow; 7 elsewhere), applied by main.c right after `bsp_init` with `brownout_ll_set_threshold` over
+   the build's level (still the same per build, so the log says "brownout level 5 (build 5)"). Camera: the
+   7" and Tab5 builds have both sensor drivers (OV02C10 + SC202CS, ~50 KB on the 7" image, 11 KB on the Tab5);
+   esp_video tries each and keeps the one whose ID answers: the Tab5 found its SC202CS (12 fps in the Camera
+   app), the 7" v3 its OV02C10 (1288x728, 30 fps). Tested on the 7" v1, 7" v3, Tab5: boot logs, smoke, Wi-Fi.
+   BT needs no field: every v1.x board builds Bluedroid already; in the v3.x family the Waveshare 3.5" builds
+   no Bluetooth, so the family image takes Bluedroid and that board's BLE slot stays NULL (a step 4/5 check).
+   Found on the way, both in 0.47.1 too: (a) `CONFIG_VFS_MAX_COUNT` 8 ran out with a USB drive mounted, so
+   the 7" Camera app said "no camera" (esp_video could not register video0); 16 now, in sdkconfig.defaults.
+   (b) After a C6 update the restart panics in task `sdio_write` (illegal instruction, `panic_abort`) on the
+   Tab5, 0.47.1 as well: the update completes, but a crash record is left. Not fixed yet.
 3. **Dispatch**: `bsp_board_t`, the forwarding layer in `components/bsp`, boards converted one by one.
    Still built per board, so nothing changes for users.
 4. **First family image**: `guition_p4_7` + `m5stack_tab5` in one `p4v1_sdio` build, id from the patched

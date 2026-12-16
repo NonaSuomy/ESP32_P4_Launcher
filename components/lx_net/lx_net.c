@@ -302,16 +302,20 @@ static void on_sta_start_stop(void *arg, esp_event_base_t base, int32_t id, void
     s_sta_up = true;
 }
 
-/* esp_wifi_start + the board's transmit power cap (CONFIG_LX_WIFI_MAX_TX_QDBM: the Tab5's supply dips at full power) */
+/* esp_wifi_start + the board's transmit power cap (bsp_wifi_max_tx_qdbm: the Tab5's supply dips at full power) */
 static esp_err_t wifi_start(void)
 {
     esp_err_t e = esp_wifi_start();
-#if CONFIG_LX_WIFI_MAX_TX_QDBM > 0
-    if (e == ESP_OK) {
-        esp_err_t pe = esp_wifi_set_max_tx_power(CONFIG_LX_WIFI_MAX_TX_QDBM);
+    int cap = bsp_wifi_max_tx_qdbm();
+    if (e == ESP_OK && cap > 0) {
+        esp_err_t pe = esp_wifi_set_max_tx_power((int8_t)cap);
         if (pe != ESP_OK) ESP_LOGW(TAG, "tx power cap: %s", esp_err_to_name(pe));
+        static bool said;
+        if (!said) {
+            said = true;
+            ESP_LOGI(TAG, "Wi-Fi transmit power capped at %d.%02d dBm", cap / 4, cap % 4 * 25);
+        }
     }
-#endif
     return e;
 }
 

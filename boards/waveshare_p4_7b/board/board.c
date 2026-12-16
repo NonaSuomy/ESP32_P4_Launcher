@@ -162,3 +162,9 @@ const bsp_c6_sdio_t *bsp_c6_sdio(void)
     };
     return &c6;
 }
+
+/* Brownout detector level (bsp.h): 5 = trips at a lower voltage than IDF's default 7, as this board has always run */
+int bsp_brownout_level(void)
+{
+    return 5;
+}
