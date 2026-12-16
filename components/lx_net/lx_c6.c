@@ -12,6 +12,7 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -213,6 +214,10 @@ void lx_c6_update(const char *path)
     }
     ESP_LOGW(TAG, "C6 firmware %s installed, restarting", version);
     vTaskDelay(pdMS_TO_TICKS(6000));    /* the C6 restarts into it; the board restarts to reconnect */
+    /* esp_restart runs esp_wifi_remote's shutdown handler, esp_wifi_stop: an RPC to the restarted C6, whose
+     * SDIO session is gone. The write fails and esp_hosted aborts to reset the host (TRANSPORT_FAILURE),
+     * which left a panic record after every C6 update. The board resets the C6 at start anyway */
+    esp_unregister_shutdown_handler((shutdown_handler_t)esp_wifi_stop);
     esp_restart();
 #endif
 }
