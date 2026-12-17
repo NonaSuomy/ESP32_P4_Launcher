@@ -859,7 +859,7 @@ static int64_t s_map_since;
  * "A=x,y,r" or "L1=x,y,rx,ry", tools/make_pad_pictures.py); the step's button gets a ring */
 #define PADS_DIR "/sd/config/pads"
 static lv_obj_t *s_map_pic, *s_map_ring;
-static struct { char fn[8]; int16_t x, y, rx, ry; } s_map_pos[24];
+static EXT_RAM_BSS_ATTR struct { char fn[8]; int16_t x, y, rx, ry; } s_map_pos[24];
 static int s_map_npos;
 
 static const char *map_fn_name(int bit)

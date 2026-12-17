@@ -17,6 +17,7 @@
  * attaching and detaching players (reads the mapping files on the card) and connection requests
  * run on the lx_bt task.
  */
+#include "esp_attr.h"
 #include "sdkconfig.h"
 
 #if LX_BT_BLUEDROID && CONFIG_BT_HID_HOST_ENABLED
@@ -85,7 +86,7 @@ typedef struct {
 
 static saved_t s_saved[LX_BT_MAX_PADS];
 static volatile int s_nsaved;
-static conn_t  s_conn[LX_BT_MAX_PADS];
+static EXT_RAM_BSS_ATTR conn_t  s_conn[LX_BT_MAX_PADS];
 static SemaphoreHandle_t s_lock;            /* s_conn[].pad between the BTC task and the lx_bt task */
 static volatile bool s_held, s_hh_up, s_app;
 static volatile bool s_pairing;

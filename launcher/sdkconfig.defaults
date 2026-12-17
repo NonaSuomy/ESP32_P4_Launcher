@@ -111,3 +111,11 @@ CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF=y
 # their code, data and frames there. No cost in internal RAM (the cache stays 128 KB). Measured on a
 # Waveshare 7B in Karting HD: 21.2 -> 23.9 fps, the 3D band copy-out about 40% shorter, geometry 20%.
 CONFIG_CACHE_L2_CACHE_LINE_128B=y
+
+# Internal RAM: ring buffer (non-ISR) and heap code in flash instead of IRAM: 10 KB more internal RAM
+# for the launcher (not for apps' FAST: that code sat below the largest free block). The heap option
+# forces the SPI master ISR out of IRAM too: SPI transfers (Elecrow C6, 3.5" LCD) wait during flash writes.
+# FreeRTOS stays in IRAM (CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH): in flash it gave 12 KB more but cost
+# the v1.x chip ~6% PSRAM bandwidth and 3-5% in games (Genesis, Neo Geo, Quake), measured on the 7" v1.
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y

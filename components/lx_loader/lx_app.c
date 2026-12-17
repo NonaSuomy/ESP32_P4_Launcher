@@ -113,7 +113,7 @@ static bool                       s_keep_mem;     /* teardown before a relaunch 
 static char                      s_cur_path[128];
 static volatile uint32_t         s_run;          /* tags MSG_EXITED so a late one can't end the next run */
 static char                      s_handoff_path[128];
-static char                      s_handoff_arg[256];
+static EXT_RAM_BSS_ATTR char     s_handoff_arg[256];
 static char                      s_store_request_id[32];
 static bool                      s_handoff_pending;
 static char                      s_handoff_error[192]; /* a hand-off target that failed to start, for home */

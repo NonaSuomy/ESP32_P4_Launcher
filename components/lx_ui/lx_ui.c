@@ -249,7 +249,7 @@ typedef struct {
     uint8_t     flags;
 } ent_t;
 
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     const papp_pick_cfg_t *cfg;
     char        root[PATH_LEN];
     char        sd_root[PATH_LEN];   /* the app's root, on the SD card ("" if it isn't) */
@@ -1638,7 +1638,7 @@ static const char *const PW_ROWS[3][KB_ROWN] = {
 };
 enum { PW_PAGE, PW_SPACE, PW_DEL, PW_SHOW, PW_BACK, PW_JOIN, PW_NSPECIAL };
 
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     lx_net_ap_t aps[LX_NET_MAX_APS];
     int  n, sel, top;
     char pass[WF_PASS];

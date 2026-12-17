@@ -23,6 +23,7 @@
  * against another server: one file, either shape; a URL ending in latest2.json falls back to the
  * latest.json beside it, as the release's does.
  */
+#include "esp_attr.h"
 #include "lx_update.h"
 #include "lx_http.h"
 
@@ -53,10 +54,11 @@ static const char *TAG = "lx_update";
 static volatile lx_online_state_t s_state;
 static volatile int s_percent;
 static char s_version[32], s_error[80], s_sha[65];
-static char s_url[256];
+static EXT_RAM_BSS_ATTR char s_url[256];
 static long s_size;
 static char s_why[40];
-static char s_c6_version[16], s_c6_url[256], s_c6_sha[65];
+static char s_c6_version[16], s_c6_sha[65];
+static EXT_RAM_BSS_ATTR char s_c6_url[256];
 static long s_c6_size;
 const char *lx_update_online_c6_version(void)  { return s_c6_version; }
 

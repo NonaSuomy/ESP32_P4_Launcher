@@ -2,6 +2,7 @@
  * ESP-NOW through the C6 (lx_espnow.h): commands and packets as esp_hosted peer data messages to the
  * launcher's extension in the C6 firmware, replies and received packets back the same way.
  */
+#include "esp_attr.h"
 #include "lx_espnow.h"
 
 #include <string.h>
@@ -31,7 +32,7 @@ static uint8_t s_seq, s_want_seq, s_want_cmd;
 static uint8_t s_rbuf[32];
 static size_t s_rlen;
 static esp_err_t s_rerr;
-static uint8_t s_pkt[2 + 8 + LXEN_MAX_DATA];    /* one SEND being built (s_send_lock) */
+static EXT_RAM_BSS_ATTR uint8_t s_pkt[2 + 8 + LXEN_MAX_DATA];    /* one SEND being built (s_send_lock) */
 
 static void on_msg(uint32_t msg_id, const uint8_t *d, size_t n, void *ctx)
 {

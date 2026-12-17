@@ -9,6 +9,7 @@
  * the app is asked to exit; an operation that is abandoned is ignored when it completes
  * (each one carries a sequence number), and its data lands in launcher buffers only.
  */
+#include "esp_attr.h"
 #include "sdkconfig.h"
 #include "lx_services.h"
 
@@ -113,7 +114,7 @@ static papp_ble_sec_cfg_t s_sec;                /* zero: no pairing, as v1 */
 static uint16_t           s_appearance;
 static bool               s_rand_set;
 static uint8_t            s_rand[6];
-static chr_t                    s_chrs[PAPP_BLE_MAX_CHRS];
+static EXT_RAM_BSS_ATTR chr_t   s_chrs[PAPP_BLE_MAX_CHRS];
 static int                      s_chr_count;
 
 /* Client operations: one at a time */

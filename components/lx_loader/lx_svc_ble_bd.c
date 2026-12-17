@@ -15,6 +15,7 @@
  * Addresses: esp_bd_addr_t is most significant byte first, papp_ble_addr_t least first.
  * Bonds: Bluedroid keeps them in NVS (its own store; written on its BTC task, internal stack).
  */
+#include "esp_attr.h"
 #include "sdkconfig.h"
 #include "lx_services.h"
 
@@ -91,7 +92,7 @@ static chr_t   s_chrs[PAPP_BLE_MAX_CHRS];
 static int     s_chr_count;
 static volatile esp_gatt_status_t s_tab_status;
 static volatile uint16_t s_tab_n;
-static uint16_t s_tab_handles[1 + PAPP_BLE_MAX_CHRS * (3 + MAX_DSC_PER_CHR)];
+static EXT_RAM_BSS_ATTR uint16_t s_tab_handles[1 + PAPP_BLE_MAX_CHRS * (3 + MAX_DSC_PER_CHR)];
 static volatile uint16_t s_prep_handle = 0, s_prep_conn = 0xFFFF;   /* a prepared (long) write under way */
 
 /* v2: pairing, appearance, own address */
@@ -123,7 +124,7 @@ static struct {
 } *s_op;
 
 /* CCCD -> value handle, from the last discovery (notifications need the value handle registered) */
-static struct { uint16_t cccd, val; } s_cccd_map[MAX_FIND_CHR];
+static EXT_RAM_BSS_ATTR struct { uint16_t cccd, val; } s_cccd_map[MAX_FIND_CHR];
 static int s_cccd_n;
 
 /* ── Helpers ────────────────────────────────────────────────────────────── */
@@ -873,7 +874,7 @@ static int ble_gatt_register(const papp_ble_svc_t *svcs, int count)
 {
     if (!svcs || count <= 0 || count > PAPP_BLE_MAX_SVCS) return PAPP_E_ARG;
     papp_ble_svc2_t s2[PAPP_BLE_MAX_SVCS];
-    static papp_ble_chr2_t c2[PAPP_BLE_MAX_CHRS];
+    static EXT_RAM_BSS_ATTR papp_ble_chr2_t c2[PAPP_BLE_MAX_CHRS];
     int n = 0;
     for (int s = 0; s < count; s++) {
         if (!svcs[s].chrs || n + svcs[s].chr_count > PAPP_BLE_MAX_CHRS) return svcs[s].chrs ? PAPP_E_LIMIT : PAPP_E_ARG;
@@ -1215,7 +1216,7 @@ static int ble_discover(papp_ble_conn_t c, papp_ble_found_svc_t *svcs, int max_s
     if (r != PAPP_E_OK) goto done;
     /* Characteristics and their CCCDs from Bluedroid's cache of the peer's table */
     xSemaphoreTake(s_op_lock, portMAX_DELAY);
-    static esp_gattc_char_elem_t ce[MAX_FIND_CHR];
+    static EXT_RAM_BSS_ATTR esp_gattc_char_elem_t ce[MAX_FIND_CHR];
     s_cccd_n = 0;
     for (int s = 0; s < s_op->nsvc && s_op->nchr < MAX_FIND_CHR; s++) {
         uint16_t cnt = (uint16_t)(MAX_FIND_CHR - s_op->nchr);

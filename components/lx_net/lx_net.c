@@ -66,7 +66,7 @@ static volatile int64_t s_joined_us;   /* when the link came up without an addre
 static volatile int s_sta_chan;        /* channel of the network joined (0: none), for lx_net_channel */
 static char s_ssid[33], s_pass[65], s_ip[16];
 static bsp_ethernet_info_t s_eth_info;
-static lx_net_ap_t s_aps[LX_NET_MAX_APS];
+static EXT_RAM_BSS_ATTR lx_net_ap_t s_aps[LX_NET_MAX_APS];
 static volatile int s_ap_count = -1;
 static char s_c6_path[96];
 static esp_timer_handle_t s_retry_timer;

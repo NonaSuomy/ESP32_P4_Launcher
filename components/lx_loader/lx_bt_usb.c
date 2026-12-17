@@ -19,6 +19,7 @@
  * packets here (h4_feed). Such a chip is taken only after the dongle answers its identify command
  * (0xFC7E, "LXBT"): any other serial gadget is left alone.
  */
+#include "esp_attr.h"
 #include "sdkconfig.h"
 
 #if LX_BT_BLUEDROID
@@ -80,7 +81,7 @@ static const esp_bluedroid_hci_driver_callbacks_t *s_host_cb;
 /* Probe before Bluedroid starts (lx_bt_usb_open): the next event goes to s_pev, not to the stack */
 static volatile bool s_probe;
 static volatile uint16_t s_probe_op;
-static uint8_t  s_pev[1 + 2 + 255];
+static EXT_RAM_BSS_ATTR uint8_t s_pev[1 + 2 + 255];
 static SemaphoreHandle_t s_probe_sem;
 static bool     s_fake_p1;              /* features page 1 is answered here (see fix_features) */
 static bool     s_fake_le;              /* Bluetooth 2.x/3.0 dongle: LE answered here (see usb_send) */
@@ -90,9 +91,9 @@ static uint8_t  s_le_share;             /* ACL buffers given to LE here (see fix
 #define LE_SHARE 4
 static const char *s_why = "";
 
-static uint8_t  s_ev[1 + 2 + 255];
+static EXT_RAM_BSS_ATTR uint8_t s_ev[1 + 2 + 255];
 static int      s_ev_len;               /* bytes after the type byte */
-static uint8_t  s_acl[1 + ACL_BUF];
+static EXT_RAM_BSS_ATTR uint8_t s_acl[1 + ACL_BUF];
 static int      s_acl_len;
 static uint8_t  s_h4;                   /* serial: 0 = waiting for a type byte, H4_EVT / H4_ACL = in that packet */
 static volatile bool s_discard;         /* serial: drop what comes in (the ESP32's boot banner) */

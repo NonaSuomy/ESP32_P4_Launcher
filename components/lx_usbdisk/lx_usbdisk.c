@@ -11,6 +11,7 @@
  * installs / mounts / unmounts: those need USB transfers, which the event task must keep
  * serving, so they can't run in the callback.
  */
+#include "esp_attr.h"
 #include "lx_usbdisk.h"
 
 #include <stdio.h>
@@ -73,7 +74,7 @@ typedef struct {
     int64_t no_disc_until;          /* esp_timer time: no ISO 9660 disc found, don't probe before */
 } usb_disk_t;
 
-static usb_disk_t s_disks[LX_USBDISK_MAX_DEVICES];
+static EXT_RAM_BSS_ATTR usb_disk_t s_disks[LX_USBDISK_MAX_DEVICES];
 static uint8_t s_waiting[8];
 static uint8_t s_lent[LX_USBDISK_MAX_DEVICES];   /* addresses lent to an app (0 = none) */
 static volatile uint32_t s_gen;

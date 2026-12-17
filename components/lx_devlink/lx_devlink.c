@@ -1300,7 +1300,8 @@ esp_err_t lx_devlink_start(void)
 #else
     usb_serial_jtag_driver_config_t cfg = {
         .rx_buffer_size = 40 * 1024,
-        .tx_buffer_size = 16 * 1024,
+        .tx_buffer_size = 20 * 1024,    /* over 16 KB (SPIRAM_MALLOC_ALWAYSINTERNAL): the ring goes to PSRAM like the
+                                           receive one, not 16 KB of internal RAM (the driver's ISR isn't IRAM) */
     };
     esp_err_t err = usb_serial_jtag_driver_install(&cfg);
     if (err != ESP_OK) {

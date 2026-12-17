@@ -10,6 +10,7 @@
  * Launcher services can also run a continuous isochronous IN stream (lx_svc_usbh_iso_start:
  * several transfers queued, requeued from their completions on lx_usbh).
  */
+#include "esp_attr.h"
 #include "lx_services.h"
 
 #include <stdlib.h>
@@ -72,7 +73,7 @@ static int pipe_index(uint8_t ep) { return (ep & 0x0F) ? (ep & 0x0F) | (ep & 0x8
 
 static usb_host_client_handle_t s_client;
 static SemaphoreHandle_t s_lock;         /* the device table */
-static struct papp_usb_dev s_devs[PAPP_USBH_MAX_DEVS];
+static EXT_RAM_BSS_ATTR struct papp_usb_dev s_devs[PAPP_USBH_MAX_DEVS];
 static volatile uint32_t s_gen;
 static bool s_failed;
 
