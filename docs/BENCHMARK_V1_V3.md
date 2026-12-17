@@ -51,6 +51,41 @@ Screen off = the panel's scan-out stopped (`papp_dev.py display off`): the frame
 Percentages: how much better the v3 board does (for latency and times too, positive = faster).
 On screen = through a 2-buffer surface that the PPA scales to 1024x600, as the 3D games do.
 
+## Again on launcher 0.49 (17 Dec 2026)
+
+The same two boards with `perf_bench.py run`: the v3.2 board on 0.49.0, the v1.x board on the 0.49 candidate
+(0.48.93, the same code). The benchmark apps were rebuilt since 0.32 (the 3D engine changed too), so a CPU-only
+difference of a few percent can come from the build. Screen on; change = 0.49 against 0.32 (positive = faster).
+
+| Test | v1.x 0.32 | v1.x 0.49 | change | v3.2 0.32 | v3.2 0.49 | change |
+|---|---|---|---|---|---|---|
+| CoreMark, 1 core | 1,263 | 1,283 | +2% | 1,427 | 1,426 | 0% |
+| CoreMark, 2 cores | 2,436 | 2,496 | +2% | 2,830 | 2,826 | 0% |
+| PSRAM read, 1 core (MB/s) | 88.7 | 137.6 | +55% | 106.8 | 171.3 | +60% |
+| PSRAM write, 1 core (MB/s) | 64.0 | 84.3 | +32% | 73.5 | 98.2 | +34% |
+| PSRAM memcpy (MB/s) | 83.5 | 124.5 | +49% | 100.8 | 150.6 | +49% |
+| PSRAM read, 2 cores (MB/s) | 107.6 | 142.8 | +33% | 132.4 | 173.9 | +31% |
+| PSRAM write, 2 cores (MB/s) | 57.4 | 75.9 | +32% | 62.1 | 85.9 | +38% |
+| PSRAM load latency (ns) | 633.9 | 735.0 | -16% | 522.6 | 610.0 | -17% |
+| SRAM read (MB/s) | 620.7 | 621.7 | 0% | 702.8 | 702.9 | 0% |
+| PPA fill 1024x600 (Mpix/s) | 176.3 | 172.0 | -2% | 191.3 | 196.3 | +3% |
+| PPA scale 2x to 1024x600 (Mpix/s) | 14.4 | 16.4 | +14% | 16.6 | 18.8 | +13% |
+| 3D (engine in C), unseen buffer (fps) | 42.3 | 47.2 | +12% | 50.3 | 55.6 | +11% |
+| 3D (engine in C) on screen (fps) | 37.2 | 42.5 | +14% | 43.3 | 49.7 | +15% |
+| 3D with SIMD, unseen buffer (fps) | 45.8 | 51.5 | +12% | 54.2 | 61.2 | +13% |
+| 3D with SIMD on screen (fps) | 39.4 | 45.3 | +15% | 45.9 | 53.2 | +16% |
+
+Screen off, v3.2: PSRAM read 127.0 -> 204.8 MB/s (+61%), 3D with SIMD 54.3 -> 64.0 fps (+18%);
+v1.x: PSRAM read 104.3 -> 163.6 MB/s (+57%), 3D with SIMD 49.5 -> 53.5 fps (+8%).
+
+- **PSRAM bandwidth +30 to +60%, latency 16% higher:** nearly all from 0.47.0's 128-byte cache lines
+  (CONFIG_CACHE_L2_CACHE_LINE_128B, #149): more data per cache line fill, each fill takes longer.
+- **3D +11 to +16%**, from the faster PSRAM. 0.49's freed internal RAM (heap and ring buffer code in flash,
+  launcher buffers in PSRAM) adds 1.5 to 3.8% on the v3.2 board against 0.48.0 and nothing measurable on v1.x;
+  every other test stayed within 2% of 0.48.0 on both. FreeRTOS code in flash was tried for 0.49 and left out:
+  it cost the v1.x board ~6% PSRAM bandwidth and 3-5% in games.
+- **v3.2 vs v1.x** is unchanged: +13 to +25% in everything.
+
 ## Findings beyond the numbers
 
 ### 1. Code built with the v1.x PIE (SIMD) extension crashes on a v3 chip
