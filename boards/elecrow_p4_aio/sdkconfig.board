@@ -16,10 +16,11 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
 # release's C6 image is SDIO, so make_release.py offers none for this board.
 # esp_hosted 3.x host (the C6 keeps its 2.x SPI firmware); same wiring and timing as on 2.12: SPI mode 3,
 # 40 MHz (3.x defaults to 26 for a C6), queues 15, handshake / data ready active high. The reset is a
-# high-low-high pulse, parked high (2.x "active high"). DMA buffers in PSRAM (else more internal RAM).
+# high-low-high pulse, parked high (2.x "active high"). Keep full-duplex DMA buffers in internal RAM
+# to prevent SPI TX underflow under PSRAM load.
 CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y
 CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SPI=y
-CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
+# CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM is not set
 CONFIG_LX_DEVLINK_UART=y
 CONFIG_ESP_HOSTED_HOST_SPI_CONTROLLER_HSPI=y
 CONFIG_ESP_HOSTED_HOST_SPI_MOSI_GPIO=7
