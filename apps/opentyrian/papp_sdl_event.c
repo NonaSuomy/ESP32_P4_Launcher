@@ -43,6 +43,9 @@ int SDL_PollEvent(SDL_Event *event)
 
     /* If exit was requested, inject QUIT event */
     if (papp_exit_requested) {
+        /* the game indexes keysactive[] with keysym.sym for every event: a stack event left
+           uninitialised here was a store fault (panic) when the app was quit */
+        memset(event, 0, sizeof(*event));
         event->key.type = SDL_QUIT;
         return 1;
     }
